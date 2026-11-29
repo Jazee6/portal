@@ -1,0 +1,334 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	qrcode "github.com/skip2/go-qrcode"
+
+	"portal.vuiki.com/host/internal/i18n"
+	"portal.vuiki.com/host/internal/portal"
+	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
+)
+
+// highlightFor 是新进入的 Controller 高亮显示的时长。
+const highlightFor = 5 * time.Second
+
+var (
+	dim     = lipgloss.NewStyle().Faint(true)
+	bold    = lipgloss.NewStyle().Bold(true)
+	good    = lipgloss.NewStyle().Foreground(lipgloss.Green)
+	warn    = lipgloss.NewStyle().Foreground(lipgloss.Yellow)
+	accent  = lipgloss.NewStyle().Foreground(lipgloss.Cyan).Bold(true)
+	newRow  = lipgloss.NewStyle().Foreground(lipgloss.Green).Bold(true)
+	keyHint = lipgloss.NewStyle().Bold(true)
+	modal   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Yellow).Padding(0, 2)
+)
+
+type updateMsg portal.Update
+
+type doneMsg struct{}
+
+type tickMsg time.Time
+
+func tick() tea.Cmd {
+	return tea.Tick(time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
+}
+
+// Options 是界面的附加信息。
+type Options struct {
+	// User 是运行 Portal 的系统用户，用于 Full 等级的提示。
+	User string
+	// Disabled 是被禁用的 Capability 及原因，显示在开放列表之后。
+	Disabled []string
+}
+
+type model struct {
+	p    *portal.Portal
+	opts Options
+
+	view     portal.View
+	ready    bool
+	selected string
+	notice   string
+	noticeAt time.Time
+	now      time.Time
+	width    int
+	height   int
+
+	qrLink string
+	qr     string
+}
+
+// Run 运行全屏界面，直到用户按 Ctrl+C 或 updates 关闭。
+func Run(ctx context.Context, p *portal.Portal, opts Options) error {
+	m := &model{p: p, opts: opts, now: time.Now()}
+	prog := tea.NewProgram(m, tea.WithContext(ctx))
+	go func() {
+		for u := range p.Updates() {
+			prog.Send(updateMsg(u))
+		}
+		prog.Send(doneMsg{})
+	}()
+	_, err := prog.Run()
+	if errors.Is(err, tea.ErrInterrupted) || errors.Is(err, tea.ErrProgramKilled) {
+		return nil
+	}
+	return err
+}
+
+func (m *model) Init() tea.Cmd { return tick() }
+
+func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case updateMsg:
+		m.view, m.ready = msg.View, true
+		// Join Code 的变化直接体现在上方的字段里。
+		if msg.Notice != nil && msg.Notice.Kind != portal.NoticeJoinCode {
+			if s := noticeText(msg.Notice, m.view); s != "" {
+				m.notice, m.noticeAt = s, time.Now()
+			}
+		}
+		m.fixSelection()
+	case doneMsg:
+		return m, tea.Quit
+	case tickMsg:
+		m.now = time.Time(msg)
+		return m, tick()
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+	case tea.KeyPressMsg:
+		return m, m.onKey(msg)
+	}
+	return m, nil
+}
+
+func (m *model) fixSelection() {
+	ids := make([]string, len(m.view.Controllers))
+	for i, c := range m.view.Controllers {
+		ids[i] = c.ID
+	}
+	if !slices.Contains(ids, m.selected) {
+		m.selected = ""
+		if len(ids) > 0 {
+			m.selected = ids[len(ids)-1]
+		}
+	}
+}
+
+func (m *model) moveSelection(delta int) {
+	cs := m.view.Controllers
+	for i, c := range cs {
+		if c.ID == m.selected {
+			m.selected = cs[min(max(i+delta, 0), len(cs)-1)].ID
+			return
+		}
+	}
+}
+
+func (m *model) desktop() bool {
+	return slices.Contains(m.view.Capabilities, portalv1.Capability_CAPABILITY_DESKTOP)
+}
+
+func (m *model) onKey(k tea.KeyPressMsg) tea.Cmd {
+	key := k.String()
+	if key == "ctrl+c" {
+		return tea.Quit
+	}
+	if len(m.view.Approvals) > 0 {
+		id := m.view.Approvals[0].ID
+		switch key {
+		case "f":
+			m.p.Decide(id, portalv1.AccessLevel_ACCESS_LEVEL_FULL)
+		case "v":
+			if m.desktop() {
+				m.p.Decide(id, portalv1.AccessLevel_ACCESS_LEVEL_VIEW)
+			}
+		case "n":
+			m.p.Decide(id, portalv1.AccessLevel_ACCESS_LEVEL_UNSPECIFIED)
+		}
+		return nil
+	}
+	switch key {
+	case "r":
+		m.p.Rotate()
+	case "k":
+		if m.selected != "" {
+			m.p.Kick(m.selected)
+		}
+	case "K":
+		m.p.KickAll()
+	case "l":
+		if m.selected != "" && m.desktop() {
+			m.p.ToggleAccess(m.selected)
+		}
+	case "j":
+		m.p.ResumeJoinCode()
+	case "up":
+		m.moveSelection(-1)
+	case "down":
+		m.moveSelection(1)
+	}
+	return nil
+}
+
+func (m *model) qrCode() string {
+	if m.qrLink != m.view.Link {
+		m.qrLink, m.qr = m.view.Link, ""
+		if q, err := qrcode.New(m.view.Link, qrcode.Low); err == nil {
+			m.qr = strings.TrimRight(q.ToSmallString(false), "\n")
+		}
+	}
+	return m.qr
+}
+
+// label 渲染左侧标签列，宽度取所有标签中最宽者。
+func label(s string) string {
+	w := 0
+	for _, id := range []string{"label.link", "label.joinCode", "label.capabilities", "label.access", "approval.name", "approval.location", "approval.code"} {
+		w = max(w, lipgloss.Width(i18n.T(id)))
+	}
+	return dim.Render(pad(s, w+2))
+}
+
+func (m *model) View() tea.View {
+	if !m.ready {
+		return tea.NewView("")
+	}
+	v := m.view
+	var b strings.Builder
+	line := func(s string) { b.WriteString(s + "\n") }
+
+	status := good.Render("● " + i18n.T("beacon.online"))
+	if !v.Online {
+		status = warn.Render("○ " + i18n.T("beacon.offline"))
+	}
+	line(bold.Render("Portal") + "  " + status)
+	line("")
+
+	qr := m.qrCode()
+	// 终端太矮时不显示二维码。
+	if qr != "" && (m.height == 0 || m.height >= lipgloss.Height(qr)+18) {
+		line(qr)
+	}
+	line(label(i18n.T("label.link")) + accent.Render(v.Link))
+	join := joinText(v)
+	switch v.Join {
+	case portal.JoinActive:
+		join = accent.Render(join)
+	case portal.JoinPaused:
+		join = warn.Render(join)
+	default:
+		join = dim.Render(join)
+	}
+	line(label(i18n.T("label.joinCode")) + join)
+	caps := capabilities(v.Capabilities)
+	if len(m.opts.Disabled) > 0 {
+		caps += dim.Render("  (" + strings.Join(m.opts.Disabled, "; ") + ")")
+	}
+	line(label(i18n.T("label.capabilities")) + caps)
+	modes := []string{accessName(v.Access)}
+	if v.Approve {
+		modes = append(modes, i18n.T("mode.approve"))
+	}
+	if v.OneTime {
+		modes = append(modes, i18n.T("mode.oneTime"))
+	}
+	line(label(i18n.T("label.access")) + strings.Join(modes, " · "))
+	if v.Access == portalv1.AccessLevel_ACCESS_LEVEL_FULL && !v.Approve {
+		line(warn.Render("! " + i18n.T("warn.full", "User", m.opts.User)))
+	}
+	line("")
+
+	if len(v.Approvals) > 0 {
+		line(m.approvalView(v))
+	} else {
+		line(bold.Render(i18n.T("controllers.title", "Count", len(v.Controllers))))
+		if len(v.Controllers) == 0 {
+			line(dim.Render("  " + i18n.T("controllers.empty")))
+		}
+		for _, c := range v.Controllers {
+			cursor := "  "
+			if c.ID == m.selected {
+				cursor = "› "
+			}
+			row := pad(truncate(name(c), 20), 21) + pad(truncate(location(c), 24), 25) + pad(accessName(c.Access), 7) + routeName(c)
+			if m.now.Sub(c.AdmittedAt) < highlightFor {
+				row = newRow.Render(row)
+			}
+			line(cursor + row)
+		}
+	}
+	line("")
+	if m.notice != "" && m.now.Sub(m.noticeAt) < 10*time.Second {
+		line(m.notice)
+	} else {
+		line("")
+	}
+	line(m.keys())
+	return tea.NewView(b.String())
+}
+
+func (m *model) approvalView(v portal.View) string {
+	a := v.Approvals[0]
+	left := max(0, int(a.ApprovalDeadline.Sub(m.now).Seconds()))
+	rows := []string{
+		bold.Render(i18n.T("approval.title")) + "  " + dim.Render(i18n.T("approval.remaining", "Seconds", left)),
+		"",
+		label(i18n.T("approval.name")) + name(a),
+		label(i18n.T("approval.location")) + location(a),
+		label(i18n.T("approval.code")) + accent.Render(a.VerificationCode) + "  " + dim.Render(i18n.T("approval.codeHint")),
+		"",
+	}
+	choices := keyHint.Render("f") + " " + i18n.T("key.full")
+	if m.desktop() {
+		choices += "   " + keyHint.Render("v") + " " + i18n.T("key.view")
+	}
+	choices += "   " + keyHint.Render("n") + " " + i18n.T("key.reject")
+	rows = append(rows, choices)
+	if len(v.Approvals) > 1 {
+		rows = append(rows, dim.Render(i18n.T("approval.more", "Count", len(v.Approvals)-1)))
+	}
+	return modal.Render(strings.Join(rows, "\n"))
+}
+
+func (m *model) keys() string {
+	type hint struct{ key, text string }
+	hints := []hint{{"r", i18n.T("key.rotate")}}
+	if len(m.view.Controllers) > 0 {
+		hints = append(hints, hint{"k", i18n.T("key.kick")}, hint{"K", i18n.T("key.kickAll")})
+		if m.desktop() {
+			hints = append(hints, hint{"l", i18n.T("key.access")})
+		}
+	}
+	if m.view.Join == portal.JoinPaused {
+		hints = append(hints, hint{"j", i18n.T("key.join")})
+	}
+	hints = append(hints, hint{"ctrl+c", i18n.T("key.quit")})
+	parts := make([]string, len(hints))
+	for i, h := range hints {
+		parts[i] = keyHint.Render(h.key) + " " + dim.Render(h.text)
+	}
+	return strings.Join(parts, "   ")
+}
+
+// pad 按显示宽度（而非字符数）在右侧补空格。
+func pad(s string, n int) string {
+	return s + strings.Repeat(" ", max(0, n-lipgloss.Width(s)))
+}
+
+func truncate(s string, n int) string {
+	if lipgloss.Width(s) <= n {
+		return s
+	}
+	r := []rune(s)
+	for len(r) > 0 && lipgloss.Width(string(r))+1 > n {
+		r = r[:len(r)-1]
+	}
+	return string(r) + "…"
+}

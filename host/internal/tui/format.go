@@ -1,0 +1,132 @@
+// Package tui 是 Host 的终端界面：有 TTY 时用 Bubble Tea，没有时降级为逐行日志。
+package tui
+
+import (
+	"strings"
+
+	"portal.vuiki.com/host/internal/i18n"
+	"portal.vuiki.com/host/internal/portal"
+	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
+	"portal.vuiki.com/host/internal/rtc"
+)
+
+func name(c portal.ControllerView) string {
+	if c.Name == "" {
+		return i18n.T("unnamed")
+	}
+	return c.Name
+}
+
+func location(c portal.ControllerView) string {
+	parts := make([]string, 0, 3)
+	for _, s := range []string{c.Country, c.Region, c.City} {
+		if s != "" && !contains(parts, s) {
+			parts = append(parts, s)
+		}
+	}
+	if len(parts) == 0 {
+		return i18n.T("location.unknown")
+	}
+	return strings.Join(parts, " · ")
+}
+
+func contains(s []string, v string) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func capabilityName(c portalv1.Capability) string {
+	switch c {
+	case portalv1.Capability_CAPABILITY_DESKTOP:
+		return i18n.T("cap.desktop")
+	case portalv1.Capability_CAPABILITY_SHELL:
+		return i18n.T("cap.shell")
+	case portalv1.Capability_CAPABILITY_FILES:
+		return i18n.T("cap.files")
+	}
+	return c.String()
+}
+
+// CapabilityName 返回 Capability 的显示名。
+func CapabilityName(c portalv1.Capability) string { return capabilityName(c) }
+
+func capabilities(list []portalv1.Capability) string {
+	names := make([]string, len(list))
+	for i, c := range list {
+		names[i] = capabilityName(c)
+	}
+	return strings.Join(names, " · ")
+}
+
+func accessName(a portalv1.AccessLevel) string {
+	if a == portalv1.AccessLevel_ACCESS_LEVEL_VIEW {
+		return i18n.T("access.view")
+	}
+	return i18n.T("access.full")
+}
+
+func routeName(c portal.ControllerView) string {
+	switch {
+	case !c.Connected:
+		return i18n.T("route.connecting")
+	case c.Route == rtc.RouteTURN:
+		return i18n.T("route.turn")
+	default:
+		return i18n.T("route.direct")
+	}
+}
+
+func joinText(v portal.View) string {
+	switch v.Join {
+	case portal.JoinDisabled:
+		return i18n.T("join.disabled")
+	case portal.JoinPaused:
+		return i18n.T("join.paused", "Count", portal.MaxJoinFailures)
+	case portal.JoinWaiting:
+		return i18n.T("join.waiting")
+	}
+	return v.JoinCode
+}
+
+// noticeText 把通知格式化为一行文字；不需要提示的返回空串。
+func noticeText(n *portal.Notice, v portal.View) string {
+	c := n.Controller
+	switch n.Kind {
+	case portal.NoticeAdmitted:
+		if c.Resumed {
+			return i18n.T("notice.resumed", "Name", name(c))
+		}
+		return i18n.T("notice.admitted", "Name", name(c), "Location", location(c))
+	case portal.NoticeConnected:
+		return i18n.T("notice.connected", "Name", name(c), "Route", routeName(c))
+	case portal.NoticeLeft:
+		return i18n.T("notice.left", "Name", name(c))
+	case portal.NoticeKicked:
+		return i18n.T("notice.kicked", "Name", name(c))
+	case portal.NoticeApprovalRequested:
+		return i18n.T("notice.approvalRequested", "Name", name(c), "Location", location(c))
+	case portal.NoticeRejected:
+		return i18n.T("notice.rejected", "Name", name(c))
+	case portal.NoticeApprovalTimeout:
+		return i18n.T("notice.approvalTimeout", "Name", name(c))
+	case portal.NoticeRotated:
+		return i18n.T("notice.rotated")
+	case portal.NoticeJoinCode:
+		if v.Join == portal.JoinActive {
+			return i18n.T("notice.joinCode", "Code", v.JoinCode)
+		}
+	case portal.NoticeJoinPaused:
+		return i18n.T("notice.joinPaused", "Count", portal.MaxJoinFailures)
+	case portal.NoticeBeaconOnline:
+		return i18n.T("notice.beaconOnline")
+	case portal.NoticeBeaconOffline:
+		return i18n.T("notice.beaconOffline")
+	case portal.NoticeError:
+		return i18n.T("notice.error", "Err", n.Err)
+	}
+	return ""
+}

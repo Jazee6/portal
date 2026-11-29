@@ -2,31 +2,269 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
+	"os/exec"
+	"os/signal"
+	"os/user"
+	"runtime"
+	"syscall"
 
+	"golang.org/x/term"
+
+	"portal.vuiki.com/host/internal/beacon"
+	"portal.vuiki.com/host/internal/i18n"
+	"portal.vuiki.com/host/internal/portal"
 	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
+	"portal.vuiki.com/host/internal/tui"
 )
 
 // version 由发布构建通过 -ldflags "-X main.version=..." 注入。
 var version = "dev"
 
-// protocol 是 Host 实现的协议版本。
-var protocol = &portalv1.ProtocolVersion{Major: 1, Minor: 0}
+// defaultBeacon 是官方 Beacon。
+const defaultBeacon = "https://portal.vuiki.com"
+
+type options struct {
+	noDesktop, noShell, noFiles, noJoinCode bool
+	root, access, beacon, lang              string
+	approve, oneTime, version               bool
+}
 
 func main() {
-	showVersion := flag.Bool("version", false, "打印版本并退出")
-	beacon := flag.String("beacon", envOr("PORTAL_BEACON", "https://portal.vuiki.com"), "Beacon 地址")
-	flag.Parse()
+	os.Exit(run())
+}
 
-	if *showVersion {
-		fmt.Printf("portal %s (protocol %d.%d)\n", version, protocol.GetMajor(), protocol.GetMinor())
-		return
+// langFromArgs 在解析 flag 之前取出 --lang，使用法说明也能本地化。
+func langFromArgs(args []string) string {
+	for i, a := range args {
+		for _, p := range []string{"--lang=", "-lang="} {
+			if len(a) > len(p) && a[:len(p)] == p {
+				return a[len(p):]
+			}
+		}
+		if (a == "--lang" || a == "-lang") && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+func parseFlags() (*options, error) {
+	if l := langFromArgs(os.Args[1:]); i18n.Valid(l) {
+		i18n.Set(l)
+	}
+	o := &options{}
+	fs := flag.NewFlagSet("portal", flag.ContinueOnError)
+	fs.BoolVar(&o.noDesktop, "no-desktop", false, i18n.T("flag.noDesktop"))
+	fs.BoolVar(&o.noShell, "no-shell", false, i18n.T("flag.noShell"))
+	fs.BoolVar(&o.noFiles, "no-files", false, i18n.T("flag.noFiles"))
+	fs.BoolVar(&o.noJoinCode, "no-join-code", false, i18n.T("flag.noJoinCode"))
+	fs.StringVar(&o.root, "root", "", i18n.T("flag.root"))
+	fs.StringVar(&o.access, "access", "full", i18n.T("flag.access"))
+	fs.BoolVar(&o.approve, "approve", false, i18n.T("flag.approve"))
+	fs.BoolVar(&o.oneTime, "one-time", false, i18n.T("flag.oneTime"))
+	fs.StringVar(&o.beacon, "beacon", envOr("PORTAL_BEACON", defaultBeacon), i18n.T("flag.beacon"))
+	fs.StringVar(&o.lang, "lang", "", i18n.T("flag.lang"))
+	fs.BoolVar(&o.version, "version", false, i18n.T("flag.version"))
+	fs.Usage = func() {
+		_, _ = fmt.Fprintln(fs.Output(), i18n.T("usage"))
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		return nil, err
+	}
+	if o.lang != "" && !i18n.Valid(o.lang) {
+		return nil, errors.New(i18n.T("err.lang"))
+	}
+	if o.access != "full" && o.access != "view" {
+		return nil, errors.New(i18n.T("err.access"))
+	}
+	return o, nil
+}
+
+// capabilities 按 flag 与本机环境确定开放的 Capability，并给出被禁用的原因。
+func capabilities(o *options) (caps []portalv1.Capability, disabled []string) {
+	off := func(c portalv1.Capability, reason string) {
+		disabled = append(disabled, i18n.T("log.disabled", "Capability", tui.CapabilityName(c), "Reason", reason))
+	}
+	byFlag := func(f string) string { return i18n.T("reason.flag", "Flag", f) }
+
+	// Desktop 在 M2 实现。
+	switch {
+	case o.noDesktop:
+		off(portalv1.Capability_CAPABILITY_DESKTOP, byFlag("--no-desktop"))
+	case o.root != "":
+		off(portalv1.Capability_CAPABILITY_DESKTOP, byFlag("--root"))
+	default:
+		off(portalv1.Capability_CAPABILITY_DESKTOP, i18n.T("reason.desktopLater"))
+	}
+	switch {
+	case o.noShell:
+		off(portalv1.Capability_CAPABILITY_SHELL, byFlag("--no-shell"))
+	case o.root != "":
+		off(portalv1.Capability_CAPABILITY_SHELL, byFlag("--root"))
+	case !shellAvailable():
+		off(portalv1.Capability_CAPABILITY_SHELL, i18n.T("reason.noShell"))
+	default:
+		caps = append(caps, portalv1.Capability_CAPABILITY_SHELL)
+	}
+	if o.noFiles {
+		off(portalv1.Capability_CAPABILITY_FILES, byFlag("--no-files"))
+	} else {
+		caps = append(caps, portalv1.Capability_CAPABILITY_FILES)
+	}
+	return caps, disabled
+}
+
+// shellAvailable 检测默认 shell：$SHELL；Windows 上依次尝试 pwsh、powershell、cmd。
+func shellAvailable() bool {
+	candidates := []string{os.Getenv("SHELL"), "sh"}
+	if runtime.GOOS == "windows" {
+		candidates = []string{"pwsh", "powershell", "cmd"}
+	}
+	for _, c := range candidates {
+		if c == "" {
+			continue
+		}
+		if _, err := exec.LookPath(c); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func fail(err error) int {
+	_, _ = fmt.Fprintln(os.Stderr, "portal:", err)
+	return 1
+}
+
+func run() int {
+	o, err := parseFlags()
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if err != nil {
+		return 2
+	}
+	if o.lang != "" {
+		i18n.Set(o.lang)
+	}
+	if o.version {
+		fmt.Printf("portal %s (protocol %d.%d)\n", version, portal.Protocol.GetMajor(), portal.Protocol.GetMinor())
+		return 0
 	}
 
-	fmt.Fprintf(os.Stderr, "portal %s：尚未实现（Beacon：%s）\n", version, *beacon)
-	os.Exit(1)
+	if o.root != "" {
+		if st, err := os.Stat(o.root); err != nil || !st.IsDir() {
+			return fail(errors.New(i18n.T("err.root", "Dir", o.root)))
+		}
+	}
+	caps, disabled := capabilities(o)
+	access := portalv1.AccessLevel_ACCESS_LEVEL_FULL
+	if o.access == "view" {
+		access = portalv1.AccessLevel_ACCESS_LEVEL_VIEW
+	}
+	hasDesktop := false
+	for _, c := range caps {
+		hasDesktop = hasDesktop || c == portalv1.Capability_CAPABILITY_DESKTOP
+	}
+	switch {
+	case len(caps) == 0:
+		return fail(errors.New(i18n.T("err.nothingOpen")))
+	case access == portalv1.AccessLevel_ACCESS_LEVEL_VIEW && !hasDesktop:
+		return fail(errors.New(i18n.T("err.accessViewNoDesktop")))
+	}
+	tty := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+	if o.approve && !tty {
+		return fail(errors.New(i18n.T("err.approveNoTTY")))
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	client, err := beacon.New(o.beacon)
+	if err != nil {
+		return fail(err)
+	}
+	created, err := client.CreatePortal(ctx)
+	if err != nil {
+		var apiErr *beacon.APIError
+		if errors.As(err, &apiErr) && apiErr.Status == http.StatusTooManyRequests {
+			return fail(errors.New(i18n.T("err.rateLimited")))
+		}
+		return fail(errors.New(i18n.T("err.beacon", "URL", client.Base(), "Err", err)))
+	}
+
+	// Beacon 连接独立于信号：Portal 结束（已向 Beacon 发出 Close）之后才断开。
+	sessionCtx, closeSession := context.WithCancel(context.Background())
+	defer closeSession()
+	session := client.Connect(sessionCtx, created.GetPortalId(), created.GetHostToken(), beacon.Options{})
+	p := portal.New(portal.Config{
+		Beacon:       session,
+		PortalID:     created.GetPortalId(),
+		Link:         client.PortalURL,
+		HostVersion:  version,
+		Capabilities: caps,
+		Access:       access,
+		Approve:      o.approve,
+		OneTime:      o.oneTime,
+		JoinCode:     !o.noJoinCode,
+	})
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- p.Run(runCtx) }()
+
+	if tty {
+		if err := tui.Run(runCtx, p, tui.Options{User: currentUser(), Disabled: disabled}); err != nil {
+			cancel()
+			if runErr := <-done; !errors.Is(runErr, portal.ErrClosedByHost) {
+				err = errors.Join(err, runErr)
+			}
+			return fail(err)
+		}
+		cancel()
+	} else {
+		for _, d := range disabled {
+			fmt.Println(d)
+		}
+		go tui.RunLog(os.Stdout, p.Updates())
+	}
+	return exitMessage(<-done)
+}
+
+func exitMessage(err error) int {
+	var closed *portal.ClosedError
+	switch {
+	case errors.Is(err, portal.ErrClosedByHost):
+		fmt.Println(i18n.T("closed.byHost"))
+		return 0
+	case errors.As(err, &closed):
+		switch closed.Reason {
+		case portalv1.DisconnectReason_DISCONNECT_REASON_REPLACED:
+			return fail(errors.New(i18n.T("closed.replaced")))
+		case portalv1.DisconnectReason_DISCONNECT_REASON_HOST_LOST:
+			return fail(errors.New(i18n.T("closed.hostLost")))
+		}
+		if errors.Is(closed.Err, beacon.ErrPortalGone) {
+			return fail(errors.New(i18n.T("closed.hostLost")))
+		}
+		return fail(errors.New(i18n.T("closed.other", "Reason", closed)))
+	}
+	return fail(err)
+}
+
+func currentUser() string {
+	if u, err := user.Current(); err == nil {
+		return u.Username
+	}
+	return "?"
 }
 
 func envOr(key, fallback string) string {

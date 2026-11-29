@@ -6,3 +6,5 @@ host/internal/proto/
 web/src/routeTree.gen.ts
 beacon/worker-configuration.d.ts
 bun.lock
+# 测试向量（由草案提取或 Go 生成）
+testdata/vectors/

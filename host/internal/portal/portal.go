@@ -1,0 +1,388 @@
+// Package portal 是 Portal 的生命周期与 Controller 管理：进入流程、Join Code、Approval、Rotation、续连。
+//
+// 所有状态只在 Run 的 goroutine 上读写；外部命令与 Pion 回调都通过 post 投递到该 goroutine。
+package portal
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/pion/webrtc/v4"
+
+	"portal.vuiki.com/host/internal/beacon"
+	"portal.vuiki.com/host/internal/crypto"
+	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
+	"portal.vuiki.com/host/internal/rtc"
+)
+
+// Protocol 是 Host 实现的协议版本。
+var Protocol = &portalv1.ProtocolVersion{Major: 1, Minor: 0}
+
+// Beacon 是 Portal 与 Beacon 的连接，由 beacon.Session 实现。
+type Beacon interface {
+	Events() <-chan beacon.Event
+	Send(ctx context.Context, f *portalv1.HostFrame) error
+}
+
+// Config 是一次启动的参数。
+type Config struct {
+	Beacon   Beacon
+	PortalID string
+	// Link 由 portalId 与 fragment 拼出 Controller 打开的链接。
+	Link         func(portalID, fragment string) string
+	HostVersion  string
+	Capabilities []portalv1.Capability
+	// Access 是默认的 Access Level（--access）。
+	Access   portalv1.AccessLevel
+	Approve  bool
+	OneTime  bool
+	JoinCode bool
+
+	// 以下可选，零值取默认。
+	ApprovalTimeout time.Duration // 60 秒
+	JoinTimeout     time.Duration // 等待 Join 之后第一个有效 Hello 的时间，30 秒
+	ICEWait         time.Duration // 等待 Beacon 下发 ICE 服务器的时间，5 秒
+	WebRTC          *webrtc.API
+}
+
+// MaxJoinFailures 是连续失败多少次后暂停 Join Code。
+const MaxJoinFailures = 5
+
+// Portal 是运行中的 Portal。
+type Portal struct {
+	cfg     Config
+	ctx     context.Context
+	cmds    chan func()
+	updates chan Update
+
+	keys        [][]byte // keys[0] 为当前 portalKey，其余为 Rotation 之前的
+	controllers map[string]*controller
+	order       []string // 进入顺序
+	resume      map[string]resumeEntry
+	seenHello   map[string]bool
+	approvals   []string // 等待 Approval 的 controllerId，按到达顺序
+
+	online bool
+	ice    *portalv1.IceServers
+	join   joinState
+}
+
+type resumeEntry struct {
+	access      portalv1.AccessLevel
+	displayName string
+	// controllerID 是持有该令牌的当前连接。
+	controllerID string
+}
+
+// New 创建 Portal。调用 Run 开始运行。
+func New(cfg Config) *Portal {
+	if cfg.ApprovalTimeout == 0 {
+		cfg.ApprovalTimeout = 60 * time.Second
+	}
+	if cfg.JoinTimeout == 0 {
+		cfg.JoinTimeout = 30 * time.Second
+	}
+	if cfg.ICEWait == 0 {
+		cfg.ICEWait = 5 * time.Second
+	}
+	if cfg.Access == portalv1.AccessLevel_ACCESS_LEVEL_UNSPECIFIED {
+		cfg.Access = portalv1.AccessLevel_ACCESS_LEVEL_FULL
+	}
+	p := &Portal{
+		cfg:         cfg,
+		cmds:        make(chan func(), 64),
+		updates:     make(chan Update, 64),
+		keys:        [][]byte{crypto.NewPortalKey()},
+		controllers: map[string]*controller{},
+		resume:      map[string]resumeEntry{},
+		seenHello:   map[string]bool{},
+	}
+	p.join.enabled = cfg.JoinCode
+	return p
+}
+
+// Updates 推送界面所需的状态与通知。Run 结束时关闭。
+func (p *Portal) Updates() <-chan Update { return p.updates }
+
+// ErrClosedByHost 表示 Host 主动关闭了 Portal。
+var ErrClosedByHost = errors.New("portal closed")
+
+// ClosedError 表示 Beacon 端的 Portal 已不可用。
+type ClosedError struct {
+	Reason portalv1.DisconnectReason
+	Err    error
+}
+
+func (e *ClosedError) Error() string {
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return e.Reason.String()
+}
+
+func (e *ClosedError) Unwrap() error { return e.Err }
+
+// Run 运行事件循环，直到 ctx 取消（关闭 Portal）或 Beacon 端的 Portal 不可用。
+func (p *Portal) Run(ctx context.Context) error {
+	runCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p.ctx = runCtx
+	defer close(p.updates)
+	p.publish(nil)
+	events := p.cfg.Beacon.Events()
+	for {
+		select {
+		case <-ctx.Done():
+			p.shutdown()
+			return ErrClosedByHost
+		case f := <-p.cmds:
+			f()
+		case e, ok := <-events:
+			if !ok {
+				p.closeAll()
+				return &ClosedError{Err: errors.New("beacon session ended")}
+			}
+			if err := p.onBeacon(e); err != nil {
+				p.closeAll()
+				return err
+			}
+		}
+	}
+}
+
+// post 把 f 投递到事件循环；循环已结束时丢弃。
+func (p *Portal) post(f func()) {
+	select {
+	case p.cmds <- f:
+	default:
+		// 队列满时阻塞投递，但不能在循环结束后永远阻塞。
+		go func() {
+			select {
+			case p.cmds <- f:
+			case <-time.After(5 * time.Second):
+			}
+		}()
+	}
+}
+
+func (p *Portal) after(d time.Duration, f func()) {
+	time.AfterFunc(d, func() { p.post(f) })
+}
+
+func (p *Portal) send(f *portalv1.HostFrame) {
+	_ = p.cfg.Beacon.Send(p.ctx, f)
+}
+
+// closeWait 是关闭 Portal 时等待 Beacon 确认的时间。
+const closeWait = 2 * time.Second
+
+// shutdown 通知 Beacon 关闭 Portal，并等待 Beacon 断开连接（确认 Close 已送达）。
+func (p *Portal) shutdown() {
+	p.closeAll()
+	if err := p.cfg.Beacon.Send(p.ctx, &portalv1.HostFrame{Frame: &portalv1.HostFrame_Close{Close: &portalv1.Close{}}}); err != nil {
+		return
+	}
+	timeout := time.After(closeWait)
+	for {
+		select {
+		case e, ok := <-p.cfg.Beacon.Events():
+			if _, closed := e.(beacon.Closed); !ok || closed {
+				return
+			}
+		case <-timeout:
+			return
+		}
+	}
+}
+
+func (p *Portal) closeAll() {
+	for _, c := range p.controllers {
+		if c.peer != nil {
+			c.peer.Close()
+		}
+	}
+}
+
+func (p *Portal) onBeacon(e beacon.Event) error {
+	switch e := e.(type) {
+	case beacon.Online:
+		p.online = true
+		p.join.onOnline(p)
+		p.publish(&Notice{Kind: NoticeBeaconOnline})
+	case beacon.Offline:
+		p.online = false
+		p.publish(&Notice{Kind: NoticeBeaconOffline})
+	case beacon.Closed:
+		return &ClosedError{Reason: e.Reason, Err: e.Err}
+	case *portalv1.BeaconFrame:
+		p.onFrame(e)
+	}
+	return nil
+}
+
+func (p *Portal) onFrame(f *portalv1.BeaconFrame) {
+	switch v := f.GetFrame().(type) {
+	case *portalv1.BeaconFrame_ControllerRoster:
+		p.onRoster(v.ControllerRoster.GetControllers())
+	case *portalv1.BeaconFrame_ControllerJoined:
+		p.onJoined(v.ControllerJoined)
+	case *portalv1.BeaconFrame_ControllerLeft:
+		p.onLeft(v.ControllerLeft.GetControllerId())
+	case *portalv1.BeaconFrame_Envelope:
+		p.onEnvelope(v.Envelope)
+	case *portalv1.BeaconFrame_IceServers:
+		p.ice = v.IceServers
+		p.startPeers()
+	case *portalv1.BeaconFrame_NameplateAllocated:
+		p.join.onAllocated(p, v.NameplateAllocated.GetNameplate())
+	case *portalv1.BeaconFrame_NameplateResolved:
+		p.join.onResolved(p, v.NameplateResolved.GetNameplate())
+	}
+}
+
+// ===== Controller 列表 =====
+
+func (p *Portal) onRoster(list []*portalv1.ControllerJoined) {
+	online := map[string]bool{}
+	for _, j := range list {
+		online[j.GetControllerId()] = true
+		p.onJoined(j)
+	}
+	for _, id := range slices.Clone(p.order) {
+		if !online[id] {
+			p.onLeft(id)
+		}
+	}
+	p.publish(nil)
+}
+
+func (p *Portal) onJoined(j *portalv1.ControllerJoined) {
+	if c, ok := p.controllers[j.GetControllerId()]; ok {
+		c.wsOnline = true
+		return
+	}
+	c := &controller{
+		id: j.GetControllerId(), country: j.GetCountry(), region: j.GetRegion(), city: j.GetCity(),
+		phase: phaseHello, wsOnline: true, arrived: time.Now(),
+	}
+	p.controllers[c.id] = c
+	p.order = append(p.order, c.id)
+}
+
+// onLeft 处理 Controller 与 Beacon 的连接断开。已建立 P2P 连接的 Controller 不受影响，
+// 它的去留由 PeerConnection 决定。
+func (p *Portal) onLeft(id string) {
+	c, ok := p.controllers[id]
+	if !ok {
+		return
+	}
+	c.wsOnline = false
+	if c.phase == phaseAdmitted && c.state == rtc.Connected {
+		p.publish(nil)
+		return
+	}
+	p.join.onControllerGone(p, id)
+	if c := p.remove(id); c != nil && c.phase == phaseAdmitted {
+		p.publish(&Notice{Kind: NoticeLeft, Controller: c.view()})
+	} else {
+		p.publish(nil)
+	}
+}
+
+// remove 从列表中移除 Controller 并关闭其连接，不发布通知。
+func (p *Portal) remove(id string) *controller {
+	c, ok := p.controllers[id]
+	if !ok {
+		return nil
+	}
+	if c.peer != nil {
+		c.peer.Close()
+	}
+	delete(p.controllers, id)
+	p.order = slices.DeleteFunc(p.order, func(x string) bool { return x == id })
+	p.approvals = slices.DeleteFunc(p.approvals, func(x string) bool { return x == id })
+	if e, ok := p.resume[string(c.resumeToken)]; ok && e.controllerID == id {
+		e.controllerID = ""
+		p.resume[string(c.resumeToken)] = e
+	}
+	return c
+}
+
+// ===== 命令（可从任意 goroutine 调用）=====
+
+// Rotate 作废当前链接与 Join Code，换发新的。
+func (p *Portal) Rotate() { p.post(p.rotate) }
+
+// Kick 踢出一个 Controller，并作废其 resumeToken。
+func (p *Portal) Kick(id string) { p.post(func() { p.kick(id) }) }
+
+// KickAll 踢出所有 Controller。
+func (p *Portal) KickAll() {
+	p.post(func() {
+		for _, id := range slices.Clone(p.order) {
+			p.kick(id)
+		}
+	})
+}
+
+// ToggleAccess 在 View 与 Full 之间切换。Desktop 未开放时 View 没有意义，不做切换。
+func (p *Portal) ToggleAccess(id string) { p.post(func() { p.toggleAccess(id) }) }
+
+// ResumeJoinCode 在连续失败暂停后重新启用 Join Code。
+func (p *Portal) ResumeJoinCode() { p.post(func() { p.join.resume(p) }) }
+
+// Decide 处理 Approval：access 为 UNSPECIFIED 表示拒绝。
+func (p *Portal) Decide(id string, access portalv1.AccessLevel) {
+	p.post(func() { p.decide(id, access) })
+}
+
+func (p *Portal) rotate() {
+	p.keys = append([][]byte{crypto.NewPortalKey()}, p.keys...)
+	p.join.onRotate(p)
+	p.publish(&Notice{Kind: NoticeRotated})
+}
+
+func (p *Portal) kick(id string) {
+	c, ok := p.controllers[id]
+	if !ok {
+		return
+	}
+	if c.session != nil {
+		p.sendSignal(c, &portalv1.SignalMessage{Message: &portalv1.SignalMessage_Kicked{Kicked: &portalv1.Kicked{}}})
+	}
+	p.send(&portalv1.HostFrame{Frame: &portalv1.HostFrame_Kick{Kick: &portalv1.Kick{ControllerId: id}}})
+	if c.resumeToken != nil {
+		delete(p.resume, string(c.resumeToken))
+	}
+	p.join.onControllerGone(p, id)
+	p.remove(id)
+	p.publish(&Notice{Kind: NoticeKicked, Controller: c.view()})
+}
+
+func (p *Portal) toggleAccess(id string) {
+	c, ok := p.controllers[id]
+	if !ok || c.phase != phaseAdmitted || !slices.Contains(p.cfg.Capabilities, portalv1.Capability_CAPABILITY_DESKTOP) {
+		return
+	}
+	if c.access == portalv1.AccessLevel_ACCESS_LEVEL_FULL {
+		c.access = portalv1.AccessLevel_ACCESS_LEVEL_VIEW
+	} else {
+		c.access = portalv1.AccessLevel_ACCESS_LEVEL_FULL
+	}
+	if e, ok := p.resume[string(c.resumeToken)]; ok {
+		e.access = c.access
+		p.resume[string(c.resumeToken)] = e
+	}
+	if c.peer != nil {
+		_ = c.peer.SendControl(&portalv1.ControlHostMessage{Message: &portalv1.ControlHostMessage_Event{Event: &portalv1.ControlEvent{
+			Event: &portalv1.ControlEvent_AccessLevelChanged{AccessLevelChanged: &portalv1.AccessLevelChanged{AccessLevel: c.access}},
+		}}})
+	}
+	p.publish(nil)
+}
+
+// Fragment 返回链接中 # 之后的部分（当前 portalKey 的 base64url）。
+func Fragment(key []byte) string { return base64.RawURLEncoding.EncodeToString(key) }
