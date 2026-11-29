@@ -824,6 +824,7 @@ type BeaconFrame struct {
 	//	*BeaconFrame_NameplateResolved
 	//	*BeaconFrame_HostStatus
 	//	*BeaconFrame_Disconnected
+	//	*BeaconFrame_ControllerRoster
 	Frame         isBeaconFrame_Frame `protobuf_oneof:"frame"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -947,6 +948,15 @@ func (x *BeaconFrame) GetDisconnected() *Disconnected {
 	return nil
 }
 
+func (x *BeaconFrame) GetControllerRoster() *ControllerRoster {
+	if x != nil {
+		if x, ok := x.Frame.(*BeaconFrame_ControllerRoster); ok {
+			return x.ControllerRoster
+		}
+	}
+	return nil
+}
+
 type isBeaconFrame_Frame interface {
 	isBeaconFrame_Frame()
 }
@@ -995,6 +1005,11 @@ type BeaconFrame_Disconnected struct {
 	Disconnected *Disconnected `protobuf:"bytes,9,opt,name=disconnected,proto3,oneof"`
 }
 
+type BeaconFrame_ControllerRoster struct {
+	// → Host：每次连接（含断线重连）后的第一帧
+	ControllerRoster *ControllerRoster `protobuf:"bytes,10,opt,name=controller_roster,json=controllerRoster,proto3,oneof"`
+}
+
 func (*BeaconFrame_Envelope) isBeaconFrame_Frame() {}
 
 func (*BeaconFrame_Welcome) isBeaconFrame_Frame() {}
@@ -1012,6 +1027,8 @@ func (*BeaconFrame_NameplateResolved) isBeaconFrame_Frame() {}
 func (*BeaconFrame_HostStatus) isBeaconFrame_Frame() {}
 
 func (*BeaconFrame_Disconnected) isBeaconFrame_Frame() {}
+
+func (*BeaconFrame_ControllerRoster) isBeaconFrame_Frame() {}
 
 // Controller 连接建立后收到的第一帧。
 type Welcome struct {
@@ -1137,6 +1154,52 @@ func (x *ControllerJoined) GetCity() string {
 	return ""
 }
 
+// 当前在线的全部 Controller。Host 用它整体替换本地列表（断线期间离开的人不会再收到 ControllerLeft），
+// 之后按 ControllerJoined / ControllerLeft 增量更新。
+type ControllerRoster struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Controllers   []*ControllerJoined    `protobuf:"bytes,1,rep,name=controllers,proto3" json:"controllers,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ControllerRoster) Reset() {
+	*x = ControllerRoster{}
+	mi := &file_portal_v1_beacon_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ControllerRoster) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ControllerRoster) ProtoMessage() {}
+
+func (x *ControllerRoster) ProtoReflect() protoreflect.Message {
+	mi := &file_portal_v1_beacon_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ControllerRoster.ProtoReflect.Descriptor instead.
+func (*ControllerRoster) Descriptor() ([]byte, []int) {
+	return file_portal_v1_beacon_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *ControllerRoster) GetControllers() []*ControllerJoined {
+	if x != nil {
+		return x.Controllers
+	}
+	return nil
+}
+
 type ControllerLeft struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ControllerId  string                 `protobuf:"bytes,1,opt,name=controller_id,json=controllerId,proto3" json:"controller_id,omitempty"`
@@ -1146,7 +1209,7 @@ type ControllerLeft struct {
 
 func (x *ControllerLeft) Reset() {
 	*x = ControllerLeft{}
-	mi := &file_portal_v1_beacon_proto_msgTypes[14]
+	mi := &file_portal_v1_beacon_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1158,7 +1221,7 @@ func (x *ControllerLeft) String() string {
 func (*ControllerLeft) ProtoMessage() {}
 
 func (x *ControllerLeft) ProtoReflect() protoreflect.Message {
-	mi := &file_portal_v1_beacon_proto_msgTypes[14]
+	mi := &file_portal_v1_beacon_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1171,7 +1234,7 @@ func (x *ControllerLeft) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ControllerLeft.ProtoReflect.Descriptor instead.
 func (*ControllerLeft) Descriptor() ([]byte, []int) {
-	return file_portal_v1_beacon_proto_rawDescGZIP(), []int{14}
+	return file_portal_v1_beacon_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ControllerLeft) GetControllerId() string {
@@ -1193,7 +1256,7 @@ type IceServers struct {
 
 func (x *IceServers) Reset() {
 	*x = IceServers{}
-	mi := &file_portal_v1_beacon_proto_msgTypes[15]
+	mi := &file_portal_v1_beacon_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1205,7 +1268,7 @@ func (x *IceServers) String() string {
 func (*IceServers) ProtoMessage() {}
 
 func (x *IceServers) ProtoReflect() protoreflect.Message {
-	mi := &file_portal_v1_beacon_proto_msgTypes[15]
+	mi := &file_portal_v1_beacon_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1218,7 +1281,7 @@ func (x *IceServers) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IceServers.ProtoReflect.Descriptor instead.
 func (*IceServers) Descriptor() ([]byte, []int) {
-	return file_portal_v1_beacon_proto_rawDescGZIP(), []int{15}
+	return file_portal_v1_beacon_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *IceServers) GetServers() []*IceServer {
@@ -1245,7 +1308,7 @@ type NameplateAllocated struct {
 
 func (x *NameplateAllocated) Reset() {
 	*x = NameplateAllocated{}
-	mi := &file_portal_v1_beacon_proto_msgTypes[16]
+	mi := &file_portal_v1_beacon_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1257,7 +1320,7 @@ func (x *NameplateAllocated) String() string {
 func (*NameplateAllocated) ProtoMessage() {}
 
 func (x *NameplateAllocated) ProtoReflect() protoreflect.Message {
-	mi := &file_portal_v1_beacon_proto_msgTypes[16]
+	mi := &file_portal_v1_beacon_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1270,7 +1333,7 @@ func (x *NameplateAllocated) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NameplateAllocated.ProtoReflect.Descriptor instead.
 func (*NameplateAllocated) Descriptor() ([]byte, []int) {
-	return file_portal_v1_beacon_proto_rawDescGZIP(), []int{16}
+	return file_portal_v1_beacon_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *NameplateAllocated) GetNameplate() string {
@@ -1291,7 +1354,7 @@ type NameplateResolved struct {
 
 func (x *NameplateResolved) Reset() {
 	*x = NameplateResolved{}
-	mi := &file_portal_v1_beacon_proto_msgTypes[17]
+	mi := &file_portal_v1_beacon_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1303,7 +1366,7 @@ func (x *NameplateResolved) String() string {
 func (*NameplateResolved) ProtoMessage() {}
 
 func (x *NameplateResolved) ProtoReflect() protoreflect.Message {
-	mi := &file_portal_v1_beacon_proto_msgTypes[17]
+	mi := &file_portal_v1_beacon_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1316,7 +1379,7 @@ func (x *NameplateResolved) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NameplateResolved.ProtoReflect.Descriptor instead.
 func (*NameplateResolved) Descriptor() ([]byte, []int) {
-	return file_portal_v1_beacon_proto_rawDescGZIP(), []int{17}
+	return file_portal_v1_beacon_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *NameplateResolved) GetNameplate() string {
@@ -1335,7 +1398,7 @@ type HostStatus struct {
 
 func (x *HostStatus) Reset() {
 	*x = HostStatus{}
-	mi := &file_portal_v1_beacon_proto_msgTypes[18]
+	mi := &file_portal_v1_beacon_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1347,7 +1410,7 @@ func (x *HostStatus) String() string {
 func (*HostStatus) ProtoMessage() {}
 
 func (x *HostStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_portal_v1_beacon_proto_msgTypes[18]
+	mi := &file_portal_v1_beacon_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1360,7 +1423,7 @@ func (x *HostStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostStatus.ProtoReflect.Descriptor instead.
 func (*HostStatus) Descriptor() ([]byte, []int) {
-	return file_portal_v1_beacon_proto_rawDescGZIP(), []int{18}
+	return file_portal_v1_beacon_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *HostStatus) GetConnected() bool {
@@ -1379,7 +1442,7 @@ type Disconnected struct {
 
 func (x *Disconnected) Reset() {
 	*x = Disconnected{}
-	mi := &file_portal_v1_beacon_proto_msgTypes[19]
+	mi := &file_portal_v1_beacon_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1391,7 +1454,7 @@ func (x *Disconnected) String() string {
 func (*Disconnected) ProtoMessage() {}
 
 func (x *Disconnected) ProtoReflect() protoreflect.Message {
-	mi := &file_portal_v1_beacon_proto_msgTypes[19]
+	mi := &file_portal_v1_beacon_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1404,7 +1467,7 @@ func (x *Disconnected) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Disconnected.ProtoReflect.Descriptor instead.
 func (*Disconnected) Descriptor() ([]byte, []int) {
-	return file_portal_v1_beacon_proto_rawDescGZIP(), []int{19}
+	return file_portal_v1_beacon_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *Disconnected) GetReason() DisconnectReason {
@@ -1453,7 +1516,7 @@ const file_portal_v1_beacon_proto_rawDesc = "" +
 	"\x10ReleaseNameplate\"M\n" +
 	"\x0fControllerFrame\x121\n" +
 	"\benvelope\x18\x01 \x01(\v2\x13.portal.v1.EnvelopeH\x00R\benvelopeB\a\n" +
-	"\x05frame\"\xdf\x04\n" +
+	"\x05frame\"\xab\x05\n" +
 	"\vBeaconFrame\x121\n" +
 	"\benvelope\x18\x01 \x01(\v2\x13.portal.v1.EnvelopeH\x00R\benvelope\x12.\n" +
 	"\awelcome\x18\x02 \x01(\v2\x12.portal.v1.WelcomeH\x00R\awelcome\x12J\n" +
@@ -1465,7 +1528,9 @@ const file_portal_v1_beacon_proto_rawDesc = "" +
 	"\x12nameplate_resolved\x18\a \x01(\v2\x1c.portal.v1.NameplateResolvedH\x00R\x11nameplateResolved\x128\n" +
 	"\vhost_status\x18\b \x01(\v2\x15.portal.v1.HostStatusH\x00R\n" +
 	"hostStatus\x12=\n" +
-	"\fdisconnected\x18\t \x01(\v2\x17.portal.v1.DisconnectedH\x00R\fdisconnectedB\a\n" +
+	"\fdisconnected\x18\t \x01(\v2\x17.portal.v1.DisconnectedH\x00R\fdisconnected\x12J\n" +
+	"\x11controller_roster\x18\n" +
+	" \x01(\v2\x1b.portal.v1.ControllerRosterH\x00R\x10controllerRosterB\a\n" +
 	"\x05frame\"U\n" +
 	"\aWelcome\x12#\n" +
 	"\rcontroller_id\x18\x01 \x01(\tR\fcontrollerId\x12%\n" +
@@ -1474,7 +1539,9 @@ const file_portal_v1_beacon_proto_rawDesc = "" +
 	"\rcontroller_id\x18\x01 \x01(\tR\fcontrollerId\x12\x18\n" +
 	"\acountry\x18\x02 \x01(\tR\acountry\x12\x16\n" +
 	"\x06region\x18\x03 \x01(\tR\x06region\x12\x12\n" +
-	"\x04city\x18\x04 \x01(\tR\x04city\"5\n" +
+	"\x04city\x18\x04 \x01(\tR\x04city\"Q\n" +
+	"\x10ControllerRoster\x12=\n" +
+	"\vcontrollers\x18\x01 \x03(\v2\x1b.portal.v1.ControllerJoinedR\vcontrollers\"5\n" +
 	"\x0eControllerLeft\x12#\n" +
 	"\rcontroller_id\x18\x01 \x01(\tR\fcontrollerId\"i\n" +
 	"\n" +
@@ -1520,7 +1587,7 @@ func file_portal_v1_beacon_proto_rawDescGZIP() []byte {
 }
 
 var file_portal_v1_beacon_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_portal_v1_beacon_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
+var file_portal_v1_beacon_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
 var file_portal_v1_beacon_proto_goTypes = []any{
 	(EnvelopeKind)(0),                // 0: portal.v1.EnvelopeKind
 	(DisconnectReason)(0),            // 1: portal.v1.DisconnectReason
@@ -1538,18 +1605,19 @@ var file_portal_v1_beacon_proto_goTypes = []any{
 	(*BeaconFrame)(nil),              // 13: portal.v1.BeaconFrame
 	(*Welcome)(nil),                  // 14: portal.v1.Welcome
 	(*ControllerJoined)(nil),         // 15: portal.v1.ControllerJoined
-	(*ControllerLeft)(nil),           // 16: portal.v1.ControllerLeft
-	(*IceServers)(nil),               // 17: portal.v1.IceServers
-	(*NameplateAllocated)(nil),       // 18: portal.v1.NameplateAllocated
-	(*NameplateResolved)(nil),        // 19: portal.v1.NameplateResolved
-	(*HostStatus)(nil),               // 20: portal.v1.HostStatus
-	(*Disconnected)(nil),             // 21: portal.v1.Disconnected
-	(*ProtocolVersion)(nil),          // 22: portal.v1.ProtocolVersion
-	(*IceServer)(nil),                // 23: portal.v1.IceServer
+	(*ControllerRoster)(nil),         // 16: portal.v1.ControllerRoster
+	(*ControllerLeft)(nil),           // 17: portal.v1.ControllerLeft
+	(*IceServers)(nil),               // 18: portal.v1.IceServers
+	(*NameplateAllocated)(nil),       // 19: portal.v1.NameplateAllocated
+	(*NameplateResolved)(nil),        // 20: portal.v1.NameplateResolved
+	(*HostStatus)(nil),               // 21: portal.v1.HostStatus
+	(*Disconnected)(nil),             // 22: portal.v1.Disconnected
+	(*ProtocolVersion)(nil),          // 23: portal.v1.ProtocolVersion
+	(*IceServer)(nil),                // 24: portal.v1.IceServer
 }
 var file_portal_v1_beacon_proto_depIdxs = []int32{
-	22, // 0: portal.v1.VersionInfo.protocol_min:type_name -> portal.v1.ProtocolVersion
-	22, // 1: portal.v1.VersionInfo.protocol_max:type_name -> portal.v1.ProtocolVersion
+	23, // 0: portal.v1.VersionInfo.protocol_min:type_name -> portal.v1.ProtocolVersion
+	23, // 1: portal.v1.VersionInfo.protocol_max:type_name -> portal.v1.ProtocolVersion
 	0,  // 2: portal.v1.Envelope.kind:type_name -> portal.v1.EnvelopeKind
 	5,  // 3: portal.v1.HostFrame.envelope:type_name -> portal.v1.Envelope
 	7,  // 4: portal.v1.HostFrame.admit:type_name -> portal.v1.Admit
@@ -1561,19 +1629,21 @@ var file_portal_v1_beacon_proto_depIdxs = []int32{
 	5,  // 10: portal.v1.BeaconFrame.envelope:type_name -> portal.v1.Envelope
 	14, // 11: portal.v1.BeaconFrame.welcome:type_name -> portal.v1.Welcome
 	15, // 12: portal.v1.BeaconFrame.controller_joined:type_name -> portal.v1.ControllerJoined
-	16, // 13: portal.v1.BeaconFrame.controller_left:type_name -> portal.v1.ControllerLeft
-	17, // 14: portal.v1.BeaconFrame.ice_servers:type_name -> portal.v1.IceServers
-	18, // 15: portal.v1.BeaconFrame.nameplate_allocated:type_name -> portal.v1.NameplateAllocated
-	19, // 16: portal.v1.BeaconFrame.nameplate_resolved:type_name -> portal.v1.NameplateResolved
-	20, // 17: portal.v1.BeaconFrame.host_status:type_name -> portal.v1.HostStatus
-	21, // 18: portal.v1.BeaconFrame.disconnected:type_name -> portal.v1.Disconnected
-	23, // 19: portal.v1.IceServers.servers:type_name -> portal.v1.IceServer
-	1,  // 20: portal.v1.Disconnected.reason:type_name -> portal.v1.DisconnectReason
-	21, // [21:21] is the sub-list for method output_type
-	21, // [21:21] is the sub-list for method input_type
-	21, // [21:21] is the sub-list for extension type_name
-	21, // [21:21] is the sub-list for extension extendee
-	0,  // [0:21] is the sub-list for field type_name
+	17, // 13: portal.v1.BeaconFrame.controller_left:type_name -> portal.v1.ControllerLeft
+	18, // 14: portal.v1.BeaconFrame.ice_servers:type_name -> portal.v1.IceServers
+	19, // 15: portal.v1.BeaconFrame.nameplate_allocated:type_name -> portal.v1.NameplateAllocated
+	20, // 16: portal.v1.BeaconFrame.nameplate_resolved:type_name -> portal.v1.NameplateResolved
+	21, // 17: portal.v1.BeaconFrame.host_status:type_name -> portal.v1.HostStatus
+	22, // 18: portal.v1.BeaconFrame.disconnected:type_name -> portal.v1.Disconnected
+	16, // 19: portal.v1.BeaconFrame.controller_roster:type_name -> portal.v1.ControllerRoster
+	15, // 20: portal.v1.ControllerRoster.controllers:type_name -> portal.v1.ControllerJoined
+	24, // 21: portal.v1.IceServers.servers:type_name -> portal.v1.IceServer
+	1,  // 22: portal.v1.Disconnected.reason:type_name -> portal.v1.DisconnectReason
+	23, // [23:23] is the sub-list for method output_type
+	23, // [23:23] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_portal_v1_beacon_proto_init() }
@@ -1603,6 +1673,7 @@ func file_portal_v1_beacon_proto_init() {
 		(*BeaconFrame_NameplateResolved)(nil),
 		(*BeaconFrame_HostStatus)(nil),
 		(*BeaconFrame_Disconnected)(nil),
+		(*BeaconFrame_ControllerRoster)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1610,7 +1681,7 @@ func file_portal_v1_beacon_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_portal_v1_beacon_proto_rawDesc), len(file_portal_v1_beacon_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   20,
+			NumMessages:   21,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

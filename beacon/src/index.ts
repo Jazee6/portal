@@ -1,16 +1,46 @@
 import { create, toJson } from "@bufbuild/protobuf";
-import { VersionInfoSchema } from "@portal/proto/beacon";
+import {
+  CreatePortalResponseSchema,
+  DisconnectReason,
+  ResolveNameplateResponseSchema,
+  VersionInfoSchema,
+} from "@portal/proto/beacon";
+import { ErrorCode, ErrorSchema } from "@portal/proto/common";
 import {
   PROTOCOL_MAJOR,
   PROTOCOL_MIN_MAJOR,
   PROTOCOL_MINOR,
 } from "@portal/proto/protocol";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
+import { rejectWebSocket } from "./frames";
+import { hashToken, isPortalId, newHostToken, newPortalId } from "./ids";
+import { nameplateRegistry } from "./nameplate-registry";
+import { NAMEPLATE_RE } from "./nameplates";
+import { DO_HEADER } from "./portal-do";
 
 export { NameplateRegistry } from "./nameplate-registry";
 export { PortalDO } from "./portal-do";
 
+type Ctx = Context<{ Bindings: Env }>;
+
 const app = new Hono<{ Bindings: Env }>();
+
+function apiError(
+  c: Ctx,
+  status: ContentfulStatusCode,
+  code: ErrorCode,
+  message: string,
+) {
+  return c.json(
+    toJson(ErrorSchema, create(ErrorSchema, { code, message })),
+    status,
+  );
+}
+
+function clientIp(c: Ctx): string {
+  return c.req.header("CF-Connecting-IP") ?? "unknown";
+}
 
 app.get("/version.json", (c) =>
   c.json(
@@ -25,10 +55,88 @@ app.get("/version.json", (c) =>
   ),
 );
 
-// 以下路由在 M1 §3 实现。
-const notImplemented = () => new Response("Not Implemented", { status: 501 });
-app.post("/api/portals", notImplemented);
-app.post("/api/join/:nameplate", notImplemented);
-app.get("/api/portals/:id/ws", notImplemented);
+app.post("/api/portals", async (c) => {
+  const { success } = await c.env.CREATE_PORTAL_LIMITER.limit({
+    key: clientIp(c),
+  });
+  if (!success)
+    return apiError(c, 429, ErrorCode.RATE_LIMITED, "too many portals");
+
+  // portalId 只有 50 bit，碰撞极少见，碰撞时重新生成。
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const portalId = newPortalId();
+    const hostToken = newHostToken();
+    if (
+      await c.env.PORTAL.getByName(portalId).init(
+        portalId,
+        await hashToken(hostToken),
+      )
+    ) {
+      return c.json(
+        toJson(
+          CreatePortalResponseSchema,
+          create(CreatePortalResponseSchema, { portalId, hostToken }),
+        ),
+      );
+    }
+  }
+  return apiError(c, 500, ErrorCode.INTERNAL, "portal id collision");
+});
+
+app.post("/api/join/:nameplate", async (c) => {
+  const nameplate = c.req.param("nameplate");
+  if (!NAMEPLATE_RE.test(nameplate)) {
+    return apiError(c, 400, ErrorCode.INVALID_ARGUMENT, "invalid nameplate");
+  }
+  const { success } = await c.env.JOIN_LIMITER.limit({ key: clientIp(c) });
+  if (!success)
+    return apiError(c, 429, ErrorCode.RATE_LIMITED, "too many attempts");
+
+  const portalId = await nameplateRegistry(c.env).resolve(nameplate);
+  if (portalId === null)
+    return apiError(c, 404, ErrorCode.JOIN_CODE_INVALID, "unknown nameplate");
+  await c.env.PORTAL.getByName(portalId).nameplateResolved(nameplate);
+  return c.json(
+    toJson(
+      ResolveNameplateResponseSchema,
+      create(ResolveNameplateResponseSchema, { portalId }),
+    ),
+  );
+});
+
+app.get("/api/portals/:id/ws", (c) => {
+  const role = c.req.query("role");
+  if (role !== "host" && role !== "controller") {
+    return apiError(
+      c,
+      400,
+      ErrorCode.INVALID_ARGUMENT,
+      "role must be host or controller",
+    );
+  }
+  if (c.req.header("Upgrade") !== "websocket") {
+    return apiError(c, 426, ErrorCode.INVALID_ARGUMENT, "expected websocket");
+  }
+  const portalId = c.req.param("id");
+  if (!isPortalId(portalId)) {
+    return role === "host"
+      ? apiError(c, 404, ErrorCode.PORTAL_NOT_FOUND, "portal not found")
+      : rejectWebSocket(DisconnectReason.PORTAL_NOT_FOUND);
+  }
+
+  // 重建请求头：只带 DO 需要的内容，地区取自 request.cf，客户端无法伪造。
+  const cf = c.req.raw.cf;
+  const headers = new Headers({ Upgrade: "websocket", [DO_HEADER.role]: role });
+  const auth = c.req.header("Authorization");
+  if (role === "host" && auth) headers.set("Authorization", auth);
+  if (role === "controller") {
+    headers.set(DO_HEADER.country, String(cf?.country ?? ""));
+    headers.set(DO_HEADER.region, String(cf?.region ?? ""));
+    headers.set(DO_HEADER.city, String(cf?.city ?? ""));
+  }
+  return c.env.PORTAL.getByName(portalId).fetch(
+    new Request(c.req.url, { headers }),
+  );
+});
 
 export default app;

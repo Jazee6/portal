@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file portal/v1/beacon.proto.
  */
 export const file_portal_v1_beacon: GenFile = /*@__PURE__*/
-  fileDesc("ChZwb3J0YWwvdjEvYmVhY29uLnByb3RvEglwb3J0YWwudjEiPQoUQ3JlYXRlUG9ydGFsUmVzcG9uc2USEQoJcG9ydGFsX2lkGAEgASgJEhIKCmhvc3RfdG9rZW4YAiABKAkiLQoYUmVzb2x2ZU5hbWVwbGF0ZVJlc3BvbnNlEhEKCXBvcnRhbF9pZBgBIAEoCSKgAQoLVmVyc2lvbkluZm8SEwoLd2ViX3ZlcnNpb24YASABKAkSMAoMcHJvdG9jb2xfbWluGAIgASgLMhoucG9ydGFsLnYxLlByb3RvY29sVmVyc2lvbhIwCgxwcm90b2NvbF9tYXgYAyABKAsyGi5wb3J0YWwudjEuUHJvdG9jb2xWZXJzaW9uEhgKEHdlYl9idWlsZF9zaGEyNTYYBCABKAkiXAoIRW52ZWxvcGUSDAoEZnJvbRgBIAEoCRIKCgJ0bxgCIAEoCRIlCgRraW5kGAMgASgOMhcucG9ydGFsLnYxLkVudmVsb3BlS2luZBIPCgdwYXlsb2FkGAQgASgMIpoCCglIb3N0RnJhbWUSJwoIZW52ZWxvcGUYASABKAsyEy5wb3J0YWwudjEuRW52ZWxvcGVIABIhCgVhZG1pdBgCIAEoCzIQLnBvcnRhbC52MS5BZG1pdEgAEh8KBGtpY2sYAyABKAsyDy5wb3J0YWwudjEuS2lja0gAEiEKBWNsb3NlGAQgASgLMhAucG9ydGFsLnYxLkNsb3NlSAASOgoSYWxsb2NhdGVfbmFtZXBsYXRlGAUgASgLMhwucG9ydGFsLnYxLkFsbG9jYXRlTmFtZXBsYXRlSAASOAoRcmVsZWFzZV9uYW1lcGxhdGUYBiABKAsyGy5wb3J0YWwudjEuUmVsZWFzZU5hbWVwbGF0ZUgAQgcKBWZyYW1lIh4KBUFkbWl0EhUKDWNvbnRyb2xsZXJfaWQYASABKAkiHQoES2ljaxIVCg1jb250cm9sbGVyX2lkGAEgASgJIgcKBUNsb3NlIhMKEUFsbG9jYXRlTmFtZXBsYXRlIhIKEFJlbGVhc2VOYW1lcGxhdGUiQwoPQ29udHJvbGxlckZyYW1lEicKCGVudmVsb3BlGAEgASgLMhMucG9ydGFsLnYxLkVudmVsb3BlSABCBwoFZnJhbWUi3QMKC0JlYWNvbkZyYW1lEicKCGVudmVsb3BlGAEgASgLMhMucG9ydGFsLnYxLkVudmVsb3BlSAASJQoHd2VsY29tZRgCIAEoCzISLnBvcnRhbC52MS5XZWxjb21lSAASOAoRY29udHJvbGxlcl9qb2luZWQYAyABKAsyGy5wb3J0YWwudjEuQ29udHJvbGxlckpvaW5lZEgAEjQKD2NvbnRyb2xsZXJfbGVmdBgEIAEoCzIZLnBvcnRhbC52MS5Db250cm9sbGVyTGVmdEgAEiwKC2ljZV9zZXJ2ZXJzGAUgASgLMhUucG9ydGFsLnYxLkljZVNlcnZlcnNIABI8ChNuYW1lcGxhdGVfYWxsb2NhdGVkGAYgASgLMh0ucG9ydGFsLnYxLk5hbWVwbGF0ZUFsbG9jYXRlZEgAEjoKEm5hbWVwbGF0ZV9yZXNvbHZlZBgHIAEoCzIcLnBvcnRhbC52MS5OYW1lcGxhdGVSZXNvbHZlZEgAEiwKC2hvc3Rfc3RhdHVzGAggASgLMhUucG9ydGFsLnYxLkhvc3RTdGF0dXNIABIvCgxkaXNjb25uZWN0ZWQYCSABKAsyFy5wb3J0YWwudjEuRGlzY29ubmVjdGVkSABCBwoFZnJhbWUiOAoHV2VsY29tZRIVCg1jb250cm9sbGVyX2lkGAEgASgJEhYKDmhvc3RfY29ubmVjdGVkGAIgASgIIlgKEENvbnRyb2xsZXJKb2luZWQSFQoNY29udHJvbGxlcl9pZBgBIAEoCRIPCgdjb3VudHJ5GAIgASgJEg4KBnJlZ2lvbhgDIAEoCRIMCgRjaXR5GAQgASgJIicKDkNvbnRyb2xsZXJMZWZ0EhUKDWNvbnRyb2xsZXJfaWQYASABKAkiTwoKSWNlU2VydmVycxIlCgdzZXJ2ZXJzGAEgAygLMhQucG9ydGFsLnYxLkljZVNlcnZlchIaChJleHBpcmVzX2F0X3VuaXhfbXMYAiABKAMiJwoSTmFtZXBsYXRlQWxsb2NhdGVkEhEKCW5hbWVwbGF0ZRgBIAEoCSImChFOYW1lcGxhdGVSZXNvbHZlZBIRCgluYW1lcGxhdGUYASABKAkiHwoKSG9zdFN0YXR1cxIRCgljb25uZWN0ZWQYASABKAgiOwoMRGlzY29ubmVjdGVkEisKBnJlYXNvbhgBIAEoDjIbLnBvcnRhbC52MS5EaXNjb25uZWN0UmVhc29uKngKDEVudmVsb3BlS2luZBIdChlFTlZFTE9QRV9LSU5EX1VOU1BFQ0lGSUVEEAASFwoTRU5WRUxPUEVfS0lORF9IRUxMTxABEhgKFEVOVkVMT1BFX0tJTkRfU0lHTkFMEAISFgoSRU5WRUxPUEVfS0lORF9KT0lOEAMqqAIKEERpc2Nvbm5lY3RSZWFzb24SIQodRElTQ09OTkVDVF9SRUFTT05fVU5TUEVDSUZJRUQQABIjCh9ESVNDT05ORUNUX1JFQVNPTl9QT1JUQUxfQ0xPU0VEEAESHwobRElTQ09OTkVDVF9SRUFTT05fSE9TVF9MT1NUEAISHAoYRElTQ09OTkVDVF9SRUFTT05fS0lDS0VEEAMSIgoeRElTQ09OTkVDVF9SRUFTT05fUkFURV9MSU1JVEVEEAQSIQodRElTQ09OTkVDVF9SRUFTT05fUE9SVEFMX0JVU1kQBRIeChpESVNDT05ORUNUX1JFQVNPTl9SRVBMQUNFRBAGEiYKIkRJU0NPTk5FQ1RfUkVBU09OX1BPUlRBTF9OT1RfRk9VTkQQB0KaAQoNY29tLnBvcnRhbC52MUILQmVhY29uUHJvdG9QAVo3cG9ydGFsLnZ1aWtpLmNvbS9ob3N0L2ludGVybmFsL3Byb3RvL3BvcnRhbC92MTtwb3J0YWx2MaICA1BYWKoCCVBvcnRhbC5WMcoCCVBvcnRhbFxWMeICFVBvcnRhbFxWMVxHUEJNZXRhZGF0YeoCClBvcnRhbDo6VjFiBnByb3RvMw", [file_portal_v1_common]);
+  fileDesc("ChZwb3J0YWwvdjEvYmVhY29uLnByb3RvEglwb3J0YWwudjEiPQoUQ3JlYXRlUG9ydGFsUmVzcG9uc2USEQoJcG9ydGFsX2lkGAEgASgJEhIKCmhvc3RfdG9rZW4YAiABKAkiLQoYUmVzb2x2ZU5hbWVwbGF0ZVJlc3BvbnNlEhEKCXBvcnRhbF9pZBgBIAEoCSKgAQoLVmVyc2lvbkluZm8SEwoLd2ViX3ZlcnNpb24YASABKAkSMAoMcHJvdG9jb2xfbWluGAIgASgLMhoucG9ydGFsLnYxLlByb3RvY29sVmVyc2lvbhIwCgxwcm90b2NvbF9tYXgYAyABKAsyGi5wb3J0YWwudjEuUHJvdG9jb2xWZXJzaW9uEhgKEHdlYl9idWlsZF9zaGEyNTYYBCABKAkiXAoIRW52ZWxvcGUSDAoEZnJvbRgBIAEoCRIKCgJ0bxgCIAEoCRIlCgRraW5kGAMgASgOMhcucG9ydGFsLnYxLkVudmVsb3BlS2luZBIPCgdwYXlsb2FkGAQgASgMIpoCCglIb3N0RnJhbWUSJwoIZW52ZWxvcGUYASABKAsyEy5wb3J0YWwudjEuRW52ZWxvcGVIABIhCgVhZG1pdBgCIAEoCzIQLnBvcnRhbC52MS5BZG1pdEgAEh8KBGtpY2sYAyABKAsyDy5wb3J0YWwudjEuS2lja0gAEiEKBWNsb3NlGAQgASgLMhAucG9ydGFsLnYxLkNsb3NlSAASOgoSYWxsb2NhdGVfbmFtZXBsYXRlGAUgASgLMhwucG9ydGFsLnYxLkFsbG9jYXRlTmFtZXBsYXRlSAASOAoRcmVsZWFzZV9uYW1lcGxhdGUYBiABKAsyGy5wb3J0YWwudjEuUmVsZWFzZU5hbWVwbGF0ZUgAQgcKBWZyYW1lIh4KBUFkbWl0EhUKDWNvbnRyb2xsZXJfaWQYASABKAkiHQoES2ljaxIVCg1jb250cm9sbGVyX2lkGAEgASgJIgcKBUNsb3NlIhMKEUFsbG9jYXRlTmFtZXBsYXRlIhIKEFJlbGVhc2VOYW1lcGxhdGUiQwoPQ29udHJvbGxlckZyYW1lEicKCGVudmVsb3BlGAEgASgLMhMucG9ydGFsLnYxLkVudmVsb3BlSABCBwoFZnJhbWUilwQKC0JlYWNvbkZyYW1lEicKCGVudmVsb3BlGAEgASgLMhMucG9ydGFsLnYxLkVudmVsb3BlSAASJQoHd2VsY29tZRgCIAEoCzISLnBvcnRhbC52MS5XZWxjb21lSAASOAoRY29udHJvbGxlcl9qb2luZWQYAyABKAsyGy5wb3J0YWwudjEuQ29udHJvbGxlckpvaW5lZEgAEjQKD2NvbnRyb2xsZXJfbGVmdBgEIAEoCzIZLnBvcnRhbC52MS5Db250cm9sbGVyTGVmdEgAEiwKC2ljZV9zZXJ2ZXJzGAUgASgLMhUucG9ydGFsLnYxLkljZVNlcnZlcnNIABI8ChNuYW1lcGxhdGVfYWxsb2NhdGVkGAYgASgLMh0ucG9ydGFsLnYxLk5hbWVwbGF0ZUFsbG9jYXRlZEgAEjoKEm5hbWVwbGF0ZV9yZXNvbHZlZBgHIAEoCzIcLnBvcnRhbC52MS5OYW1lcGxhdGVSZXNvbHZlZEgAEiwKC2hvc3Rfc3RhdHVzGAggASgLMhUucG9ydGFsLnYxLkhvc3RTdGF0dXNIABIvCgxkaXNjb25uZWN0ZWQYCSABKAsyFy5wb3J0YWwudjEuRGlzY29ubmVjdGVkSAASOAoRY29udHJvbGxlcl9yb3N0ZXIYCiABKAsyGy5wb3J0YWwudjEuQ29udHJvbGxlclJvc3RlckgAQgcKBWZyYW1lIjgKB1dlbGNvbWUSFQoNY29udHJvbGxlcl9pZBgBIAEoCRIWCg5ob3N0X2Nvbm5lY3RlZBgCIAEoCCJYChBDb250cm9sbGVySm9pbmVkEhUKDWNvbnRyb2xsZXJfaWQYASABKAkSDwoHY291bnRyeRgCIAEoCRIOCgZyZWdpb24YAyABKAkSDAoEY2l0eRgEIAEoCSJEChBDb250cm9sbGVyUm9zdGVyEjAKC2NvbnRyb2xsZXJzGAEgAygLMhsucG9ydGFsLnYxLkNvbnRyb2xsZXJKb2luZWQiJwoOQ29udHJvbGxlckxlZnQSFQoNY29udHJvbGxlcl9pZBgBIAEoCSJPCgpJY2VTZXJ2ZXJzEiUKB3NlcnZlcnMYASADKAsyFC5wb3J0YWwudjEuSWNlU2VydmVyEhoKEmV4cGlyZXNfYXRfdW5peF9tcxgCIAEoAyInChJOYW1lcGxhdGVBbGxvY2F0ZWQSEQoJbmFtZXBsYXRlGAEgASgJIiYKEU5hbWVwbGF0ZVJlc29sdmVkEhEKCW5hbWVwbGF0ZRgBIAEoCSIfCgpIb3N0U3RhdHVzEhEKCWNvbm5lY3RlZBgBIAEoCCI7CgxEaXNjb25uZWN0ZWQSKwoGcmVhc29uGAEgASgOMhsucG9ydGFsLnYxLkRpc2Nvbm5lY3RSZWFzb24qeAoMRW52ZWxvcGVLaW5kEh0KGUVOVkVMT1BFX0tJTkRfVU5TUEVDSUZJRUQQABIXChNFTlZFTE9QRV9LSU5EX0hFTExPEAESGAoURU5WRUxPUEVfS0lORF9TSUdOQUwQAhIWChJFTlZFTE9QRV9LSU5EX0pPSU4QAyqoAgoQRGlzY29ubmVjdFJlYXNvbhIhCh1ESVNDT05ORUNUX1JFQVNPTl9VTlNQRUNJRklFRBAAEiMKH0RJU0NPTk5FQ1RfUkVBU09OX1BPUlRBTF9DTE9TRUQQARIfChtESVNDT05ORUNUX1JFQVNPTl9IT1NUX0xPU1QQAhIcChhESVNDT05ORUNUX1JFQVNPTl9LSUNLRUQQAxIiCh5ESVNDT05ORUNUX1JFQVNPTl9SQVRFX0xJTUlURUQQBBIhCh1ESVNDT05ORUNUX1JFQVNPTl9QT1JUQUxfQlVTWRAFEh4KGkRJU0NPTk5FQ1RfUkVBU09OX1JFUExBQ0VEEAYSJgoiRElTQ09OTkVDVF9SRUFTT05fUE9SVEFMX05PVF9GT1VORBAHQpoBCg1jb20ucG9ydGFsLnYxQgtCZWFjb25Qcm90b1ABWjdwb3J0YWwudnVpa2kuY29tL2hvc3QvaW50ZXJuYWwvcHJvdG8vcG9ydGFsL3YxO3BvcnRhbHYxogIDUFhYqgIJUG9ydGFsLlYxygIJUG9ydGFsXFYx4gIVUG9ydGFsXFYxXEdQQk1ldGFkYXRh6gIKUG9ydGFsOjpWMWIGcHJvdG8z", [file_portal_v1_common]);
 
 /**
  * POST /api/portals 的响应。
@@ -384,6 +384,14 @@ export type BeaconFrame = Message<"portal.v1.BeaconFrame"> & {
      */
     value: Disconnected;
     case: "disconnected";
+  } | {
+    /**
+     * → Host：每次连接（含断线重连）后的第一帧
+     *
+     * @generated from field: portal.v1.ControllerRoster controller_roster = 10;
+     */
+    value: ControllerRoster;
+    case: "controllerRoster";
   } | { case: undefined; value?: undefined };
 };
 
@@ -457,6 +465,26 @@ export const ControllerJoinedSchema: GenMessage<ControllerJoined> = /*@__PURE__*
   messageDesc(file_portal_v1_beacon, 13);
 
 /**
+ * 当前在线的全部 Controller。Host 用它整体替换本地列表（断线期间离开的人不会再收到 ControllerLeft），
+ * 之后按 ControllerJoined / ControllerLeft 增量更新。
+ *
+ * @generated from message portal.v1.ControllerRoster
+ */
+export type ControllerRoster = Message<"portal.v1.ControllerRoster"> & {
+  /**
+   * @generated from field: repeated portal.v1.ControllerJoined controllers = 1;
+   */
+  controllers: ControllerJoined[];
+};
+
+/**
+ * Describes the message portal.v1.ControllerRoster.
+ * Use `create(ControllerRosterSchema)` to create a new message.
+ */
+export const ControllerRosterSchema: GenMessage<ControllerRoster> = /*@__PURE__*/
+  messageDesc(file_portal_v1_beacon, 14);
+
+/**
  * @generated from message portal.v1.ControllerLeft
  */
 export type ControllerLeft = Message<"portal.v1.ControllerLeft"> & {
@@ -471,7 +499,7 @@ export type ControllerLeft = Message<"portal.v1.ControllerLeft"> & {
  * Use `create(ControllerLeftSchema)` to create a new message.
  */
 export const ControllerLeftSchema: GenMessage<ControllerLeft> = /*@__PURE__*/
-  messageDesc(file_portal_v1_beacon, 14);
+  messageDesc(file_portal_v1_beacon, 15);
 
 /**
  * STUN + TURN 服务器。TURN 凭证的 customIdentifier 为 portalId。
@@ -497,7 +525,7 @@ export type IceServers = Message<"portal.v1.IceServers"> & {
  * Use `create(IceServersSchema)` to create a new message.
  */
 export const IceServersSchema: GenMessage<IceServers> = /*@__PURE__*/
-  messageDesc(file_portal_v1_beacon, 15);
+  messageDesc(file_portal_v1_beacon, 16);
 
 /**
  * @generated from message portal.v1.NameplateAllocated
@@ -516,7 +544,7 @@ export type NameplateAllocated = Message<"portal.v1.NameplateAllocated"> & {
  * Use `create(NameplateAllocatedSchema)` to create a new message.
  */
 export const NameplateAllocatedSchema: GenMessage<NameplateAllocated> = /*@__PURE__*/
-  messageDesc(file_portal_v1_beacon, 16);
+  messageDesc(file_portal_v1_beacon, 17);
 
 /**
  * 有人解析了 Host 持有的编号（映射已删除）。Host 应保留对应密码等待这一次 CPace，
@@ -536,7 +564,7 @@ export type NameplateResolved = Message<"portal.v1.NameplateResolved"> & {
  * Use `create(NameplateResolvedSchema)` to create a new message.
  */
 export const NameplateResolvedSchema: GenMessage<NameplateResolved> = /*@__PURE__*/
-  messageDesc(file_portal_v1_beacon, 17);
+  messageDesc(file_portal_v1_beacon, 18);
 
 /**
  * @generated from message portal.v1.HostStatus
@@ -553,7 +581,7 @@ export type HostStatus = Message<"portal.v1.HostStatus"> & {
  * Use `create(HostStatusSchema)` to create a new message.
  */
 export const HostStatusSchema: GenMessage<HostStatus> = /*@__PURE__*/
-  messageDesc(file_portal_v1_beacon, 18);
+  messageDesc(file_portal_v1_beacon, 19);
 
 /**
  * @generated from message portal.v1.Disconnected
@@ -570,7 +598,7 @@ export type Disconnected = Message<"portal.v1.Disconnected"> & {
  * Use `create(DisconnectedSchema)` to create a new message.
  */
 export const DisconnectedSchema: GenMessage<Disconnected> = /*@__PURE__*/
-  messageDesc(file_portal_v1_beacon, 19);
+  messageDesc(file_portal_v1_beacon, 20);
 
 /**
  * @generated from enum portal.v1.EnvelopeKind

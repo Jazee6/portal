@@ -119,6 +119,8 @@ message BeaconFrame {
     HostStatus host_status = 8;
     // → Host 或 Controller，随后 Beacon 关闭连接
     Disconnected disconnected = 9;
+    // → Host：每次连接（含断线重连）后的第一帧
+    ControllerRoster controller_roster = 10;
   }
 }
 
@@ -136,6 +138,12 @@ message ControllerJoined {
   string country = 2;
   string region = 3;
   string city = 4;
+}
+
+// 当前在线的全部 Controller。Host 用它整体替换本地列表（断线期间离开的人不会再收到 ControllerLeft），
+// 之后按 ControllerJoined / ControllerLeft 增量更新。
+message ControllerRoster {
+  repeated ControllerJoined controllers = 1;
 }
 
 message ControllerLeft {

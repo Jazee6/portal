@@ -1,0 +1,4 @@
+# 复制为 .dev.vars 供本地开发使用（.dev.vars 不提交）。
+# Cloudflare Realtime TURN 的 Key ID 与 API Token；本地留空时 Beacon 只下发 STUN（部署时必须配置）。
+TURN_KEY_ID=
+TURN_KEY_API_TOKEN=

@@ -1,4 +1,453 @@
 import { DurableObject } from "cloudflare:workers";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import {
+  ControllerFrameSchema,
+  DisconnectReason,
+  type Envelope,
+  EnvelopeSchema,
+  type HostFrame,
+  HostFrameSchema,
+  type IceServers,
+  IceServersSchema,
+} from "@portal/proto/beacon";
+import {
+  type BeaconFrameInit,
+  disconnect,
+  rejectWebSocket,
+  sendFrame,
+} from "./frames";
+import { hashesEqual, hashToken, newControllerId } from "./ids";
+import { nameplateRegistry } from "./nameplate-registry";
+import { issueIceServers } from "./turn";
 
-// 每个 Portal 一个：转发 Envelope、维护已接纳状态、签发 TURN 凭证。在 M1 §3 实现。
-export class PortalDO extends DurableObject<Env> {}
+/** 每个 Portal 同时存在的未接纳 Controller 上限。 */
+export const MAX_PENDING_CONTROLLERS = 10;
+/** 每个 Portal 每分钟允许的 Controller 加入次数。 */
+export const MAX_JOINS_PER_MINUTE = 30;
+/** 超过该大小的帧直接丢弃。 */
+export const MAX_FRAME_BYTES = 64 * 1024;
+/** Host 在线时 Alarm 的巡检间隔，兜底处理未触发 close 事件的断线（例如 DO 重启）。 */
+const WATCHDOG_MS = 10 * 60 * 1000;
+/** Host 的 TURN 凭证剩余有效期低于该值时重新签发。 */
+const HOST_ICE_REFRESH_MS = 60 * 60 * 1000;
+
+const HOST = "host";
+
+type HostAttachment = { role: "host"; conn: string };
+type ControllerAttachment = {
+  role: "controller";
+  id: string;
+  country: string;
+  region: string;
+  city: string;
+  admitted: boolean;
+  joinedAt: number;
+};
+type Attachment = HostAttachment | ControllerAttachment;
+
+/** Worker 转给 DO 的请求头：地区来自 request.cf，由 Worker 重建，客户端无法伪造。 */
+export const DO_HEADER = {
+  role: "x-portal-role",
+  country: "x-portal-country",
+  region: "x-portal-region",
+  city: "x-portal-city",
+} as const;
+
+type Stored = {
+  portalId: string;
+  hostTokenHash: string;
+  /** 当前 Host 连接的代号；被新连接替换的旧连接据此忽略自己的 close 事件。 */
+  hostConn?: string;
+  /** Host 断线（或创建后尚未连上）的时间。 */
+  hostLostAt?: number;
+  nameplate?: string;
+  /** Host 断线期间被解析的编号，重连后补发 NameplateResolved。 */
+  resolvedWhileAway?: string;
+  joinTimes?: number[];
+  hostIce?: Uint8Array;
+};
+
+/**
+ * 每个 Portal 一个：按 to 转发 Envelope（不解密）、维护已接纳状态、签发 TURN 凭证、
+ * 限制未接纳 Controller，以及 Host 断线宽限与清理。所有状态都放在 storage 和
+ * WebSocket attachment 中，休眠后依然有效。
+ */
+export class PortalDO extends DurableObject<Env> {
+  private get graceMs(): number {
+    return Number(this.env.HOST_GRACE_SECONDS) * 1000;
+  }
+
+  private async get<K extends keyof Stored>(
+    key: K,
+  ): Promise<Stored[K] | undefined> {
+    return this.ctx.storage.get<Stored[K]>(key);
+  }
+
+  // ===== RPC（由 Worker 调用）=====
+
+  /** 初始化新建的 Portal。portalId 碰撞（已存在）时返回 false。 */
+  async init(portalId: string, hostTokenHash: string): Promise<boolean> {
+    if (await this.get("portalId")) return false;
+    const now = Date.now();
+    await this.ctx.storage.put({ portalId, hostTokenHash, hostLostAt: now });
+    // Host 一直没连上时由 Alarm 清理。
+    await this.ctx.storage.setAlarm(now + this.graceMs);
+    return true;
+  }
+
+  /** NameplateRegistry 已解析 Host 持有的编号。 */
+  async nameplateResolved(nameplate: string): Promise<void> {
+    if ((await this.get("nameplate")) !== nameplate) return;
+    await this.ctx.storage.delete("nameplate");
+    const host = await this.hostSocket();
+    if (host) {
+      sendFrame(host, { case: "nameplateResolved", value: { nameplate } });
+    } else {
+      // Host 处于断线宽限期：重连后补发。
+      await this.ctx.storage.put("resolvedWhileAway", nameplate);
+    }
+  }
+
+  // ===== WebSocket 接入 =====
+
+  override async fetch(request: Request): Promise<Response> {
+    if (request.headers.get("Upgrade") !== "websocket") {
+      return new Response("Expected WebSocket", { status: 426 });
+    }
+    const role = request.headers.get(DO_HEADER.role);
+    const hostTokenHash = await this.get("hostTokenHash");
+    if (role === HOST) {
+      if (!hostTokenHash)
+        return new Response("Portal not found", { status: 404 });
+      const token = /^Bearer (.+)$/.exec(
+        request.headers.get("Authorization") ?? "",
+      )?.[1];
+      if (!token || !hashesEqual(await hashToken(token), hostTokenHash)) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+      return this.acceptHost();
+    }
+    if (!hostTokenHash)
+      return rejectWebSocket(DisconnectReason.PORTAL_NOT_FOUND);
+    return this.acceptController(request.headers);
+  }
+
+  private async acceptHost(): Promise<Response> {
+    const wasConnected = !!(await this.hostSocket());
+    for (const old of this.ctx.getWebSockets(HOST))
+      disconnect(old, DisconnectReason.REPLACED);
+
+    const { 0: client, 1: server } = new WebSocketPair();
+    const conn = crypto.randomUUID();
+    this.ctx.acceptWebSocket(server, [HOST]);
+    server.serializeAttachment({ role: "host", conn } satisfies HostAttachment);
+    await this.ctx.storage.put("hostConn", conn);
+    await this.ctx.storage.delete("hostLostAt");
+    await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_MS);
+
+    // 第一帧：当前在线的完整名单，Host 据此替换本地列表。
+    const controllers = this.controllers();
+    sendFrame(server, {
+      case: "controllerRoster",
+      value: {
+        controllers: controllers.map(({ att }) => ({
+          controllerId: att.id,
+          country: att.country,
+          region: att.region,
+          city: att.city,
+        })),
+      },
+    });
+    const resolved = await this.get("resolvedWhileAway");
+    if (resolved) {
+      sendFrame(server, {
+        case: "nameplateResolved",
+        value: { nameplate: resolved },
+      });
+      await this.ctx.storage.delete("resolvedWhileAway");
+    }
+    if (!wasConnected) {
+      for (const { ws } of controllers)
+        sendFrame(ws, { case: "hostStatus", value: { connected: true } });
+    }
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  private async acceptController(headers: Headers): Promise<Response> {
+    const pending = this.controllers().filter(
+      ({ att }) => !att.admitted,
+    ).length;
+    if (pending >= MAX_PENDING_CONTROLLERS)
+      return rejectWebSocket(DisconnectReason.PORTAL_BUSY);
+
+    const now = Date.now();
+    const recent = ((await this.get("joinTimes")) ?? []).filter(
+      (t) => t > now - 60_000,
+    );
+    if (recent.length >= MAX_JOINS_PER_MINUTE)
+      return rejectWebSocket(DisconnectReason.RATE_LIMITED);
+    recent.push(now);
+    await this.ctx.storage.put("joinTimes", recent);
+
+    const att: ControllerAttachment = {
+      role: "controller",
+      id: newControllerId(),
+      country: headers.get(DO_HEADER.country) ?? "",
+      region: headers.get(DO_HEADER.region) ?? "",
+      city: headers.get(DO_HEADER.city) ?? "",
+      admitted: false,
+      joinedAt: now,
+    };
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.ctx.acceptWebSocket(server, [att.id]);
+    server.serializeAttachment(att);
+
+    const host = await this.hostSocket();
+    sendFrame(server, {
+      case: "welcome",
+      value: { controllerId: att.id, hostConnected: !!host },
+    });
+    if (host) {
+      sendFrame(host, {
+        case: "controllerJoined",
+        value: {
+          controllerId: att.id,
+          country: att.country,
+          region: att.region,
+          city: att.city,
+        },
+      });
+    }
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  // ===== WebSocket 事件（Hibernation）=====
+
+  override async webSocketMessage(
+    ws: WebSocket,
+    message: string | ArrayBuffer,
+  ): Promise<void> {
+    if (typeof message === "string" || message.byteLength > MAX_FRAME_BYTES)
+      return;
+    const att = ws.deserializeAttachment() as Attachment;
+    try {
+      if (att.role === HOST) {
+        if ((await this.get("hostConn")) !== att.conn) return;
+        await this.onHostFrame(
+          fromBinary(HostFrameSchema, new Uint8Array(message)),
+        );
+      } else {
+        const frame = fromBinary(
+          ControllerFrameSchema,
+          new Uint8Array(message),
+        );
+        if (frame.frame.case === "envelope")
+          await this.onControllerEnvelope(att, frame.frame.value);
+      }
+    } catch (err) {
+      // 格式错误的帧直接丢弃。
+      console.warn("bad frame", err);
+    }
+  }
+
+  override async webSocketClose(ws: WebSocket): Promise<void> {
+    await this.onSocketGone(ws);
+  }
+
+  override async webSocketError(ws: WebSocket): Promise<void> {
+    await this.onSocketGone(ws);
+  }
+
+  private async onSocketGone(ws: WebSocket): Promise<void> {
+    const att = ws.deserializeAttachment() as Attachment | null;
+    if (!att || !(await this.get("portalId"))) return;
+    if (att.role === "controller") {
+      await this.sendToHost({
+        case: "controllerLeft",
+        value: { controllerId: att.id },
+      });
+      return;
+    }
+    // 被新连接替换的旧 Host 连接：不算断线。
+    if ((await this.get("hostConn")) !== att.conn) return;
+    await this.ctx.storage.delete("hostConn");
+    await this.hostLost();
+  }
+
+  private async hostLost(): Promise<void> {
+    const now = Date.now();
+    await this.ctx.storage.put("hostLostAt", now);
+    await this.ctx.storage.setAlarm(now + this.graceMs);
+    for (const { ws } of this.controllers()) {
+      sendFrame(ws, { case: "hostStatus", value: { connected: false } });
+    }
+  }
+
+  override async alarm(): Promise<void> {
+    if (!(await this.get("portalId"))) {
+      await this.ctx.storage.deleteAll();
+      return;
+    }
+    const now = Date.now();
+    if (await this.hostSocket()) {
+      await this.ctx.storage.setAlarm(now + WATCHDOG_MS);
+      return;
+    }
+    const lostAt = await this.get("hostLostAt");
+    if (lostAt === undefined) {
+      // Host 连接已消失却没有收到 close 事件。
+      await this.ctx.storage.delete("hostConn");
+      await this.hostLost();
+      return;
+    }
+    if (now >= lostAt + this.graceMs) {
+      await this.closePortal(DisconnectReason.HOST_LOST);
+    } else {
+      await this.ctx.storage.setAlarm(lostAt + this.graceMs);
+    }
+  }
+
+  // ===== 帧处理 =====
+
+  private async onHostFrame({ frame }: HostFrame): Promise<void> {
+    switch (frame.case) {
+      case "envelope": {
+        // 不按“已接纳”过滤：HelloReply、ApprovalPending 都发给尚未接纳的 Controller。
+        const target = this.controller(frame.value.to);
+        if (target)
+          sendFrame(target.ws, {
+            case: "envelope",
+            value: { ...frame.value, from: HOST },
+          });
+        return;
+      }
+      case "admit":
+        return this.admit(frame.value.controllerId);
+      case "kick": {
+        const target = this.controller(frame.value.controllerId);
+        if (target) disconnect(target.ws, DisconnectReason.KICKED);
+        return;
+      }
+      case "close":
+        return this.closePortal(DisconnectReason.PORTAL_CLOSED);
+      case "allocateNameplate": {
+        const portalId = (await this.get("portalId"))!;
+        const nameplate = await nameplateRegistry(this.env).allocate(portalId);
+        if (nameplate === null) {
+          console.error("nameplates exhausted");
+          await this.ctx.storage.delete("nameplate");
+          return;
+        }
+        await this.ctx.storage.put("nameplate", nameplate);
+        await this.ctx.storage.delete("resolvedWhileAway");
+        await this.sendToHost({
+          case: "nameplateAllocated",
+          value: { nameplate },
+        });
+        return;
+      }
+      case "releaseNameplate": {
+        const portalId = (await this.get("portalId"))!;
+        await nameplateRegistry(this.env).release(portalId);
+        await this.ctx.storage.delete("nameplate");
+        return;
+      }
+    }
+  }
+
+  private async onControllerEnvelope(
+    att: ControllerAttachment,
+    envelope: Envelope,
+  ): Promise<void> {
+    // Controller 只能与 Host 通信。
+    if (envelope.to !== HOST) return;
+    await this.sendToHost({
+      case: "envelope",
+      value: create(EnvelopeSchema, { ...envelope, from: att.id }),
+    });
+  }
+
+  private async admit(controllerId: string): Promise<void> {
+    const target = this.controller(controllerId);
+    if (!target || target.att.admitted) return;
+    target.ws.serializeAttachment({
+      ...target.att,
+      admitted: true,
+    } satisfies ControllerAttachment);
+
+    const portalId = (await this.get("portalId"))!;
+    const [controllerIce, hostIce] = await Promise.all([
+      issueIceServers(this.env, portalId),
+      this.hostIceServers(portalId),
+    ]);
+    sendFrame(target.ws, { case: "iceServers", value: controllerIce });
+    await this.sendToHost({ case: "iceServers", value: hostIce });
+  }
+
+  /** Host 的 TURN 凭证在多个 Controller 之间复用，临近过期时重新签发。 */
+  private async hostIceServers(portalId: string): Promise<IceServers> {
+    const cached = await this.get("hostIce");
+    if (cached) {
+      const ice = fromBinary(IceServersSchema, cached);
+      if (ice.expiresAtUnixMs > BigInt(Date.now() + HOST_ICE_REFRESH_MS))
+        return ice;
+    }
+    const ice = await issueIceServers(this.env, portalId);
+    if (ice.expiresAtUnixMs > 0n)
+      await this.ctx.storage.put("hostIce", toBinary(IceServersSchema, ice));
+    return ice;
+  }
+
+  /** 通知所有人、回收编号、清空状态。 */
+  private async closePortal(reason: DisconnectReason): Promise<void> {
+    const portalId = await this.get("portalId");
+    for (const { ws } of this.controllers()) disconnect(ws, reason);
+    for (const ws of this.ctx.getWebSockets(HOST)) {
+      try {
+        ws.close(1000, DisconnectReason[reason]);
+      } catch {
+        // 已关闭。
+      }
+    }
+    if (portalId) await nameplateRegistry(this.env).release(portalId);
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+
+  // ===== 连接查询 =====
+
+  private async hostSocket(): Promise<WebSocket | undefined> {
+    const conn = await this.get("hostConn");
+    if (!conn) return undefined;
+    return this.ctx
+      .getWebSockets(HOST)
+      .find(
+        (ws) =>
+          ws.readyState === WebSocket.OPEN &&
+          (ws.deserializeAttachment() as HostAttachment).conn === conn,
+      );
+  }
+
+  private async sendToHost(frame: BeaconFrameInit): Promise<void> {
+    const host = await this.hostSocket();
+    if (host) sendFrame(host, frame);
+  }
+
+  private controllers(): { ws: WebSocket; att: ControllerAttachment }[] {
+    return this.ctx
+      .getWebSockets()
+      .filter((ws) => ws.readyState === WebSocket.OPEN)
+      .map((ws) => ({ ws, att: ws.deserializeAttachment() as Attachment }))
+      .filter(
+        (c): c is { ws: WebSocket; att: ControllerAttachment } =>
+          c.att?.role === "controller",
+      );
+  }
+
+  private controller(
+    id: string,
+  ): { ws: WebSocket; att: ControllerAttachment } | undefined {
+    if (id === HOST) return undefined;
+    return this.controllers().find(({ att }) => att.id === id);
+  }
+}
