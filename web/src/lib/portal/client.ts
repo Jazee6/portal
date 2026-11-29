@@ -1,0 +1,828 @@
+// PortalClient：框架无关的 Controller 端，负责 Beacon 连接、加密信令、CPace、RTCPeerConnection 与续连。
+// 线上格式见 docs/protocol.md。React 通过 useSyncExternalStore 订阅 state。
+import {
+  create,
+  fromBinary,
+  type MessageInitShape,
+  toBinary,
+} from "@bufbuild/protobuf";
+import {
+  BeaconFrameSchema,
+  ControllerFrameSchema,
+  DisconnectReason,
+  EnvelopeKind,
+  type IceServers,
+} from "@portal/proto/beacon";
+import { AccessLevel, type Capability, ErrorCode } from "@portal/proto/common";
+import {
+  ControlHostMessageSchema,
+  ControlRequestSchema,
+} from "@portal/proto/control";
+import {
+  PROTOCOL_MAJOR,
+  PROTOCOL_MIN_MAJOR,
+  PROTOCOL_MINOR,
+} from "@portal/proto/protocol";
+import {
+  HelloReplySchema,
+  HelloSchema,
+  JoinGrantSchema,
+  JoinMessageSchema,
+  SdpType,
+  type SignalMessage,
+  SignalMessageSchema,
+} from "@portal/proto/signal";
+import { type Bytes, copy } from "./bytes";
+import { Initiator, InvalidShareError } from "./cpace";
+import {
+  aad,
+  deriveSession,
+  type Ephemeral,
+  HOST_ID,
+  helloKey,
+  joinGrantAad,
+  joinKey,
+  joinParams,
+  newEphemeral,
+  open,
+  seal,
+  type Session,
+} from "./crypto";
+import * as storage from "./storage";
+
+export const WEB_VERSION: string = import.meta.env.VITE_WEB_VERSION ?? "dev";
+
+// 结束原因，界面据此展示对应的状态页。
+export type CloseReason =
+  | "linkInvalid" // 链接不完整，或 Host 解不开 Hello（没有回复）
+  | "linkRotated"
+  | "resumeInvalid"
+  | "hostOutdated"
+  | "webOutdated"
+  | "approvalDenied"
+  | "approvalTimeout"
+  | "kicked"
+  | "portalClosed"
+  | "hostLost"
+  | "portalNotFound"
+  | "portalBusy"
+  | "rateLimited"
+  | "joinInvalid"
+  | "joinPaused"
+  | "joinWrong"
+  | "network"
+  | "connectionLost";
+
+export type Route = "direct" | "relay";
+
+export type State =
+  | { phase: "idle" }
+  | { phase: "connecting"; hostOnline: boolean }
+  | { phase: "approval"; verificationCode: string; timeoutSeconds: number }
+  | {
+      phase: "admitted";
+      access: AccessLevel;
+      capabilities: Capability[];
+      hostVersion: string;
+      rtc: "connecting" | "connected" | "reconnecting";
+      route: Route | null;
+    }
+  | { phase: "closed"; reason: CloseReason; hostVersion?: string };
+
+export interface JoinCode {
+  nameplate: string;
+  password: string;
+}
+
+// 可替换的环境依赖（测试中注入）。
+export interface Env {
+  WebSocket: typeof WebSocket;
+  RTCPeerConnection: typeof RTCPeerConnection;
+  fetch: typeof fetch;
+}
+
+export interface Options {
+  // Beacon 的 origin，默认为当前页面。
+  base?: string;
+  env?: Partial<Env>;
+  // 等待 HelloReply / JoinResponse 的时长（毫秒）。
+  replyTimeoutMs?: number;
+}
+
+type ControlListener = (
+  m: ReturnType<typeof fromBinary<typeof ControlHostMessageSchema>>,
+) => void;
+
+const RESUME_WINDOW_MS = 60_000;
+
+function defaultEnv(): Env {
+  return {
+    WebSocket: globalThis.WebSocket,
+    RTCPeerConnection: globalThis.RTCPeerConnection,
+    fetch: globalThis.fetch.bind(globalThis),
+  };
+}
+
+// 解析 Join Code 的编号：成功返回 portalId。
+export async function resolveNameplate(
+  nameplate: string,
+  options: Options = {},
+): Promise<{ portalId: string } | { error: CloseReason }> {
+  const env = { ...defaultEnv(), ...options.env };
+  const base = options.base ?? location.origin;
+  let res: Response;
+  try {
+    res = await env.fetch(`${base}/api/join/${encodeURIComponent(nameplate)}`, {
+      method: "POST",
+    });
+  } catch {
+    return { error: "network" };
+  }
+  if (res.status === 429) return { error: "rateLimited" };
+  if (res.status === 404 || res.status === 400) return { error: "joinInvalid" };
+  if (!res.ok) return { error: "network" };
+  const body = (await res.json()) as { portalId?: string };
+  return body.portalId ? { portalId: body.portalId } : { error: "network" };
+}
+
+export class PortalClient {
+  readonly portalId: string;
+  private readonly env: Env;
+  private readonly base: string;
+  private readonly replyTimeoutMs: number;
+
+  private state: State = { phase: "idle" };
+  private listeners = new Set<() => void>();
+  private controlListeners = new Set<ControlListener>();
+
+  private displayName = "";
+  private portalKey: Bytes | null = null;
+  private resumeToken: Bytes | null = null;
+
+  // 当前这一次连接（WebSocket 与 Hello 之后的状态）。
+  private ws: WebSocket | null = null;
+  private controllerId = "";
+  private pendingJoin: JoinCode | null = null;
+  private cpace: Initiator | null = null;
+  private ephemeral: Ephemeral | null = null;
+  private helloSent = false;
+  private session: Session | null = null;
+  private replyTimer: ReturnType<typeof setTimeout> | undefined;
+  private inbound: Promise<void> = Promise.resolve();
+
+  // WebRTC。
+  private pc: RTCPeerConnection | null = null;
+  private control: RTCDataChannel | null = null;
+  private iceServers: IceServers | null = null;
+  private earlySignals: SignalMessage[] = [];
+  private remoteCandidates: RTCIceCandidateInit[] = [];
+  private capabilities: Capability[] = [];
+  private hostVersion = "";
+
+  // 续连。
+  private resumeDeadline = 0;
+  private resumeTimer: ReturnType<typeof setTimeout> | undefined;
+  private disposed = false;
+
+  constructor(portalId: string, options: Options = {}) {
+    this.portalId = portalId;
+    this.env = { ...defaultEnv(), ...options.env };
+    this.base = options.base ?? location.origin;
+    this.replyTimeoutMs = options.replyTimeoutMs ?? 20_000;
+  }
+
+  // ===== 订阅 =====
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getState = (): State => this.state;
+
+  onControl(listener: ControlListener): () => void {
+    this.controlListeners.add(listener);
+    return () => this.controlListeners.delete(listener);
+  }
+
+  private set(state: State) {
+    this.state = state;
+    for (const l of this.listeners) l();
+  }
+
+  private patchAdmitted(patch: Partial<Extract<State, { phase: "admitted" }>>) {
+    if (this.state.phase === "admitted") this.set({ ...this.state, ...patch });
+  }
+
+  // ===== 入口 =====
+
+  // 用链接（sessionStorage 中的 portalKey）进入；存有 resumeToken 时直接续连。
+  enter(displayName: string): void {
+    const stored = storage.load(this.portalId);
+    if (!stored) return this.close("linkInvalid");
+    this.displayName = displayName;
+    this.portalKey = stored.portalKey;
+    this.resumeToken = stored.resumeToken ?? null;
+    storage.save(this.portalId, { ...stored, displayName });
+    this.connect(null);
+  }
+
+  // 用 Join Code 进入：在同一条连接上先完成 CPace，再发 Hello。
+  join(code: JoinCode, displayName: string): void {
+    // 同一标签页里可能先用过旧链接或被踢出：Join Code 换来的是全新的凭据。
+    clearTimeout(this.resumeTimer);
+    this.resumeTimer = undefined;
+    this.portalKey = null;
+    this.resumeToken = null;
+    this.resumeDeadline = 0;
+    this.capabilities = [];
+    this.hostVersion = "";
+    this.displayName = displayName;
+    this.connect(code);
+  }
+
+  // 主动离开。
+  dispose(): void {
+    this.disposed = true;
+    clearTimeout(this.resumeTimer);
+    this.resumeTimer = undefined;
+    this.teardown();
+    this.listeners.clear();
+    this.controlListeners.clear();
+  }
+
+  // ===== Beacon 连接 =====
+
+  private wsUrl(): string {
+    const u = new URL(`/api/portals/${this.portalId}/ws`, this.base);
+    u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
+    u.searchParams.set("role", "controller");
+    return u.toString();
+  }
+
+  private connect(join: JoinCode | null) {
+    this.teardown();
+    this.pendingJoin = join;
+    if (this.state.phase !== "admitted") {
+      this.set({ phase: "connecting", hostOnline: false });
+    }
+    let ws: WebSocket;
+    try {
+      ws = new this.env.WebSocket(this.wsUrl());
+    } catch {
+      return this.lost("network");
+    }
+    ws.binaryType = "arraybuffer";
+    this.ws = ws;
+    ws.addEventListener("message", (e) => {
+      if (this.ws !== ws || !(e.data instanceof ArrayBuffer)) return;
+      const data = new Uint8Array(e.data);
+      // 逐帧顺序处理（解密是异步的）。
+      this.inbound = this.inbound
+        .then(() => (this.ws === ws ? this.onFrame(data) : undefined))
+        .catch(() => undefined);
+    });
+    ws.addEventListener("close", () => {
+      if (this.ws !== ws) return;
+      // 先处理完已收到的帧（其中可能有 Disconnected）。
+      void this.inbound.then(() => {
+        if (this.ws === ws) this.onSocketLost();
+      });
+    });
+  }
+
+  private send(kind: EnvelopeKind, payload: Bytes) {
+    this.ws?.send(
+      toBinary(
+        ControllerFrameSchema,
+        create(ControllerFrameSchema, {
+          frame: { case: "envelope", value: { to: HOST_ID, kind, payload } },
+        }),
+      ),
+    );
+  }
+
+  private async onFrame(data: Uint8Array) {
+    let frame;
+    try {
+      frame = fromBinary(BeaconFrameSchema, data);
+    } catch {
+      return;
+    }
+    switch (frame.frame.case) {
+      case "welcome":
+        this.controllerId = frame.frame.value.controllerId;
+        return this.setHostOnline(frame.frame.value.hostConnected);
+      case "hostStatus":
+        return this.setHostOnline(frame.frame.value.connected);
+      case "iceServers":
+        return this.onIceServers(frame.frame.value);
+      case "disconnected":
+        return this.onDisconnected(frame.frame.value.reason);
+      case "envelope": {
+        const env = frame.frame.value;
+        if (env.from !== HOST_ID || !this.controllerId) return;
+        if (env.kind === EnvelopeKind.JOIN) return this.onJoin(env.payload);
+        if (env.kind === EnvelopeKind.HELLO)
+          return this.onHelloReply(env.payload);
+        if (env.kind === EnvelopeKind.SIGNAL) return this.onSignal(env.payload);
+      }
+    }
+  }
+
+  private async setHostOnline(online: boolean) {
+    if (this.state.phase === "connecting") {
+      this.set({ phase: "connecting", hostOnline: online });
+    }
+    if (!online || !this.controllerId) {
+      clearTimeout(this.replyTimer);
+      return;
+    }
+    if (this.pendingJoin && !this.cpace)
+      return this.startJoin(this.pendingJoin);
+    if (!this.pendingJoin && !this.helloSent) return this.sendHello();
+    // Host 断线又恢复时，重新计算等待回复的时限。
+    if (!this.session) this.armReplyTimer("linkInvalid");
+  }
+
+  private onDisconnected(reason: DisconnectReason) {
+    const map: Partial<Record<DisconnectReason, CloseReason>> = {
+      [DisconnectReason.PORTAL_CLOSED]: "portalClosed",
+      [DisconnectReason.HOST_LOST]: "hostLost",
+      [DisconnectReason.KICKED]: "kicked",
+      [DisconnectReason.RATE_LIMITED]: "rateLimited",
+      [DisconnectReason.PORTAL_BUSY]: "portalBusy",
+      [DisconnectReason.PORTAL_NOT_FOUND]: "portalNotFound",
+    };
+    // 被拒绝后 Host 也会踢出连接；此时已展示更具体的原因。
+    if (this.state.phase === "closed") return;
+    if (reason === DisconnectReason.KICKED) {
+      this.resumeToken = null;
+      storage.update(this.portalId, { resumeToken: undefined });
+    }
+    // 续连时 Portal 已不存在：说明它已被关闭。
+    if (reason === DisconnectReason.PORTAL_NOT_FOUND && this.resumeToken) {
+      return this.close("portalClosed");
+    }
+    this.close(map[reason] ?? "network");
+  }
+
+  // WebSocket 意外断开。
+  private onSocketLost() {
+    this.ws = null;
+    const s = this.state;
+    // WebRTC 已连通时由 PeerConnection 决定去留，信令断开不影响使用。
+    if (s.phase === "admitted" && s.rtc === "connected") return;
+    if (s.phase === "admitted") return this.lost("connectionLost");
+    this.close("network");
+  }
+
+  private armReplyTimer(reason: CloseReason) {
+    clearTimeout(this.replyTimer);
+    this.replyTimer = setTimeout(() => this.close(reason), this.replyTimeoutMs);
+  }
+
+  // ===== Join Code（CPace）=====
+
+  private async startJoin(code: JoinCode) {
+    const a = await Initiator.start(
+      joinParams(
+        code.password,
+        this.portalId,
+        code.nameplate,
+        this.controllerId,
+      ),
+    );
+    this.cpace = a;
+    this.send(
+      EnvelopeKind.JOIN,
+      toBinary(
+        JoinMessageSchema,
+        create(JoinMessageSchema, {
+          message: {
+            case: "request",
+            value: { nameplate: code.nameplate, share: a.share },
+          },
+        }),
+      ),
+    );
+    this.armReplyTimer("joinInvalid");
+  }
+
+  private async onJoin(payload: Uint8Array) {
+    if (!this.cpace || !this.pendingJoin) return;
+    let m;
+    try {
+      m = fromBinary(JoinMessageSchema, payload);
+    } catch {
+      return;
+    }
+    if (m.message.case === "failed") {
+      return this.close(
+        m.message.value.code === ErrorCode.JOIN_CODE_PAUSED
+          ? "joinPaused"
+          : "joinInvalid",
+      );
+    }
+    if (m.message.case !== "response") return;
+    clearTimeout(this.replyTimer);
+    let portalKey: Bytes;
+    try {
+      const isk = await this.cpace.finish(m.message.value.share);
+      const pt = await open(
+        await joinKey(isk),
+        m.message.value.sealedGrant,
+        joinGrantAad(this.controllerId),
+      );
+      const grant = fromBinary(JoinGrantSchema, pt);
+      if (grant.portalId !== this.portalId || grant.portalKey.length !== 32) {
+        throw new Error("bad grant");
+      }
+      portalKey = copy(grant.portalKey);
+    } catch (e) {
+      return this.close(
+        e instanceof InvalidShareError ? "joinInvalid" : "joinWrong",
+      );
+    }
+    this.portalKey = portalKey;
+    this.pendingJoin = null;
+    storage.save(this.portalId, { portalKey, displayName: this.displayName });
+    await this.sendHello();
+  }
+
+  // ===== Hello =====
+
+  private async sendHello() {
+    if (!this.portalKey) return;
+    this.helloSent = true;
+    this.ephemeral = await newEphemeral();
+    const hello = create(HelloSchema, {
+      protocol: { major: PROTOCOL_MAJOR, minor: PROTOCOL_MINOR },
+      webVersion: WEB_VERSION,
+      displayName: this.displayName,
+      publicKey: this.ephemeral.publicKey,
+      resumeToken: this.resumeToken ?? undefined,
+    });
+    this.send(
+      EnvelopeKind.HELLO,
+      await seal(
+        await helloKey(this.portalKey),
+        toBinary(HelloSchema, hello),
+        aad(EnvelopeKind.HELLO, this.controllerId, HOST_ID),
+      ),
+    );
+    // Host 解不开 Hello 时不回复：多半是链接不完整或已失效。
+    this.armReplyTimer("linkInvalid");
+  }
+
+  private async onHelloReply(payload: Uint8Array) {
+    if (!this.portalKey || !this.ephemeral || this.session) return;
+    let reply;
+    try {
+      reply = fromBinary(
+        HelloReplySchema,
+        await open(
+          await helloKey(this.portalKey),
+          payload,
+          aad(EnvelopeKind.HELLO, HOST_ID, this.controllerId),
+        ),
+      );
+    } catch {
+      return;
+    }
+    clearTimeout(this.replyTimer);
+    if (reply.reply.case === "reject") {
+      const r = reply.reply.value;
+      this.hostVersion = r.hostVersion;
+      switch (r.code) {
+        case ErrorCode.LINK_ROTATED:
+          return this.close("linkRotated");
+        case ErrorCode.RESUME_INVALID:
+          storage.update(this.portalId, { resumeToken: undefined });
+          this.resumeToken = null;
+          return this.close("resumeInvalid");
+        default:
+          return this.close(
+            (r.protocol?.major ?? 0) > PROTOCOL_MAJOR
+              ? "webOutdated"
+              : "hostOutdated",
+          );
+      }
+    }
+    if (reply.reply.case !== "ack") return;
+    const ack = reply.reply.value;
+    this.hostVersion = ack.hostVersion;
+    const major = ack.protocol?.major ?? 0;
+    if (major > PROTOCOL_MAJOR) return this.close("webOutdated");
+    if (major < PROTOCOL_MIN_MAJOR) return this.close("hostOutdated");
+    try {
+      this.session = await deriveSession(
+        this.portalKey,
+        this.ephemeral,
+        ack.publicKey,
+      );
+    } catch {
+      return this.close("network");
+    }
+    this.capabilities = ack.capabilities;
+  }
+
+  // ===== SIGNAL =====
+
+  private async sendSignal(
+    message: MessageInitShape<typeof SignalMessageSchema>["message"],
+  ) {
+    if (!this.session) return;
+    this.send(
+      EnvelopeKind.SIGNAL,
+      await seal(
+        this.session.c2h,
+        toBinary(SignalMessageSchema, create(SignalMessageSchema, { message })),
+        aad(EnvelopeKind.SIGNAL, this.controllerId, HOST_ID),
+      ),
+    );
+  }
+
+  private async onSignal(payload: Uint8Array) {
+    if (!this.session) return;
+    let m: SignalMessage;
+    try {
+      m = fromBinary(
+        SignalMessageSchema,
+        await open(
+          this.session.h2c,
+          payload,
+          aad(EnvelopeKind.SIGNAL, HOST_ID, this.controllerId),
+        ),
+      );
+    } catch {
+      return;
+    }
+    switch (m.message.case) {
+      case "approvalPending":
+        return this.set({
+          phase: "approval",
+          verificationCode: this.session.verificationCode,
+          timeoutSeconds: m.message.value.timeoutSeconds,
+        });
+      case "admitted":
+        return this.onAdmitted(m.message.value);
+      case "rejected":
+        return this.close(
+          m.message.value.code === ErrorCode.APPROVAL_TIMEOUT
+            ? "approvalTimeout"
+            : "approvalDenied",
+        );
+      case "kicked":
+        this.resumeToken = null;
+        storage.update(this.portalId, { resumeToken: undefined });
+        return this.close("kicked");
+      case "description":
+      case "iceCandidate":
+        if (!this.pc) {
+          this.earlySignals.push(m);
+          return;
+        }
+        return this.onRtcSignal(m);
+    }
+  }
+
+  private onAdmitted(a: { accessLevel: AccessLevel; resumeToken: Uint8Array }) {
+    this.resumeToken = copy(a.resumeToken);
+    this.resumeDeadline = 0;
+    storage.update(this.portalId, { resumeToken: this.resumeToken });
+    storage.rememberDisplayName(this.displayName);
+    this.set({
+      phase: "admitted",
+      access: a.accessLevel,
+      capabilities: this.capabilities,
+      hostVersion: this.hostVersion,
+      rtc: "connecting",
+      route: null,
+    });
+    // IceServers 可能先于 Admitted 被处理（两者经不同路径到达）。
+    if (this.iceServers && !this.pc) this.createPeer();
+  }
+
+  // ===== WebRTC =====
+
+  private onIceServers(s: IceServers) {
+    this.iceServers = s;
+    if (this.pc) {
+      this.pc.setConfiguration({ iceServers: toRtc(s) });
+      return;
+    }
+    if (this.state.phase === "admitted") this.createPeer();
+  }
+
+  private createPeer() {
+    const pc = new this.env.RTCPeerConnection({
+      iceServers: toRtc(this.iceServers!),
+    });
+    this.pc = pc;
+    pc.onicecandidate = (e) => {
+      if (this.pc !== pc || !e.candidate) return;
+      const c = e.candidate.toJSON();
+      void this.sendSignal({
+        case: "iceCandidate",
+        value: {
+          candidate: c.candidate ?? "",
+          sdpMid: c.sdpMid ?? undefined,
+          sdpMLineIndex: c.sdpMLineIndex ?? undefined,
+          usernameFragment: c.usernameFragment ?? undefined,
+        },
+      });
+    };
+    pc.ondatachannel = (e) => {
+      if (this.pc !== pc || e.channel.label !== "control") return;
+      this.attachControl(e.channel);
+    };
+    pc.onconnectionstatechange = () => {
+      if (this.pc !== pc) return;
+      if (pc.connectionState === "connected") void this.updateRoute();
+      if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+        this.lost("connectionLost");
+      }
+    };
+    const early = this.earlySignals;
+    this.earlySignals = [];
+    for (const m of early) void this.onRtcSignal(m);
+  }
+
+  private attachControl(dc: RTCDataChannel) {
+    dc.binaryType = "arraybuffer";
+    this.control = dc;
+    const opened = () => {
+      if (this.control !== dc) return;
+      this.patchAdmitted({ rtc: "connected" });
+      void this.updateRoute();
+    };
+    dc.addEventListener("open", opened);
+    dc.addEventListener("close", () => {
+      if (this.control === dc) this.lost("connectionLost");
+    });
+    dc.addEventListener("message", (e) => {
+      if (!(e.data instanceof ArrayBuffer)) return;
+      let m;
+      try {
+        m = fromBinary(ControlHostMessageSchema, new Uint8Array(e.data));
+      } catch {
+        return;
+      }
+      if (
+        m.message.case === "event" &&
+        m.message.value.event.case === "accessLevelChanged"
+      ) {
+        this.patchAdmitted({ access: m.message.value.event.value.accessLevel });
+      }
+      for (const l of this.controlListeners) l(m);
+    });
+    if (dc.readyState === "open") opened();
+  }
+
+  // control 通道上的请求（Shell 等在后续章节使用）。
+  sendControl(request: MessageInitShape<typeof ControlRequestSchema>): boolean {
+    if (this.control?.readyState !== "open") return false;
+    this.control.send(
+      toBinary(ControlRequestSchema, create(ControlRequestSchema, request)),
+    );
+    return true;
+  }
+
+  private async onRtcSignal(m: SignalMessage) {
+    const pc = this.pc;
+    if (!pc) return;
+    try {
+      if (m.message.case === "description") {
+        const d = m.message.value;
+        if (d.type !== SdpType.OFFER) return;
+        await pc.setRemoteDescription({ type: "offer", sdp: d.sdp });
+        const pending = this.remoteCandidates;
+        this.remoteCandidates = [];
+        for (const c of pending) await pc.addIceCandidate(c);
+        await pc.setLocalDescription(await pc.createAnswer());
+        await this.sendSignal({
+          case: "description",
+          value: { type: SdpType.ANSWER, sdp: pc.localDescription?.sdp ?? "" },
+        });
+      } else if (m.message.case === "iceCandidate") {
+        const c = m.message.value;
+        if (!c.candidate) return;
+        const init: RTCIceCandidateInit = {
+          candidate: c.candidate,
+          sdpMid: c.sdpMid ?? null,
+          sdpMLineIndex: c.sdpMLineIndex ?? null,
+          usernameFragment: c.usernameFragment ?? null,
+        };
+        if (!pc.remoteDescription) this.remoteCandidates.push(init);
+        else await pc.addIceCandidate(init);
+      }
+    } catch {
+      // 无效的 SDP 或候选：等待连接失败后续连。
+    }
+  }
+
+  // 直连还是经 TURN 中继。
+  private async updateRoute() {
+    const pc = this.pc;
+    if (!pc) return;
+    try {
+      const stats = await pc.getStats();
+      let pairId: string | undefined;
+      stats.forEach((s) => {
+        if (s.type === "transport" && s.selectedCandidatePairId) {
+          pairId = s.selectedCandidatePairId;
+        }
+      });
+      if (!pairId) {
+        stats.forEach((s) => {
+          if (
+            s.type === "candidate-pair" &&
+            s.nominated &&
+            s.state === "succeeded"
+          ) {
+            pairId = s.id;
+          }
+        });
+      }
+      const pair = pairId && stats.get(pairId);
+      if (!pair) return;
+      const local = stats.get(pair.localCandidateId);
+      const remote = stats.get(pair.remoteCandidateId);
+      const relay =
+        local?.candidateType === "relay" || remote?.candidateType === "relay";
+      this.patchAdmitted({ route: relay ? "relay" : "direct" });
+    } catch {
+      // getStats 不可用时不显示。
+    }
+  }
+
+  // ===== 断线与续连 =====
+
+  // 已接纳之后断线：凭 resumeToken 在 60 秒内重试，否则结束。
+  private lost(reason: CloseReason) {
+    if (this.disposed || this.state.phase === "closed") return;
+    if (!this.resumeToken || !this.portalKey) return this.close(reason);
+    const now = Date.now();
+    if (!this.resumeDeadline) this.resumeDeadline = now + RESUME_WINDOW_MS;
+    if (now >= this.resumeDeadline) return this.close(reason);
+    // 先只关闭 PeerConnection：信令连接上可能还有 Disconnected（如 Portal 已关闭）尚未到达。
+    this.closePeer();
+    this.patchAdmitted({ rtc: "reconnecting", route: null });
+    if (this.resumeTimer !== undefined) return;
+    this.resumeTimer = setTimeout(() => {
+      this.resumeTimer = undefined;
+      if (!this.disposed && this.state.phase === "admitted") this.connect(null);
+    }, 1000);
+  }
+
+  private close(reason: CloseReason) {
+    clearTimeout(this.resumeTimer);
+    this.resumeTimer = undefined;
+    this.teardown();
+    this.set({
+      phase: "closed",
+      reason,
+      hostVersion: this.hostVersion || undefined,
+    });
+  }
+
+  private teardown() {
+    clearTimeout(this.replyTimer);
+    const ws = this.ws;
+    this.ws = null;
+    try {
+      ws?.close();
+    } catch {
+      // 已关闭。
+    }
+    this.closePeer();
+    this.controllerId = "";
+    this.cpace = null;
+    this.ephemeral = null;
+    this.helloSent = false;
+    this.session = null;
+    this.iceServers = null;
+    this.inbound = Promise.resolve();
+  }
+
+  private closePeer() {
+    const pc = this.pc;
+    this.pc = null;
+    this.control = null;
+    this.earlySignals = [];
+    this.remoteCandidates = [];
+    pc?.close();
+  }
+}
+
+function toRtc(s: IceServers): RTCIceServer[] {
+  const servers = s.servers.map((x) => ({
+    urls: x.urls,
+    username: x.username || undefined,
+    credential: x.credential || undefined,
+  }));
+  return servers.length ? servers : [{ urls: "stun:stun.cloudflare.com:3478" }];
+}
+
+export { AccessLevel };

@@ -181,8 +181,10 @@ const closeWait = 2 * time.Second
 
 // shutdown 通知 Beacon 关闭 Portal，并等待 Beacon 断开连接（确认 Close 已送达）。
 func (p *Portal) shutdown() {
+	// 先通知 Beacon，让 Controller 收到 PORTAL_CLOSED，而不是先看到 P2P 断开再去续连。
+	err := p.cfg.Beacon.Send(p.ctx, &portalv1.HostFrame{Frame: &portalv1.HostFrame_Close{Close: &portalv1.Close{}}})
 	p.closeAll()
-	if err := p.cfg.Beacon.Send(p.ctx, &portalv1.HostFrame{Frame: &portalv1.HostFrame_Close{Close: &portalv1.Close{}}}); err != nil {
+	if err != nil {
 		return
 	}
 	timeout := time.After(closeWait)

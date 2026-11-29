@@ -9,9 +9,20 @@
     "proto/ts/**",
     "web/src/routeTree.gen.ts",
     "beacon/worker-configuration.d.ts",
-    "**/dist/**"
+    "**/dist/**",
+    "web/src/paraglide/**",
+    "web/src/components/ui/**",
+    "web/src/hooks/use-mobile.ts"
   ],
   "rules": {
     "react/react-in-jsx-scope": "off"
-  }
+  },
+  "overrides": [
+    {
+      "files": ["web/src/main.tsx"],
+      "rules": {
+        "import/no-unassigned-import": "off"
+      }
+    }
+  ]
 }

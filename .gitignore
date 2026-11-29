@@ -7,6 +7,8 @@ dist/
 .DS_Store
 host/bin/
 coverage/
+# Paraglide 编译产物（dev / build / typecheck 时生成）
+web/src/paraglide/
 # 由 wrangler types 生成（typecheck 时自动生成）
 beacon/worker-configuration.d.ts
 # docs 只提交 adr/ 和 agents/

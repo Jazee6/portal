@@ -1,0 +1,86 @@
+// 每个标签页的 Portal 凭据，存于 sessionStorage（docs/architecture.md §4.1、§4.4）。
+import { type Bytes, fromBase64Url, toBase64Url } from "./bytes";
+
+export interface Stored {
+  portalKey: Bytes;
+  displayName?: string;
+  resumeToken?: Bytes;
+}
+
+interface Raw {
+  key: string;
+  name?: string;
+  resume?: string;
+}
+
+const prefix = "portal:";
+const NAME_KEY = "portal:displayName";
+
+export function load(portalId: string): Stored | null {
+  try {
+    const raw = JSON.parse(
+      sessionStorage.getItem(prefix + portalId) ?? "null",
+    ) as Raw | null;
+    const portalKey = raw && fromBase64Url(raw.key);
+    if (!raw || portalKey?.length !== 32) return null;
+    const resumeToken = raw.resume ? fromBase64Url(raw.resume) : null;
+    return {
+      portalKey,
+      displayName: raw.name,
+      resumeToken: resumeToken ?? undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function save(portalId: string, s: Stored): void {
+  const raw: Raw = {
+    key: toBase64Url(s.portalKey),
+    name: s.displayName,
+    resume: s.resumeToken && toBase64Url(s.resumeToken),
+  };
+  sessionStorage.setItem(prefix + portalId, JSON.stringify(raw));
+}
+
+export function update(portalId: string, patch: Partial<Stored>): void {
+  const s = load(portalId);
+  if (s) save(portalId, { ...s, ...patch });
+}
+
+// 链接 fragment 中的 portalKey：存入 sessionStorage 后从地址栏清除。
+export function takeFragment(portalId: string): void {
+  const hash = location.hash.slice(1);
+  if (!hash) return;
+  const key = fromBase64Url(hash);
+  history.replaceState(history.state, "", location.pathname + location.search);
+  if (key?.length !== 32) return;
+  const old = load(portalId);
+  // 新链接（如 Rotation 后）作废本标签页旧的续连凭据。
+  const same = old && toBase64Url(old.portalKey) === hash;
+  save(
+    portalId,
+    same ? old : { portalKey: key, displayName: old?.displayName },
+  );
+}
+
+export function forget(portalId: string): void {
+  sessionStorage.removeItem(prefix + portalId);
+}
+
+// 上次使用的显示名，用于预填表单。
+export function lastDisplayName(): string {
+  try {
+    return localStorage.getItem(NAME_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function rememberDisplayName(name: string): void {
+  try {
+    localStorage.setItem(NAME_KEY, name);
+  } catch {
+    // 隐私模式等情况下不可用。
+  }
+}
