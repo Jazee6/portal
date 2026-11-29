@@ -1,0 +1,29 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "portal-beacon",
+  "main": "./src/index.ts",
+  "compatibility_date": "2026-11-20",
+  // 网页由 web/ 的 Vite 构建（@cloudflare/vite-plugin 自动设置 assets.directory）
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/api/*",
+      "/version.json",
+      "/run",
+      "/run.ps1",
+      "/dl/*",
+    ],
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "PORTAL", "class_name": "PortalDO" },
+      { "name": "NAMEPLATES", "class_name": "NameplateRegistry" },
+    ],
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["PortalDO", "NameplateRegistry"] },
+  ],
+  "vars": {
+    "WEB_VERSION": "dev",
+  },
+}

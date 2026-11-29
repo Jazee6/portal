@@ -1,0 +1,12 @@
+{
+  "name": "@portal/proto",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./protocol": "./protocol.ts",
+    "./*": "./ts/portal/v1/*_pb.ts"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "^2.17.0"
+  }
+}

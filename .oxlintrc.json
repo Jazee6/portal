@@ -1,0 +1,17 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "react", "unicorn", "oxc", "import"],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn"
+  },
+  "ignorePatterns": [
+    "proto/ts/**",
+    "web/src/routeTree.gen.ts",
+    "beacon/worker-configuration.d.ts",
+    "**/dist/**"
+  ],
+  "rules": {
+    "react/react-in-jsx-scope": "off"
+  }
+}

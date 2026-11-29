@@ -1,0 +1,41 @@
+# Portal
+
+一行命令，把这台机器开放给浏览器：远程桌面、终端、文件传输，端到端加密，没有账号。
+
+```sh
+# macOS / Linux
+curl -fsSL https://portal.vuiki.com/run | sh
+
+# Windows (PowerShell)
+irm https://portal.vuiki.com/run.ps1 | iex
+```
+
+终端会显示一条链接、二维码和一个 Join Code（如 `42-718305`）。对方打开链接，或者在 Portal 首页输入 Join Code，就能直接进入。Join Code 只能使用一次，用过就会自动换新码。按 `r` 作废当前链接和 Join Code、换新的（已连接的人不受影响），按 `K` 踢出所有人，按 Ctrl+C 关闭。
+
+## 常用参数
+
+| 参数 | 作用 |
+|---|---|
+| `--no-desktop` / `--no-shell` / `--no-files` | 禁用对应能力 |
+| `--no-join-code` | 不提供 Join Code，只能通过链接连接 |
+| `--root <dir>` | 只分享这个目录（同时禁用终端和桌面） |
+| `--access view` / `--access full` | 进入者的权限等级（默认 full） |
+| `--approve` | 每个来访都要在终端批准 |
+| `--one-time` | 每有一人进入就自动换新链接 |
+| `--beacon <url>` | 使用自部署的 Beacon（也可以设置 `PORTAL_BEACON` 环境变量） |
+
+## 安全须知
+
+- **链接和 Join Code 等同于密码**：拿到的人可以直接进入。怀疑泄露时按 `r` 换新，按 `K` 清场；不放心就用 `--approve` 或 `--one-time`。
+- 链接里 `#` 后面的部分是密钥，不会发送给任何服务器。
+- Full 等级的人拥有你当前系统用户的全部权限。
+- 你需要信任提供网页的源站（官方或你自部署的 Beacon），详见 [ADR-0003](docs/adr/0003-fragment-key-approval-trust-model.md)。
+
+## 文档
+
+- [术语表](GLOSSARY.md)
+- [架构决策记录](docs/adr/)
+
+## 许可证
+
+Apache-2.0

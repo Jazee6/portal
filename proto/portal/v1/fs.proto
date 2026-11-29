@@ -1,0 +1,147 @@
+syntax = "proto3";
+
+package portal.v1;
+
+import "portal/v1/common.proto";
+
+// `fs` DataChannel（可靠、有序）。Controller → Host 发送 FsRequest；Host → Controller 发送 FsResponse。
+//
+// 路径：一律为以 "/" 开头、"/" 分隔的虚拟路径。
+//   - 未指定 --root：Unix 上即绝对路径；Windows 上 "/" 列出所有盘符，"/C:/Users" 对应 C:\Users。
+//   - 指定 --root：虚拟根 "/" 对应该目录，路径经规范化与符号链接逃逸检查，越界返回 OUTSIDE_ROOT。
+//
+// 文件传输：每个传输一条 `file:<transferId>` DataChannel，只承载原始字节（64 KiB 分块，按
+// bufferedAmountLowThreshold 背压）。由 Controller 在拿到 transferId 后打开。
+
+message FsRequest {
+  // 由 Controller 分配，响应中原样带回。
+  uint32 id = 1;
+  oneof request {
+    FsList list = 2;
+    FsStat stat = 3;
+    FsMkdir mkdir = 4;
+    FsRename rename = 5;
+    FsDelete delete = 6;
+    UploadOpen upload_open = 7;
+    UploadCommit upload_commit = 8;
+    DownloadOpen download_open = 9;
+    TransferCancel transfer_cancel = 10;
+  }
+}
+
+message FsResponse {
+  uint32 id = 1;
+  oneof result {
+    Error error = 2;
+    Ack ack = 3;
+    FsDirectory directory = 4;
+    FileEntry entry = 5;
+    UploadOpened upload_opened = 6;
+    DownloadOpened download_opened = 7;
+  }
+}
+
+enum FileKind {
+  FILE_KIND_UNSPECIFIED = 0;
+  FILE_KIND_FILE = 1;
+  FILE_KIND_DIRECTORY = 2;
+  FILE_KIND_SYMLINK = 3;
+  // 设备、套接字、管道等。
+  FILE_KIND_OTHER = 4;
+}
+
+message FileEntry {
+  string name = 1;
+  FileKind kind = 2;
+  uint64 size = 3;
+  int64 modified_at_unix_ms = 4;
+  // Unix 权限位；Windows 上为 0。
+  uint32 mode = 5;
+  // 仅 SYMLINK：链接目标（原样，不保证在 --root 之内）。
+  string link_target = 6;
+  // 符号链接指向的是否为目录。
+  bool link_to_directory = 7;
+}
+
+message FsList {
+  string path = 1;
+}
+
+message FsDirectory {
+  // 规范化后的路径。
+  string path = 1;
+  repeated FileEntry entries = 2;
+}
+
+message FsStat {
+  string path = 1;
+}
+
+message FsMkdir {
+  // 自动创建缺失的父目录。
+  string path = 1;
+}
+
+// 重命名或移动。
+message FsRename {
+  string from = 1;
+  string to = 2;
+}
+
+// 递归删除。界面在发出前做二次确认。
+message FsDelete {
+  repeated string paths = 1;
+}
+
+// ===== 上传（Controller → Host）=====
+// 1. UploadOpen：Host 打开 <path>.portal-part，返回 transferId 与已有字节数 offset。
+// 2. Controller 打开 file:<transferId>，从 offset 起发送剩余字节。
+// 3. UploadCommit：Host 等累计写入达到 size 后校验 SHA-256，通过则重命名为 path，返回最终的 FileEntry。
+// 断点续传：在同一标签页内用 resume_transfer_id 重新 UploadOpen，从返回的 offset 续写。
+
+message UploadOpen {
+  string path = 1;
+  uint64 size = 2;
+  // 目标已存在时是否覆盖；为 false 时返回 ALREADY_EXISTS。
+  bool overwrite = 3;
+  // 续传之前的传输。
+  string resume_transfer_id = 4;
+}
+
+message UploadOpened {
+  string transfer_id = 1;
+  uint64 offset = 2;
+}
+
+message UploadCommit {
+  string transfer_id = 1;
+  // 整个文件的 SHA-256，32 字节。
+  bytes sha256 = 2;
+}
+
+// ===== 下载（Host → Controller）=====
+// 1. DownloadOpen：返回 transferId 与大小。
+// 2. Controller 打开 file:<transferId>，Host 从 offset 起发送到文件末尾后关闭通道。
+// 目录即时打包为 zip（store 模式），大小未知，不支持续传（offset 必须为 0）。
+
+message DownloadOpen {
+  string path = 1;
+  uint64 offset = 2;
+  // 续传时带上首次打开得到的 size 与 modified_at_unix_ms，不一致返回 FILE_CHANGED。
+  uint64 expected_size = 3;
+  int64 expected_modified_at_unix_ms = 4;
+}
+
+message DownloadOpened {
+  string transfer_id = 1;
+  // 文件大小；archive 为 true 时为 0（未知）。
+  uint64 size = 2;
+  int64 modified_at_unix_ms = 3;
+  // 是否为目录打包的 zip。
+  bool archive = 4;
+}
+
+// 取消上传或下载。上传的 .portal-part 保留以便续传，Portal 关闭时清理。
+message TransferCancel {
+  string transfer_id = 1;
+}

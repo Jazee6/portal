@@ -1,0 +1,185 @@
+syntax = "proto3";
+
+package portal.v1;
+
+import "portal/v1/common.proto";
+
+// ===== HTTP API（JSON，按 proto3 JSON 映射，字段名为 lowerCamelCase）=====
+
+// POST /api/portals 的响应。
+message CreatePortalResponse {
+  // 约 50 bit 随机数，base32 编码的 10 个字符。
+  string portal_id = 1;
+  // Host 连接 WebSocket 与断线重连时的凭据，Beacon 只保存其哈希。
+  string host_token = 2;
+}
+
+// POST /api/join/:nameplate 的响应。编号解析一次即被删除。
+message ResolveNameplateResponse {
+  string portal_id = 1;
+}
+
+// GET /version.json
+message VersionInfo {
+  string web_version = 1;
+  // Controller 网页支持的协议范围（含两端）。
+  ProtocolVersion protocol_min = 2;
+  ProtocolVersion protocol_max = 3;
+  // 网页构建产物的 SHA-256（十六进制），用于可复现构建核对。
+  string web_build_sha256 = 4;
+}
+
+// ===== WebSocket：GET /api/portals/:id/ws?role=host|controller =====
+// 所有帧都是二进制帧，内容为下列消息的 protobuf 编码：
+//   Host → Beacon：HostFrame；Controller → Beacon：ControllerFrame；Beacon → 两者：BeaconFrame。
+// Host 用 `Authorization: Bearer <hostToken>` 认证。
+
+// Beacon 原样转发的加密信令。Beacon 不解密 payload，只按 to 路由。
+//
+// 参与方标识：Host 固定为 "host"，Controller 为 Beacon 分配的 controllerId（见 Welcome）。
+// from 由 Beacon 按连接身份填写，发送方填写的值会被覆盖。
+//
+// payload 格式：
+//   HELLO、SIGNAL：nonce(12 字节) ‖ AES-256-GCM 密文（含 16 字节 tag）。
+//     AAD = UTF-8("portal/v1|" + kind 的十进制数值 + "|" + from + "|" + to)。
+//   JOIN：明文 JoinMessage（CPace 公开消息，其中的 JoinGrant 另以 K_join 加密）。
+message Envelope {
+  string from = 1;
+  string to = 2;
+  EnvelopeKind kind = 3;
+  bytes payload = 4;
+}
+
+enum EnvelopeKind {
+  ENVELOPE_KIND_UNSPECIFIED = 0;
+  // 以 HKDF(portalKey, "portal/hello") 加密：Controller → Host 为 Hello，Host → Controller 为 HelloReply。
+  ENVELOPE_KIND_HELLO = 1;
+  // 以该 Controller 的信令密钥加密：SignalMessage。
+  ENVELOPE_KIND_SIGNAL = 2;
+  // Join Code 流程：JoinMessage。
+  ENVELOPE_KIND_JOIN = 3;
+}
+
+// Host → Beacon。
+message HostFrame {
+  oneof frame {
+    Envelope envelope = 1;
+    Admit admit = 2;
+    Kick kick = 3;
+    Close close = 4;
+    AllocateNameplate allocate_nameplate = 5;
+    ReleaseNameplate release_nameplate = 6;
+  }
+}
+
+// Host 已接纳某个 Controller：Beacon 向双方签发 TURN 凭证，并不再把它计入未接纳的限额。
+// 不包含 Access Level。
+message Admit {
+  string controller_id = 1;
+}
+
+// Host 踢出某个 Controller：Beacon 断开其连接。
+message Kick {
+  string controller_id = 1;
+}
+
+// Host 主动关闭 Portal：Beacon 通知所有 Controller 并清理状态。
+message Close {}
+
+// 申请新的 Join Code 编号；Host 之前持有的编号随之回收。
+message AllocateNameplate {}
+
+// 回收 Host 当前持有的编号（Join Code 暂停时）。
+message ReleaseNameplate {}
+
+// Controller → Beacon。
+message ControllerFrame {
+  oneof frame {
+    Envelope envelope = 1;
+  }
+}
+
+// Beacon → Host 或 Controller。
+message BeaconFrame {
+  oneof frame {
+    Envelope envelope = 1;
+    // → Controller
+    Welcome welcome = 2;
+    // → Host
+    ControllerJoined controller_joined = 3;
+    // → Host
+    ControllerLeft controller_left = 4;
+    // → Host 和已接纳的 Controller
+    IceServers ice_servers = 5;
+    // → Host
+    NameplateAllocated nameplate_allocated = 6;
+    // → Host
+    NameplateResolved nameplate_resolved = 7;
+    // → Controller
+    HostStatus host_status = 8;
+    // → Host 或 Controller，随后 Beacon 关闭连接
+    Disconnected disconnected = 9;
+  }
+}
+
+// Controller 连接建立后收到的第一帧。
+message Welcome {
+  string controller_id = 1;
+  // Host 当前是否在线（处于 60 秒断线宽限期时为 false）。
+  bool host_connected = 2;
+}
+
+// 有 Controller 连入。地区来自 request.cf，由 Beacon 背书。
+message ControllerJoined {
+  string controller_id = 1;
+  // ISO 3166-1 alpha-2。
+  string country = 2;
+  string region = 3;
+  string city = 4;
+}
+
+message ControllerLeft {
+  string controller_id = 1;
+}
+
+// STUN + TURN 服务器。TURN 凭证的 customIdentifier 为 portalId。
+message IceServers {
+  repeated IceServer servers = 1;
+  // 凭证过期时间（Unix 毫秒）；0 表示不过期（无 TURN 时）。
+  int64 expires_at_unix_ms = 2;
+}
+
+message NameplateAllocated {
+  // 1 到 4 位纯数字。
+  string nameplate = 1;
+}
+
+// 有人解析了 Host 持有的编号（映射已删除）。Host 应保留对应密码等待这一次 CPace，
+// 同时申请新编号、生成新密码。
+message NameplateResolved {
+  string nameplate = 1;
+}
+
+message HostStatus {
+  bool connected = 1;
+}
+
+message Disconnected {
+  DisconnectReason reason = 1;
+}
+
+enum DisconnectReason {
+  DISCONNECT_REASON_UNSPECIFIED = 0;
+  // Host 主动关闭 Portal。
+  DISCONNECT_REASON_PORTAL_CLOSED = 1;
+  // Host 断线超过宽限期。
+  DISCONNECT_REASON_HOST_LOST = 2;
+  // 被 Host 踢出。
+  DISCONNECT_REASON_KICKED = 3;
+  DISCONNECT_REASON_RATE_LIMITED = 4;
+  // 未接纳的 Controller 过多。
+  DISCONNECT_REASON_PORTAL_BUSY = 5;
+  // 同一个 hostToken 有了新的 Host 连接。
+  DISCONNECT_REASON_REPLACED = 6;
+  DISCONNECT_REASON_PORTAL_NOT_FOUND = 7;
+}

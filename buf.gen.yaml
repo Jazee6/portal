@@ -1,0 +1,18 @@
+version: v2
+clean: true
+managed:
+  enabled: true
+  override:
+    - file_option: go_package_prefix
+      value: portal.vuiki.com/host/internal/proto
+plugins:
+  # protoc-gen-go 的版本由 host/go.mod 的 tool 指令锁定
+  - local: ["go", "-C", "host", "tool", "protoc-gen-go"]
+    out: host/internal/proto
+    opt: paths=source_relative
+  # protoc-gen-es 的版本由根 package.json 锁定
+  - local: protoc-gen-es
+    out: proto/ts
+    opt:
+      - target=ts
+      - import_extension=js

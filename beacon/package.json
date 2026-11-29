@@ -1,0 +1,21 @@
+{
+  "name": "@portal/beacon",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "cf-typegen": "wrangler types",
+    "typecheck": "wrangler types && tsc --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "deploy": "cd ../web && bun run build && wrangler deploy"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "^2.17.0",
+    "@portal/proto": "workspace:*",
+    "hono": "^4.13.23"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.169.1"
+  }
+}

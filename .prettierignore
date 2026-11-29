@@ -1,0 +1,8 @@
+# 文档由人工排版，不参与格式化
+*.md
+# 生成代码
+proto/ts/
+host/internal/proto/
+web/src/routeTree.gen.ts
+beacon/worker-configuration.d.ts
+bun.lock

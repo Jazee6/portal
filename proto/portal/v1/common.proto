@@ -1,0 +1,82 @@
+syntax = "proto3";
+
+package portal.v1;
+
+// 协议版本。Controller 网页兼容最近两个 major；同一 major 内只做向后兼容的字段增加。
+message ProtocolVersion {
+  uint32 major = 1;
+  uint32 minor = 2;
+}
+
+// Portal 对外开放的能力。
+enum Capability {
+  CAPABILITY_UNSPECIFIED = 0;
+  CAPABILITY_DESKTOP = 1;
+  CAPABILITY_SHELL = 2;
+  CAPABILITY_FILES = 3;
+}
+
+// Controller 进入 Portal 后拥有的等级。
+enum AccessLevel {
+  ACCESS_LEVEL_UNSPECIFIED = 0;
+  // 仅观看桌面画面。
+  ACCESS_LEVEL_VIEW = 1;
+  // 完全控制：Desktop 输入、Shell、Files。
+  ACCESS_LEVEL_FULL = 2;
+}
+
+// 跨组件共用的错误码。界面按 code 本地化展示，不直接显示 Error.message。
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  ERROR_CODE_INTERNAL = 1;
+  ERROR_CODE_INVALID_ARGUMENT = 2;
+  // Access Level 不足，或操作系统拒绝访问。
+  ERROR_CODE_PERMISSION_DENIED = 3;
+  ERROR_CODE_NOT_FOUND = 4;
+  ERROR_CODE_ALREADY_EXISTS = 5;
+  // 对应的 Capability 已在 Host 上禁用。
+  ERROR_CODE_CAPABILITY_DISABLED = 6;
+  // Host 与 Controller 的 protocol major 不兼容。
+  ERROR_CODE_PROTOCOL_INCOMPATIBLE = 7;
+  // 链接已被 Rotation，只能用于续连。
+  ERROR_CODE_LINK_ROTATED = 8;
+  // resumeToken 无效（已被踢出、Portal 已重启或令牌过期）。
+  ERROR_CODE_RESUME_INVALID = 9;
+  ERROR_CODE_APPROVAL_DENIED = 10;
+  ERROR_CODE_APPROVAL_TIMEOUT = 11;
+  // Join Code 已作废或密码错误。
+  ERROR_CODE_JOIN_CODE_INVALID = 12;
+  // 连续失败次数过多，Host 已暂停 Join Code。
+  ERROR_CODE_JOIN_CODE_PAUSED = 13;
+  ERROR_CODE_RATE_LIMITED = 14;
+  // 路径位于 --root 之外（包括经符号链接逃逸）。
+  ERROR_CODE_OUTSIDE_ROOT = 15;
+  // 上传完成后 SHA-256 校验失败。
+  ERROR_CODE_CHECKSUM_MISMATCH = 16;
+  // 续传时文件的 mtime 或 size 已变化。
+  ERROR_CODE_FILE_CHANGED = 17;
+  // 其他文件系统 I/O 错误。
+  ERROR_CODE_IO = 18;
+  ERROR_CODE_NOT_A_DIRECTORY = 19;
+  ERROR_CODE_IS_A_DIRECTORY = 20;
+  ERROR_CODE_PORTAL_NOT_FOUND = 21;
+  // 未接纳的 Controller 过多，Beacon 拒绝新的加入。
+  ERROR_CODE_PORTAL_BUSY = 22;
+  ERROR_CODE_CANCELLED = 23;
+}
+
+message Error {
+  ErrorCode code = 1;
+  // 仅用于日志和调试。
+  string message = 2;
+}
+
+// 空的成功结果。
+message Ack {}
+
+// 对应 RTCIceServer。
+message IceServer {
+  repeated string urls = 1;
+  string username = 2;
+  string credential = 3;
+}

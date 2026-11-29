@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  proto:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: host/go.mod
+          cache-dependency-path: host/go.sum
+      - run: bun install --frozen-lockfile
+      - run: bun run lint:proto
+      - name: buf breaking
+        if: github.event_name == 'pull_request'
+        run: bunx buf breaking --against ".git#ref=refs/remotes/origin/${{ github.base_ref }}"
+      - name: 生成代码与 proto 一致
+        run: bun run gen:check
+      - run: bun run format:check
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run lint:ts
+      - run: bun run --filter '*' test
+      - run: bun run --filter @portal/web build
+
+  host:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: host/go.mod
+          cache-dependency-path: host/go.sum
+      - run: go -C host vet ./...
+      - name: golangci-lint
+        if: matrix.os == 'ubuntu-latest'
+        run: go -C host tool -modfile=golangci-lint.mod golangci-lint run ./...
+      - run: go -C host test ./...
+      - run: go -C host build ./...

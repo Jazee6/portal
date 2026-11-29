@@ -1,0 +1,29 @@
+{
+  "name": "portal",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "proto",
+    "web",
+    "beacon"
+  ],
+  "scripts": {
+    "dev": "bun scripts/dev.ts",
+    "gen": "buf generate",
+    "gen:check": "buf generate && git diff --exit-code -- proto/ts host/internal/proto && test -z \"$(git status --porcelain -- proto/ts host/internal/proto)\"",
+    "build": "bun run --filter @portal/web build && go -C host build ./...",
+    "lint": "bun run lint:proto && bun run lint:ts && bun run lint:go",
+    "lint:proto": "buf lint && buf format --diff --exit-code",
+    "lint:ts": "oxlint && bun run --filter '*' typecheck",
+    "lint:go": "go -C host vet ./... && go -C host tool -modfile=golangci-lint.mod golangci-lint run ./...",
+    "format": "bun fmt && buf format -w && gofmt -w host",
+    "format:check": "bun fmt --check && buf format --diff --exit-code && test -z \"$(gofmt -l host)\"",
+    "test": "bun run --filter '*' test && go -C host test ./..."
+  },
+  "devDependencies": {
+    "@bufbuild/buf": "^1.75.0",
+    "@bufbuild/protoc-gen-es": "^2.17.0",
+    "oxlint": "^1.95.0",
+    "typescript": "^7.0.2"
+  }
+}
