@@ -45,7 +45,7 @@
   "vars": {
     "WEB_VERSION": "dev",
     // /run、/run.ps1 下载的 Host 版本（不带 v 前缀，如 0.1.0）；不是有效版本号时脚本报错退出。
-    "HOST_VERSION": "dev",
+    "HOST_VERSION": "0.1.0",
     // Host 二进制所在的 GitHub Releases；自部署 fork 时改成自己的仓库。
     "RELEASE_URL": "https://github.com/Jazee6/portal/releases",
     // Host 断线后保留 Portal 的秒数。
