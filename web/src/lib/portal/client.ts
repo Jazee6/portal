@@ -247,6 +247,7 @@ export class PortalClient {
     this.portalKey = stored.portalKey;
     this.resumeToken = stored.resumeToken ?? null;
     storage.save(this.portalId, { ...stored, displayName });
+    storage.rememberDisplayName(displayName);
     this.connect(null);
   }
 
@@ -261,6 +262,7 @@ export class PortalClient {
     this.capabilities = [];
     this.hostVersion = "";
     this.displayName = displayName;
+    storage.rememberDisplayName(displayName);
     this.connect(code);
   }
 
@@ -614,7 +616,6 @@ export class PortalClient {
     this.resumeToken = copy(a.resumeToken);
     this.resumeDeadline = 0;
     storage.update(this.portalId, { resumeToken: this.resumeToken });
-    storage.rememberDisplayName(this.displayName);
     this.set({
       phase: "admitted",
       access: a.accessLevel,
