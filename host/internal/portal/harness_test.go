@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,6 +149,10 @@ type sim struct {
 	pc        *webrtc.PeerConnection
 	control   chan *portalv1.ControlHostMessage
 	events    []*portalv1.ControlEvent
+	// rtp 是视频轨上收到的 RTP 包数。
+	rtp atomic.Int64
+	// api 不为空时用它创建 PeerConnection（模拟不同浏览器的编码支持）。
+	api *webrtc.API
 }
 
 func (s *sim) deliver(f *portalv1.BeaconFrame) { s.inbox <- f }
@@ -305,7 +310,11 @@ func (s *sim) enter(link, name string) *portalv1.Admitted {
 // connectRTC 完成 WebRTC 协商，等待 control 通道打开。
 func (s *sim) connectRTC() {
 	s.t.Helper()
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	api := s.api
+	if api == nil {
+		api = webrtc.NewAPI()
+	}
+	pc, err := api.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -313,6 +322,16 @@ func (s *sim) connectRTC() {
 	s.pc = pc
 	s.control = make(chan *portalv1.ControlHostMessage, 1024)
 	opened := make(chan *webrtc.DataChannel, 1)
+	pc.OnTrack(func(tr *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		go func() {
+			for {
+				if _, _, err := tr.ReadRTP(); err != nil {
+					return
+				}
+				s.rtp.Add(1)
+			}
+		}()
+	})
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
 		if dc.Label() != "control" {
 			return

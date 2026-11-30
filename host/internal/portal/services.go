@@ -63,6 +63,15 @@ func (p *Portal) handleControl(c *controller, req *portalv1.ControlRequest) *por
 			return controlError(id, code, "")
 		}
 		return p.handleShell(c, id, r)
+	case *portalv1.ControlRequest_ListDisplays, *portalv1.ControlRequest_WatchDisplay,
+		*portalv1.ControlRequest_RequestDriver, *portalv1.ControlRequest_ReleaseDriver:
+		switch {
+		case !p.desktopEnabled():
+			return controlError(id, portalv1.ErrorCode_ERROR_CODE_CAPABILITY_DISABLED, "")
+		case p.controllers[c.id] != c || c.phase != phaseAdmitted:
+			return controlError(id, portalv1.ErrorCode_ERROR_CODE_PERMISSION_DENIED, "")
+		}
+		return p.handleDesktop(c, id, r)
 	default:
 		return controlError(id, portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unknown request")
 	}

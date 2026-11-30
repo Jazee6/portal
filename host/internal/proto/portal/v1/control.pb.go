@@ -31,6 +31,10 @@ type ControlRequest struct {
 	//	*ControlRequest_CreateShellSession
 	//	*ControlRequest_EndShellSession
 	//	*ControlRequest_ResizeShellSession
+	//	*ControlRequest_ListDisplays
+	//	*ControlRequest_WatchDisplay
+	//	*ControlRequest_RequestDriver
+	//	*ControlRequest_ReleaseDriver
 	Request       isControlRequest_Request `protobuf_oneof:"request"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -116,6 +120,42 @@ func (x *ControlRequest) GetResizeShellSession() *ResizeShellSession {
 	return nil
 }
 
+func (x *ControlRequest) GetListDisplays() *ListDisplays {
+	if x != nil {
+		if x, ok := x.Request.(*ControlRequest_ListDisplays); ok {
+			return x.ListDisplays
+		}
+	}
+	return nil
+}
+
+func (x *ControlRequest) GetWatchDisplay() *WatchDisplay {
+	if x != nil {
+		if x, ok := x.Request.(*ControlRequest_WatchDisplay); ok {
+			return x.WatchDisplay
+		}
+	}
+	return nil
+}
+
+func (x *ControlRequest) GetRequestDriver() *RequestDriver {
+	if x != nil {
+		if x, ok := x.Request.(*ControlRequest_RequestDriver); ok {
+			return x.RequestDriver
+		}
+	}
+	return nil
+}
+
+func (x *ControlRequest) GetReleaseDriver() *ReleaseDriver {
+	if x != nil {
+		if x, ok := x.Request.(*ControlRequest_ReleaseDriver); ok {
+			return x.ReleaseDriver
+		}
+	}
+	return nil
+}
+
 type isControlRequest_Request interface {
 	isControlRequest_Request()
 }
@@ -136,6 +176,22 @@ type ControlRequest_ResizeShellSession struct {
 	ResizeShellSession *ResizeShellSession `protobuf:"bytes,5,opt,name=resize_shell_session,json=resizeShellSession,proto3,oneof"`
 }
 
+type ControlRequest_ListDisplays struct {
+	ListDisplays *ListDisplays `protobuf:"bytes,6,opt,name=list_displays,json=listDisplays,proto3,oneof"`
+}
+
+type ControlRequest_WatchDisplay struct {
+	WatchDisplay *WatchDisplay `protobuf:"bytes,7,opt,name=watch_display,json=watchDisplay,proto3,oneof"`
+}
+
+type ControlRequest_RequestDriver struct {
+	RequestDriver *RequestDriver `protobuf:"bytes,8,opt,name=request_driver,json=requestDriver,proto3,oneof"`
+}
+
+type ControlRequest_ReleaseDriver struct {
+	ReleaseDriver *ReleaseDriver `protobuf:"bytes,9,opt,name=release_driver,json=releaseDriver,proto3,oneof"`
+}
+
 func (*ControlRequest_ListShellSessions) isControlRequest_Request() {}
 
 func (*ControlRequest_CreateShellSession) isControlRequest_Request() {}
@@ -143,6 +199,14 @@ func (*ControlRequest_CreateShellSession) isControlRequest_Request() {}
 func (*ControlRequest_EndShellSession) isControlRequest_Request() {}
 
 func (*ControlRequest_ResizeShellSession) isControlRequest_Request() {}
+
+func (*ControlRequest_ListDisplays) isControlRequest_Request() {}
+
+func (*ControlRequest_WatchDisplay) isControlRequest_Request() {}
+
+func (*ControlRequest_RequestDriver) isControlRequest_Request() {}
+
+func (*ControlRequest_ReleaseDriver) isControlRequest_Request() {}
 
 type ControlHostMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -235,6 +299,7 @@ type ControlResponse struct {
 	//	*ControlResponse_Ack
 	//	*ControlResponse_ShellSessions
 	//	*ControlResponse_ShellSession
+	//	*ControlResponse_Displays
 	Result        isControlResponse_Result `protobuf_oneof:"result"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -320,6 +385,15 @@ func (x *ControlResponse) GetShellSession() *ShellSession {
 	return nil
 }
 
+func (x *ControlResponse) GetDisplays() *DisplayList {
+	if x != nil {
+		if x, ok := x.Result.(*ControlResponse_Displays); ok {
+			return x.Displays
+		}
+	}
+	return nil
+}
+
 type isControlResponse_Result interface {
 	isControlResponse_Result()
 }
@@ -340,6 +414,10 @@ type ControlResponse_ShellSession struct {
 	ShellSession *ShellSession `protobuf:"bytes,5,opt,name=shell_session,json=shellSession,proto3,oneof"`
 }
 
+type ControlResponse_Displays struct {
+	Displays *DisplayList `protobuf:"bytes,6,opt,name=displays,proto3,oneof"`
+}
+
 func (*ControlResponse_Error) isControlResponse_Result() {}
 
 func (*ControlResponse_Ack) isControlResponse_Result() {}
@@ -347,6 +425,8 @@ func (*ControlResponse_Ack) isControlResponse_Result() {}
 func (*ControlResponse_ShellSessions) isControlResponse_Result() {}
 
 func (*ControlResponse_ShellSession) isControlResponse_Result() {}
+
+func (*ControlResponse_Displays) isControlResponse_Result() {}
 
 // Host 主动推送。
 type ControlEvent struct {
@@ -356,6 +436,9 @@ type ControlEvent struct {
 	//	*ControlEvent_AccessLevelChanged
 	//	*ControlEvent_ShellSessionsChanged
 	//	*ControlEvent_ShellSessionExited
+	//	*ControlEvent_DisplaysChanged
+	//	*ControlEvent_DriverChanged
+	//	*ControlEvent_DriverRequested
 	Event         isControlEvent_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -425,6 +508,33 @@ func (x *ControlEvent) GetShellSessionExited() *ShellSessionExited {
 	return nil
 }
 
+func (x *ControlEvent) GetDisplaysChanged() *DisplayList {
+	if x != nil {
+		if x, ok := x.Event.(*ControlEvent_DisplaysChanged); ok {
+			return x.DisplaysChanged
+		}
+	}
+	return nil
+}
+
+func (x *ControlEvent) GetDriverChanged() *DriverChanged {
+	if x != nil {
+		if x, ok := x.Event.(*ControlEvent_DriverChanged); ok {
+			return x.DriverChanged
+		}
+	}
+	return nil
+}
+
+func (x *ControlEvent) GetDriverRequested() *DriverRequested {
+	if x != nil {
+		if x, ok := x.Event.(*ControlEvent_DriverRequested); ok {
+			return x.DriverRequested
+		}
+	}
+	return nil
+}
+
 type isControlEvent_Event interface {
 	isControlEvent_Event()
 }
@@ -441,11 +551,29 @@ type ControlEvent_ShellSessionExited struct {
 	ShellSessionExited *ShellSessionExited `protobuf:"bytes,3,opt,name=shell_session_exited,json=shellSessionExited,proto3,oneof"`
 }
 
+type ControlEvent_DisplaysChanged struct {
+	DisplaysChanged *DisplayList `protobuf:"bytes,4,opt,name=displays_changed,json=displaysChanged,proto3,oneof"`
+}
+
+type ControlEvent_DriverChanged struct {
+	DriverChanged *DriverChanged `protobuf:"bytes,5,opt,name=driver_changed,json=driverChanged,proto3,oneof"`
+}
+
+type ControlEvent_DriverRequested struct {
+	DriverRequested *DriverRequested `protobuf:"bytes,6,opt,name=driver_requested,json=driverRequested,proto3,oneof"`
+}
+
 func (*ControlEvent_AccessLevelChanged) isControlEvent_Event() {}
 
 func (*ControlEvent_ShellSessionsChanged) isControlEvent_Event() {}
 
 func (*ControlEvent_ShellSessionExited) isControlEvent_Event() {}
+
+func (*ControlEvent_DisplaysChanged) isControlEvent_Event() {}
+
+func (*ControlEvent_DriverChanged) isControlEvent_Event() {}
+
+func (*ControlEvent_DriverRequested) isControlEvent_Event() {}
 
 type AccessLevelChanged struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -867,33 +995,452 @@ func (x *ShellSessionExited) GetExitCode() int32 {
 	return 0
 }
 
+type Display struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	// 系统给出的显示器名称，可能为空。
+	Name string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	// 物理像素尺寸。
+	Width         uint32 `protobuf:"varint,3,opt,name=width,proto3" json:"width,omitempty"`
+	Height        uint32 `protobuf:"varint,4,opt,name=height,proto3" json:"height,omitempty"`
+	Primary       bool   `protobuf:"varint,5,opt,name=primary,proto3" json:"primary,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Display) Reset() {
+	*x = Display{}
+	mi := &file_portal_v1_control_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Display) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Display) ProtoMessage() {}
+
+func (x *Display) ProtoReflect() protoreflect.Message {
+	mi := &file_portal_v1_control_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Display.ProtoReflect.Descriptor instead.
+func (*Display) Descriptor() ([]byte, []int) {
+	return file_portal_v1_control_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *Display) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *Display) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *Display) GetWidth() uint32 {
+	if x != nil {
+		return x.Width
+	}
+	return 0
+}
+
+func (x *Display) GetHeight() uint32 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *Display) GetPrimary() bool {
+	if x != nil {
+		return x.Primary
+	}
+	return false
+}
+
+type DisplayList struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Displays      []*Display             `protobuf:"bytes,1,rep,name=displays,proto3" json:"displays,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DisplayList) Reset() {
+	*x = DisplayList{}
+	mi := &file_portal_v1_control_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DisplayList) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DisplayList) ProtoMessage() {}
+
+func (x *DisplayList) ProtoReflect() protoreflect.Message {
+	mi := &file_portal_v1_control_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DisplayList.ProtoReflect.Descriptor instead.
+func (*DisplayList) Descriptor() ([]byte, []int) {
+	return file_portal_v1_control_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *DisplayList) GetDisplays() []*Display {
+	if x != nil {
+		return x.Displays
+	}
+	return nil
+}
+
+type ListDisplays struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListDisplays) Reset() {
+	*x = ListDisplays{}
+	mi := &file_portal_v1_control_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListDisplays) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListDisplays) ProtoMessage() {}
+
+func (x *ListDisplays) ProtoReflect() protoreflect.Message {
+	mi := &file_portal_v1_control_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListDisplays.ProtoReflect.Descriptor instead.
+func (*ListDisplays) Descriptor() ([]byte, []int) {
+	return file_portal_v1_control_proto_rawDescGZIP(), []int{14}
+}
+
+// 观看指定显示器；display_id 为空表示停止观看。View 与 Full 均可。
+type WatchDisplay struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	DisplayId     string                 `protobuf:"bytes,1,opt,name=display_id,json=displayId,proto3" json:"display_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WatchDisplay) Reset() {
+	*x = WatchDisplay{}
+	mi := &file_portal_v1_control_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WatchDisplay) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WatchDisplay) ProtoMessage() {}
+
+func (x *WatchDisplay) ProtoReflect() protoreflect.Message {
+	mi := &file_portal_v1_control_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WatchDisplay.ProtoReflect.Descriptor instead.
+func (*WatchDisplay) Descriptor() ([]byte, []int) {
+	return file_portal_v1_control_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *WatchDisplay) GetDisplayId() string {
+	if x != nil {
+		return x.DisplayId
+	}
+	return ""
+}
+
+// 申请成为 Driver（仅 Full）。当前没有 Driver 且 Host 未锁定时立即成为 Driver；否则申请同时提交给 Host 终端，
+// 并向当前 Driver 推送 DriverRequested，由任一方交出。结果以 DriverChanged 告知。
+type RequestDriver struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RequestDriver) Reset() {
+	*x = RequestDriver{}
+	mi := &file_portal_v1_control_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RequestDriver) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RequestDriver) ProtoMessage() {}
+
+func (x *RequestDriver) ProtoReflect() protoreflect.Message {
+	mi := &file_portal_v1_control_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RequestDriver.ProtoReflect.Descriptor instead.
+func (*RequestDriver) Descriptor() ([]byte, []int) {
+	return file_portal_v1_control_proto_rawDescGZIP(), []int{16}
+}
+
+// Driver 让出输入权。to_controller_id 为空时不交给任何人；否则交给该 Controller（须为 Full）。
+type ReleaseDriver struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	ToControllerId string                 `protobuf:"bytes,1,opt,name=to_controller_id,json=toControllerId,proto3" json:"to_controller_id,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ReleaseDriver) Reset() {
+	*x = ReleaseDriver{}
+	mi := &file_portal_v1_control_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReleaseDriver) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReleaseDriver) ProtoMessage() {}
+
+func (x *ReleaseDriver) ProtoReflect() protoreflect.Message {
+	mi := &file_portal_v1_control_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReleaseDriver.ProtoReflect.Descriptor instead.
+func (*ReleaseDriver) Descriptor() ([]byte, []int) {
+	return file_portal_v1_control_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *ReleaseDriver) GetToControllerId() string {
+	if x != nil {
+		return x.ToControllerId
+	}
+	return ""
+}
+
+// Driver 变化。Controller 打开 control 通道后 Host 先推送一次当前状态。
+type DriverChanged struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 接收方自己是否为 Driver。
+	You bool `protobuf:"varint,1,opt,name=you,proto3" json:"you,omitempty"`
+	// 当前 Driver 的显示名；没有 Driver 时为空。
+	DriverDisplayName string `protobuf:"bytes,2,opt,name=driver_display_name,json=driverDisplayName,proto3" json:"driver_display_name,omitempty"`
+	HasDriver         bool   `protobuf:"varint,3,opt,name=has_driver,json=hasDriver,proto3" json:"has_driver,omitempty"`
+	// Host 已收回并锁定输入权：申请只能由 Host 分配。
+	HostLocked    bool `protobuf:"varint,4,opt,name=host_locked,json=hostLocked,proto3" json:"host_locked,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DriverChanged) Reset() {
+	*x = DriverChanged{}
+	mi := &file_portal_v1_control_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DriverChanged) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DriverChanged) ProtoMessage() {}
+
+func (x *DriverChanged) ProtoReflect() protoreflect.Message {
+	mi := &file_portal_v1_control_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DriverChanged.ProtoReflect.Descriptor instead.
+func (*DriverChanged) Descriptor() ([]byte, []int) {
+	return file_portal_v1_control_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *DriverChanged) GetYou() bool {
+	if x != nil {
+		return x.You
+	}
+	return false
+}
+
+func (x *DriverChanged) GetDriverDisplayName() string {
+	if x != nil {
+		return x.DriverDisplayName
+	}
+	return ""
+}
+
+func (x *DriverChanged) GetHasDriver() bool {
+	if x != nil {
+		return x.HasDriver
+	}
+	return false
+}
+
+func (x *DriverChanged) GetHostLocked() bool {
+	if x != nil {
+		return x.HostLocked
+	}
+	return false
+}
+
+// 推送给当前 Driver：有人申请输入权。
+type DriverRequested struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ControllerId  string                 `protobuf:"bytes,1,opt,name=controller_id,json=controllerId,proto3" json:"controller_id,omitempty"`
+	DisplayName   string                 `protobuf:"bytes,2,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DriverRequested) Reset() {
+	*x = DriverRequested{}
+	mi := &file_portal_v1_control_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DriverRequested) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DriverRequested) ProtoMessage() {}
+
+func (x *DriverRequested) ProtoReflect() protoreflect.Message {
+	mi := &file_portal_v1_control_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DriverRequested.ProtoReflect.Descriptor instead.
+func (*DriverRequested) Descriptor() ([]byte, []int) {
+	return file_portal_v1_control_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *DriverRequested) GetControllerId() string {
+	if x != nil {
+		return x.ControllerId
+	}
+	return ""
+}
+
+func (x *DriverRequested) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
 var File_portal_v1_control_proto protoreflect.FileDescriptor
 
 const file_portal_v1_control_proto_rawDesc = "" +
 	"\n" +
-	"\x17portal/v1/control.proto\x12\tportal.v1\x1a\x16portal/v1/common.proto\"\xeb\x02\n" +
+	"\x17portal/v1/control.proto\x12\tportal.v1\x1a\x16portal/v1/common.proto\"\xf1\x04\n" +
 	"\x0eControlRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\rR\x02id\x12N\n" +
 	"\x13list_shell_sessions\x18\x02 \x01(\v2\x1c.portal.v1.ListShellSessionsH\x00R\x11listShellSessions\x12Q\n" +
 	"\x14create_shell_session\x18\x03 \x01(\v2\x1d.portal.v1.CreateShellSessionH\x00R\x12createShellSession\x12H\n" +
 	"\x11end_shell_session\x18\x04 \x01(\v2\x1a.portal.v1.EndShellSessionH\x00R\x0fendShellSession\x12Q\n" +
-	"\x14resize_shell_session\x18\x05 \x01(\v2\x1d.portal.v1.ResizeShellSessionH\x00R\x12resizeShellSessionB\t\n" +
+	"\x14resize_shell_session\x18\x05 \x01(\v2\x1d.portal.v1.ResizeShellSessionH\x00R\x12resizeShellSession\x12>\n" +
+	"\rlist_displays\x18\x06 \x01(\v2\x17.portal.v1.ListDisplaysH\x00R\flistDisplays\x12>\n" +
+	"\rwatch_display\x18\a \x01(\v2\x17.portal.v1.WatchDisplayH\x00R\fwatchDisplay\x12A\n" +
+	"\x0erequest_driver\x18\b \x01(\v2\x18.portal.v1.RequestDriverH\x00R\rrequestDriver\x12A\n" +
+	"\x0erelease_driver\x18\t \x01(\v2\x18.portal.v1.ReleaseDriverH\x00R\rreleaseDriverB\t\n" +
 	"\arequest\"\x8a\x01\n" +
 	"\x12ControlHostMessage\x128\n" +
 	"\bresponse\x18\x01 \x01(\v2\x1a.portal.v1.ControlResponseH\x00R\bresponse\x12/\n" +
 	"\x05event\x18\x02 \x01(\v2\x17.portal.v1.ControlEventH\x00R\x05eventB\t\n" +
-	"\amessage\"\xff\x01\n" +
+	"\amessage\"\xb5\x02\n" +
 	"\x0fControlResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\rR\x02id\x12(\n" +
 	"\x05error\x18\x02 \x01(\v2\x10.portal.v1.ErrorH\x00R\x05error\x12\"\n" +
 	"\x03ack\x18\x03 \x01(\v2\x0e.portal.v1.AckH\x00R\x03ack\x12D\n" +
 	"\x0eshell_sessions\x18\x04 \x01(\v2\x1b.portal.v1.ShellSessionListH\x00R\rshellSessions\x12>\n" +
-	"\rshell_session\x18\x05 \x01(\v2\x17.portal.v1.ShellSessionH\x00R\fshellSessionB\b\n" +
-	"\x06result\"\x92\x02\n" +
+	"\rshell_session\x18\x05 \x01(\v2\x17.portal.v1.ShellSessionH\x00R\fshellSession\x124\n" +
+	"\bdisplays\x18\x06 \x01(\v2\x16.portal.v1.DisplayListH\x00R\bdisplaysB\b\n" +
+	"\x06result\"\xe3\x03\n" +
 	"\fControlEvent\x12Q\n" +
 	"\x14access_level_changed\x18\x01 \x01(\v2\x1d.portal.v1.AccessLevelChangedH\x00R\x12accessLevelChanged\x12S\n" +
 	"\x16shell_sessions_changed\x18\x02 \x01(\v2\x1b.portal.v1.ShellSessionListH\x00R\x14shellSessionsChanged\x12Q\n" +
-	"\x14shell_session_exited\x18\x03 \x01(\v2\x1d.portal.v1.ShellSessionExitedH\x00R\x12shellSessionExitedB\a\n" +
+	"\x14shell_session_exited\x18\x03 \x01(\v2\x1d.portal.v1.ShellSessionExitedH\x00R\x12shellSessionExited\x12C\n" +
+	"\x10displays_changed\x18\x04 \x01(\v2\x16.portal.v1.DisplayListH\x00R\x0fdisplaysChanged\x12A\n" +
+	"\x0edriver_changed\x18\x05 \x01(\v2\x18.portal.v1.DriverChangedH\x00R\rdriverChanged\x12G\n" +
+	"\x10driver_requested\x18\x06 \x01(\v2\x1a.portal.v1.DriverRequestedH\x00R\x0fdriverRequestedB\a\n" +
 	"\x05event\"O\n" +
 	"\x12AccessLevelChanged\x129\n" +
 	"\faccess_level\x18\x01 \x01(\x0e2\x16.portal.v1.AccessLevelR\vaccessLevel\"\xa5\x01\n" +
@@ -921,7 +1468,32 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"\x12ShellSessionExited\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1b\n" +
-	"\texit_code\x18\x02 \x01(\x05R\bexitCodeB\x9b\x01\n" +
+	"\texit_code\x18\x02 \x01(\x05R\bexitCode\"u\n" +
+	"\aDisplay\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12\x14\n" +
+	"\x05width\x18\x03 \x01(\rR\x05width\x12\x16\n" +
+	"\x06height\x18\x04 \x01(\rR\x06height\x12\x18\n" +
+	"\aprimary\x18\x05 \x01(\bR\aprimary\"=\n" +
+	"\vDisplayList\x12.\n" +
+	"\bdisplays\x18\x01 \x03(\v2\x12.portal.v1.DisplayR\bdisplays\"\x0e\n" +
+	"\fListDisplays\"-\n" +
+	"\fWatchDisplay\x12\x1d\n" +
+	"\n" +
+	"display_id\x18\x01 \x01(\tR\tdisplayId\"\x0f\n" +
+	"\rRequestDriver\"9\n" +
+	"\rReleaseDriver\x12(\n" +
+	"\x10to_controller_id\x18\x01 \x01(\tR\x0etoControllerId\"\x91\x01\n" +
+	"\rDriverChanged\x12\x10\n" +
+	"\x03you\x18\x01 \x01(\bR\x03you\x12.\n" +
+	"\x13driver_display_name\x18\x02 \x01(\tR\x11driverDisplayName\x12\x1d\n" +
+	"\n" +
+	"has_driver\x18\x03 \x01(\bR\thasDriver\x12\x1f\n" +
+	"\vhost_locked\x18\x04 \x01(\bR\n" +
+	"hostLocked\"Y\n" +
+	"\x0fDriverRequested\x12#\n" +
+	"\rcontroller_id\x18\x01 \x01(\tR\fcontrollerId\x12!\n" +
+	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayNameB\x9b\x01\n" +
 	"\rcom.portal.v1B\fControlProtoP\x01Z7portal.vuiki.com/host/internal/proto/portal/v1;portalv1\xa2\x02\x03PXX\xaa\x02\tPortal.V1\xca\x02\tPortal\\V1\xe2\x02\x15Portal\\V1\\GPBMetadata\xea\x02\n" +
 	"Portal::V1b\x06proto3"
 
@@ -937,7 +1509,7 @@ func file_portal_v1_control_proto_rawDescGZIP() []byte {
 	return file_portal_v1_control_proto_rawDescData
 }
 
-var file_portal_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_portal_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_portal_v1_control_proto_goTypes = []any{
 	(*ControlRequest)(nil),     // 0: portal.v1.ControlRequest
 	(*ControlHostMessage)(nil), // 1: portal.v1.ControlHostMessage
@@ -951,31 +1523,48 @@ var file_portal_v1_control_proto_goTypes = []any{
 	(*EndShellSession)(nil),    // 9: portal.v1.EndShellSession
 	(*ResizeShellSession)(nil), // 10: portal.v1.ResizeShellSession
 	(*ShellSessionExited)(nil), // 11: portal.v1.ShellSessionExited
-	(*Error)(nil),              // 12: portal.v1.Error
-	(*Ack)(nil),                // 13: portal.v1.Ack
-	(AccessLevel)(0),           // 14: portal.v1.AccessLevel
+	(*Display)(nil),            // 12: portal.v1.Display
+	(*DisplayList)(nil),        // 13: portal.v1.DisplayList
+	(*ListDisplays)(nil),       // 14: portal.v1.ListDisplays
+	(*WatchDisplay)(nil),       // 15: portal.v1.WatchDisplay
+	(*RequestDriver)(nil),      // 16: portal.v1.RequestDriver
+	(*ReleaseDriver)(nil),      // 17: portal.v1.ReleaseDriver
+	(*DriverChanged)(nil),      // 18: portal.v1.DriverChanged
+	(*DriverRequested)(nil),    // 19: portal.v1.DriverRequested
+	(*Error)(nil),              // 20: portal.v1.Error
+	(*Ack)(nil),                // 21: portal.v1.Ack
+	(AccessLevel)(0),           // 22: portal.v1.AccessLevel
 }
 var file_portal_v1_control_proto_depIdxs = []int32{
 	7,  // 0: portal.v1.ControlRequest.list_shell_sessions:type_name -> portal.v1.ListShellSessions
 	8,  // 1: portal.v1.ControlRequest.create_shell_session:type_name -> portal.v1.CreateShellSession
 	9,  // 2: portal.v1.ControlRequest.end_shell_session:type_name -> portal.v1.EndShellSession
 	10, // 3: portal.v1.ControlRequest.resize_shell_session:type_name -> portal.v1.ResizeShellSession
-	2,  // 4: portal.v1.ControlHostMessage.response:type_name -> portal.v1.ControlResponse
-	3,  // 5: portal.v1.ControlHostMessage.event:type_name -> portal.v1.ControlEvent
-	12, // 6: portal.v1.ControlResponse.error:type_name -> portal.v1.Error
-	13, // 7: portal.v1.ControlResponse.ack:type_name -> portal.v1.Ack
-	6,  // 8: portal.v1.ControlResponse.shell_sessions:type_name -> portal.v1.ShellSessionList
-	5,  // 9: portal.v1.ControlResponse.shell_session:type_name -> portal.v1.ShellSession
-	4,  // 10: portal.v1.ControlEvent.access_level_changed:type_name -> portal.v1.AccessLevelChanged
-	6,  // 11: portal.v1.ControlEvent.shell_sessions_changed:type_name -> portal.v1.ShellSessionList
-	11, // 12: portal.v1.ControlEvent.shell_session_exited:type_name -> portal.v1.ShellSessionExited
-	14, // 13: portal.v1.AccessLevelChanged.access_level:type_name -> portal.v1.AccessLevel
-	5,  // 14: portal.v1.ShellSessionList.sessions:type_name -> portal.v1.ShellSession
-	15, // [15:15] is the sub-list for method output_type
-	15, // [15:15] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	14, // 4: portal.v1.ControlRequest.list_displays:type_name -> portal.v1.ListDisplays
+	15, // 5: portal.v1.ControlRequest.watch_display:type_name -> portal.v1.WatchDisplay
+	16, // 6: portal.v1.ControlRequest.request_driver:type_name -> portal.v1.RequestDriver
+	17, // 7: portal.v1.ControlRequest.release_driver:type_name -> portal.v1.ReleaseDriver
+	2,  // 8: portal.v1.ControlHostMessage.response:type_name -> portal.v1.ControlResponse
+	3,  // 9: portal.v1.ControlHostMessage.event:type_name -> portal.v1.ControlEvent
+	20, // 10: portal.v1.ControlResponse.error:type_name -> portal.v1.Error
+	21, // 11: portal.v1.ControlResponse.ack:type_name -> portal.v1.Ack
+	6,  // 12: portal.v1.ControlResponse.shell_sessions:type_name -> portal.v1.ShellSessionList
+	5,  // 13: portal.v1.ControlResponse.shell_session:type_name -> portal.v1.ShellSession
+	13, // 14: portal.v1.ControlResponse.displays:type_name -> portal.v1.DisplayList
+	4,  // 15: portal.v1.ControlEvent.access_level_changed:type_name -> portal.v1.AccessLevelChanged
+	6,  // 16: portal.v1.ControlEvent.shell_sessions_changed:type_name -> portal.v1.ShellSessionList
+	11, // 17: portal.v1.ControlEvent.shell_session_exited:type_name -> portal.v1.ShellSessionExited
+	13, // 18: portal.v1.ControlEvent.displays_changed:type_name -> portal.v1.DisplayList
+	18, // 19: portal.v1.ControlEvent.driver_changed:type_name -> portal.v1.DriverChanged
+	19, // 20: portal.v1.ControlEvent.driver_requested:type_name -> portal.v1.DriverRequested
+	22, // 21: portal.v1.AccessLevelChanged.access_level:type_name -> portal.v1.AccessLevel
+	5,  // 22: portal.v1.ShellSessionList.sessions:type_name -> portal.v1.ShellSession
+	12, // 23: portal.v1.DisplayList.displays:type_name -> portal.v1.Display
+	24, // [24:24] is the sub-list for method output_type
+	24, // [24:24] is the sub-list for method input_type
+	24, // [24:24] is the sub-list for extension type_name
+	24, // [24:24] is the sub-list for extension extendee
+	0,  // [0:24] is the sub-list for field type_name
 }
 
 func init() { file_portal_v1_control_proto_init() }
@@ -989,6 +1578,10 @@ func file_portal_v1_control_proto_init() {
 		(*ControlRequest_CreateShellSession)(nil),
 		(*ControlRequest_EndShellSession)(nil),
 		(*ControlRequest_ResizeShellSession)(nil),
+		(*ControlRequest_ListDisplays)(nil),
+		(*ControlRequest_WatchDisplay)(nil),
+		(*ControlRequest_RequestDriver)(nil),
+		(*ControlRequest_ReleaseDriver)(nil),
 	}
 	file_portal_v1_control_proto_msgTypes[1].OneofWrappers = []any{
 		(*ControlHostMessage_Response)(nil),
@@ -999,11 +1592,15 @@ func file_portal_v1_control_proto_init() {
 		(*ControlResponse_Ack)(nil),
 		(*ControlResponse_ShellSessions)(nil),
 		(*ControlResponse_ShellSession)(nil),
+		(*ControlResponse_Displays)(nil),
 	}
 	file_portal_v1_control_proto_msgTypes[3].OneofWrappers = []any{
 		(*ControlEvent_AccessLevelChanged)(nil),
 		(*ControlEvent_ShellSessionsChanged)(nil),
 		(*ControlEvent_ShellSessionExited)(nil),
+		(*ControlEvent_DisplaysChanged)(nil),
+		(*ControlEvent_DriverChanged)(nil),
+		(*ControlEvent_DriverRequested)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1011,7 +1608,7 @@ func file_portal_v1_control_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_portal_v1_control_proto_rawDesc), len(file_portal_v1_control_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   12,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

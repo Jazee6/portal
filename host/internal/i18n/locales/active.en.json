@@ -82,5 +82,12 @@
   "flag.beacon": "Beacon `URL` (env PORTAL_BEACON)",
   "flag.lang": "interface language: `zh|en`",
   "flag.version": "print version and exit",
-  "usage": "Usage: portal [flags]\n\nOpen this machine as a Portal that others can control from a browser.\n\nFlags:"
+  "usage": "Usage: portal [flags]\n\nOpen this machine as a Portal that others can control from a browser.\n\nFlags:",
+  "notice.driverRequested": "{{.Name}} is asking for input control; press g to hand it over",
+  "key.revokeDriver": "take back input",
+  "key.unlockDriver": "unlock input",
+  "key.grantDriver": "give input",
+  "tag.driver": "Driver",
+  "tag.requesting": "requesting",
+  "driver.locked": "You took back input control and locked it"
 }

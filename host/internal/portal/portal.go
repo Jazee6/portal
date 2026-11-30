@@ -14,6 +14,7 @@ import (
 
 	"portal.vuiki.com/host/internal/beacon"
 	"portal.vuiki.com/host/internal/crypto"
+	"portal.vuiki.com/host/internal/desktop"
 	"portal.vuiki.com/host/internal/files"
 	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
 	"portal.vuiki.com/host/internal/rtc"
@@ -46,12 +47,15 @@ type Config struct {
 	Shell string
 	// FS 是 Files 访问的文件系统（--root 时限定在该目录内），由 Portal 负责关闭；nil 表示不限定。
 	FS *files.FS
+	// Desktop 是本机的采集编码实现；Capabilities 含 Desktop 时必须提供。
+	Desktop desktop.Source
 
 	// 以下可选，零值取默认。
 	ApprovalTimeout time.Duration // 60 秒
 	JoinTimeout     time.Duration // 等待 Join 之后第一个有效 Hello 的时间，30 秒
 	ICEWait         time.Duration // 等待 Beacon 下发 ICE 服务器的时间，5 秒
-	WebRTC          *webrtc.API
+	DriverGrace     time.Duration // Driver 断开后保留输入权的时间，10 秒
+	WebRTC          *webrtc.API   // 默认 rtc.NewAPI()
 }
 
 // MaxJoinFailures 是连续失败多少次后暂停 Join Code。
@@ -71,11 +75,13 @@ type Portal struct {
 	seenHello   map[string]bool
 	approvals   []string // 等待 Approval 的 controllerId，按到达顺序
 
-	online bool
-	ice    *portalv1.IceServers
-	join   joinState
-	shells *shell.Manager
-	files  *files.Service
+	online  bool
+	ice     *portalv1.IceServers
+	join    joinState
+	shells  *shell.Manager
+	files   *files.Service
+	desktop *desktop.Hub
+	driver  driverState
 }
 
 type resumeEntry struct {
@@ -96,6 +102,12 @@ func New(cfg Config) *Portal {
 	if cfg.ICEWait == 0 {
 		cfg.ICEWait = 5 * time.Second
 	}
+	if cfg.DriverGrace == 0 {
+		cfg.DriverGrace = defaultDriverGrace
+	}
+	if cfg.WebRTC == nil {
+		cfg.WebRTC, _ = rtc.NewAPI()
+	}
 	if cfg.Access == portalv1.AccessLevel_ACCESS_LEVEL_UNSPECIFIED {
 		cfg.Access = portalv1.AccessLevel_ACCESS_LEVEL_FULL
 	}
@@ -114,6 +126,9 @@ func New(cfg Config) *Portal {
 		p.cfg.FS = cfg.FS
 	}
 	p.files = files.New(files.Options{FS: cfg.FS})
+	if cfg.Desktop != nil {
+		p.desktop = desktop.NewHub(cfg.Desktop)
+	}
 	p.shells = shell.NewManager(shell.Options{
 		Shell:    cfg.Shell,
 		OnChange: func() { p.post(p.onShellsChanged) },
@@ -227,6 +242,9 @@ func (p *Portal) closeAll() {
 	}
 	p.shells.Close()
 	p.files.Close()
+	if p.desktop != nil {
+		p.desktop.Close()
+	}
 }
 
 func (p *Portal) onBeacon(e beacon.Event) error {
@@ -321,6 +339,9 @@ func (p *Portal) remove(id string) *controller {
 	if !ok {
 		return nil
 	}
+	if p.desktop != nil {
+		p.unwatch(c)
+	}
 	if c.peer != nil {
 		c.peer.Close()
 	}
@@ -333,6 +354,7 @@ func (p *Portal) remove(id string) *controller {
 		e.controllerID = ""
 		p.resume[string(c.resumeToken)] = e
 	}
+	p.onRemovedDriver(c)
 	return c
 }
 
@@ -397,6 +419,10 @@ func (p *Portal) toggleAccess(id string) {
 		// Shell 与 Files 只对 Full 开放：关闭它已接入的 shell:*、fs 与 file:* 通道。
 		p.shells.DetachController(id)
 		p.files.DetachController(id)
+		p.driver.requests = slices.DeleteFunc(p.driver.requests, func(x string) bool { return x == id })
+		if p.isDriver(c) {
+			p.setDriver(nil)
+		}
 	} else {
 		c.access = portalv1.AccessLevel_ACCESS_LEVEL_FULL
 	}

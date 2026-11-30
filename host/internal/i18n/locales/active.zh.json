@@ -82,5 +82,12 @@
   "flag.beacon": "Beacon 地址 `URL`（环境变量 PORTAL_BEACON）",
   "flag.lang": "界面语言：`zh|en`",
   "flag.version": "打印版本并退出",
-  "usage": "用法：portal [参数]\n\n把这台机器开放为一个 Portal，对方在浏览器中即可远程控制。\n\n参数："
+  "usage": "用法：portal [参数]\n\n把这台机器开放为一个 Portal，对方在浏览器中即可远程控制。\n\n参数：",
+  "notice.driverRequested": "{{.Name}} 申请输入权，按 g 交给他",
+  "key.revokeDriver": "收回输入权",
+  "key.unlockDriver": "解除锁定",
+  "key.grantDriver": "交出输入权",
+  "tag.driver": "Driver",
+  "tag.requesting": "申请中",
+  "driver.locked": "输入权已由你收回并锁定"
 }

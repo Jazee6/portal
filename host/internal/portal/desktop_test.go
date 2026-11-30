@@ -1,0 +1,307 @@
+package portal
+
+import (
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/pion/webrtc/v4"
+
+	"portal.vuiki.com/host/internal/desktop"
+	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
+)
+
+// fakeSource 每 20 ms 输出一帧假的 H.264，记录打开次数与关键帧请求。
+type fakeSource struct {
+	opens     atomic.Int32
+	keyframes atomic.Int32
+	mu        sync.Mutex
+	open      int
+}
+
+func (f *fakeSource) Displays() ([]desktop.Display, error) {
+	return []desktop.Display{{ID: "1", Name: "Built-in", Width: 2560, Height: 1600, Primary: true}, {ID: "2", Width: 1920, Height: 1080}}, nil
+}
+
+type fakeStream struct {
+	f    *fakeSource
+	stop chan struct{}
+	once sync.Once
+	key  atomic.Bool
+}
+
+func (f *fakeSource) Open(id string, out func(desktop.Sample)) (desktop.Stream, error) {
+	f.opens.Add(1)
+	f.mu.Lock()
+	f.open++
+	f.mu.Unlock()
+	s := &fakeStream{f: f, stop: make(chan struct{})}
+	go func() {
+		t := time.NewTicker(20 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-s.stop:
+				return
+			case <-t.C:
+				out(desktop.Sample{Data: []byte{0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x33}, Keyframe: s.key.Swap(false)})
+			}
+		}
+	}()
+	return s, nil
+}
+
+func (s *fakeStream) Keyframe() {
+	s.f.keyframes.Add(1)
+	s.key.Store(true)
+}
+
+func (s *fakeStream) Close() {
+	s.once.Do(func() {
+		close(s.stop)
+		s.f.mu.Lock()
+		s.f.open--
+		s.f.mu.Unlock()
+	})
+}
+
+func (f *fakeSource) openCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.open
+}
+
+func startDesktop(t *testing.T, mod func(*Config)) (*host, *fakeSource) {
+	t.Helper()
+	src := &fakeSource{}
+	return start(t, func(c *Config) {
+		c.Capabilities = []portalv1.Capability{portalv1.Capability_CAPABILITY_DESKTOP, portalv1.Capability_CAPABILITY_FILES}
+		c.Desktop = src
+		if mod != nil {
+			mod(c)
+		}
+	}), src
+}
+
+func (s *sim) driverChanged() *portalv1.DriverChanged {
+	s.t.Helper()
+	return s.event("DriverChanged", func(e *portalv1.ControlEvent) bool { return e.GetDriverChanged() != nil }).GetDriverChanged()
+}
+
+func watch(t *testing.T, s *sim, id string) *portalv1.ControlResponse {
+	t.Helper()
+	return s.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_WatchDisplay{WatchDisplay: &portalv1.WatchDisplay{DisplayId: id}}})
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("超时：" + what)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestDesktopWatch(t *testing.T) {
+	h, src := startDesktop(t, nil)
+	a := h.connected("Alice")
+
+	r := a.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_ListDisplays{ListDisplays: &portalv1.ListDisplays{}}})
+	if ds := r.GetDisplays().GetDisplays(); len(ds) != 2 || ds[0].GetId() != "1" || ds[0].GetWidth() != 2560 || !ds[0].GetPrimary() {
+		t.Fatalf("ListDisplays: %v", r)
+	}
+	if r := watch(t, a, "1"); r.GetAck() == nil {
+		t.Fatalf("WatchDisplay: %v", r)
+	}
+	waitFor(t, "收到视频 RTP", func() bool { return a.rtp.Load() > 5 })
+	if src.keyframes.Load() == 0 {
+		t.Fatal("开始观看时应请求关键帧")
+	}
+
+	// 第二个观看者共享同一路采集。View 等级也能观看。
+	h.p.cfg.Access = portalv1.AccessLevel_ACCESS_LEVEL_VIEW
+	b := h.connected("Bob")
+	if r := watch(t, b, "1"); r.GetAck() == nil {
+		t.Fatalf("View 观看：%v", r)
+	}
+	waitFor(t, "Bob 收到视频 RTP", func() bool { return b.rtp.Load() > 5 })
+	if n := src.opens.Load(); n != 1 {
+		t.Fatalf("同一显示器应只打开一次采集，实际 %d", n)
+	}
+
+	// 切换显示器不需要重新协商；两人都离开后停止采集。
+	if r := watch(t, a, "2"); r.GetAck() == nil {
+		t.Fatalf("切换显示器：%v", r)
+	}
+	before := a.rtp.Load()
+	waitFor(t, "切换后继续收到 RTP", func() bool { return a.rtp.Load() > before+5 })
+	watch(t, a, "")
+	_ = b.pc.Close()
+	waitFor(t, "无人观看后停止采集", func() bool { return src.openCount() == 0 })
+}
+
+// 浏览器协商不出 H.264 时视频段被拒绝，control、Shell、Files 仍要可用。
+func TestDesktopWithoutH264(t *testing.T) {
+	h, _ := startDesktop(t, nil)
+	m := &webrtc.MediaEngine{}
+	if err := m.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
+		PayloadType:        96,
+	}, webrtc.RTPCodecTypeVideo); err != nil {
+		t.Fatal(err)
+	}
+	s := h.hub.connect()
+	s.api = webrtc.NewAPI(webrtc.WithMediaEngine(m))
+	s.enter(h.link(), "Alice")
+	s.connectRTC()
+	h.wait("P2P 已连接", func(v View) bool { return len(v.Controllers) == 1 && v.Controllers[0].Connected })
+	r := s.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_ListDisplays{ListDisplays: &portalv1.ListDisplays{}}})
+	if len(r.GetDisplays().GetDisplays()) != 2 {
+		t.Fatalf("ListDisplays: %v", r)
+	}
+	if r := watch(t, s, "1"); r.GetError().GetCode() != portalv1.ErrorCode_ERROR_CODE_CAPABILITY_DISABLED {
+		t.Fatalf("没有视频段时观看：%v", r)
+	}
+}
+
+func TestDesktopDisabled(t *testing.T) {
+	h := start(t, nil)
+	a := h.connected("Alice")
+	r := a.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_ListDisplays{ListDisplays: &portalv1.ListDisplays{}}})
+	if r.GetError().GetCode() != portalv1.ErrorCode_ERROR_CODE_CAPABILITY_DISABLED {
+		t.Fatalf("Desktop 未开放：%v", r)
+	}
+}
+
+func TestDriverArbitration(t *testing.T) {
+	h, _ := startDesktop(t, nil)
+	a := h.connected("Alice")
+	if d := a.driverChanged(); !d.GetYou() || d.GetDriverDisplayName() != "Alice" {
+		t.Fatalf("第一个 Full 应自动成为 Driver：%v", d)
+	}
+	b := h.connected("Bob")
+	if d := b.driverChanged(); d.GetYou() || !d.GetHasDriver() || d.GetDriverDisplayName() != "Alice" {
+		t.Fatalf("Bob 看到的 Driver：%v", d)
+	}
+	h.wait("TUI 显示 Driver", func(v View) bool {
+		return len(v.Controllers) == 2 && v.Controllers[0].Driver && !v.Controllers[1].Driver
+	})
+
+	// Bob 申请，Alice 收到申请后让给 Bob。
+	if r := b.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_RequestDriver{RequestDriver: &portalv1.RequestDriver{}}}); r.GetAck() == nil {
+		t.Fatalf("RequestDriver: %v", r)
+	}
+	req := a.event("DriverRequested", func(e *portalv1.ControlEvent) bool { return e.GetDriverRequested() != nil }).GetDriverRequested()
+	if req.GetControllerId() != b.id || req.GetDisplayName() != "Bob" {
+		t.Fatalf("DriverRequested: %v", req)
+	}
+	// 申请同时提交给 Host 终端。
+	h.wait("Host 看到 Bob 的申请", func(v View) bool { return len(v.Controllers) == 2 && v.Controllers[1].DriverRequested })
+	// 不是 Driver 不能让出。
+	if r := b.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_ReleaseDriver{ReleaseDriver: &portalv1.ReleaseDriver{}}}); r.GetError().GetCode() != portalv1.ErrorCode_ERROR_CODE_PERMISSION_DENIED {
+		t.Fatalf("非 Driver 让出：%v", r)
+	}
+	if r := a.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_ReleaseDriver{ReleaseDriver: &portalv1.ReleaseDriver{ToControllerId: b.id}}}); r.GetAck() == nil {
+		t.Fatalf("ReleaseDriver: %v", r)
+	}
+	if d := b.driverChanged(); !d.GetYou() {
+		t.Fatalf("Bob 应成为 Driver：%v", d)
+	}
+	if d := a.driverChanged(); d.GetYou() || d.GetDriverDisplayName() != "Bob" {
+		t.Fatalf("Alice 看到的 Driver：%v", d)
+	}
+
+	h.wait("交出后申请清空", func(v View) bool { return !v.Controllers[1].DriverRequested && v.Controllers[1].Driver })
+
+	// Host 收回并锁定：申请不再立即生效，只能由 Host 分配。
+	h.p.ToggleDriverLock()
+	if d := a.driverChanged(); d.GetHasDriver() || !d.GetHostLocked() {
+		t.Fatalf("收回后应锁定且没有 Driver：%v", d)
+	}
+	b.driverChanged()
+	a.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_RequestDriver{RequestDriver: &portalv1.RequestDriver{}}})
+	h.wait("Host 看到 Alice 的申请", func(v View) bool {
+		return v.DriverLocked && v.Controllers[0].DriverRequested && !v.Controllers[0].Driver
+	})
+	h.p.GrantDriver(a.id)
+	if d := a.driverChanged(); !d.GetYou() || d.GetHostLocked() {
+		t.Fatalf("Host 分配后 Alice 应成为 Driver 并解除锁定：%v", d)
+	}
+	b.driverChanged()
+
+	// 解除锁定后，没有 Driver 时申请立即生效。
+	h.p.ToggleDriverLock()
+	a.driverChanged()
+	b.driverChanged()
+	h.p.ToggleDriverLock()
+	a.driverChanged()
+	b.driverChanged()
+	b.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_RequestDriver{RequestDriver: &portalv1.RequestDriver{}}})
+	if d := b.driverChanged(); !d.GetYou() {
+		t.Fatalf("未锁定且没有 Driver 时申请应立即生效：%v", d)
+	}
+	a.driverChanged()
+	h.p.GrantDriver(a.id)
+	a.driverChanged()
+	b.driverChanged()
+
+	// 降为 View 时失去 Driver，且不能再申请。
+	h.p.ToggleAccess(a.id)
+	if d := b.driverChanged(); d.GetHasDriver() {
+		t.Fatalf("Driver 降为 View 后应释放：%v", d)
+	}
+	if r := a.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_RequestDriver{RequestDriver: &portalv1.RequestDriver{}}}); r.GetError().GetCode() != portalv1.ErrorCode_ERROR_CODE_PERMISSION_DENIED {
+		t.Fatalf("View 申请 Driver：%v", r)
+	}
+}
+
+func TestDriverSurvivesResume(t *testing.T) {
+	h, _ := startDesktop(t, nil)
+	link := h.link()
+	a := h.hub.connect()
+	adm := a.enter(link, "Alice")
+	a.connectRTC()
+	a.driverChanged()
+	b := h.connected("Bob")
+	b.driverChanged()
+
+	// Alice 刷新：断开后凭 resumeToken 续连，仍是 Driver。
+	_ = a.pc.Close()
+	h.wait("Alice 断开", func(v View) bool { return len(v.Controllers) == 1 })
+	a2 := h.hub.connect()
+	if r := a2.hello(linkKey(t, link), "Alice", adm.GetResumeToken()); r.GetAck() == nil {
+		t.Fatalf("续连：%v", r)
+	}
+	a2.admitted()
+	a2.connectRTC()
+	if d := a2.driverChanged(); !d.GetYou() {
+		t.Fatalf("续连后应仍是 Driver：%v", d)
+	}
+}
+
+func TestDriverReleasedAfterGrace(t *testing.T) {
+	h, _ := startDesktop(t, func(c *Config) { c.DriverGrace = 200 * time.Millisecond })
+	a := h.connected("Alice")
+	a.driverChanged()
+	b := h.connected("Bob")
+	b.driverChanged()
+	_ = a.pc.Close()
+	if d := b.driverChanged(); d.GetHasDriver() {
+		t.Fatalf("Driver 断开超过宽限后应释放：%v", d)
+	}
+}
+
+func TestKickedDriverReleasedImmediately(t *testing.T) {
+	h, _ := startDesktop(t, nil)
+	a := h.connected("Alice")
+	a.driverChanged()
+	b := h.connected("Bob")
+	b.driverChanged()
+	h.p.Kick(a.id)
+	if d := b.driverChanged(); d.GetHasDriver() {
+		t.Fatalf("Driver 被踢出后应立即释放：%v", d)
+	}
+}

@@ -15,6 +15,10 @@ message ControlRequest {
     CreateShellSession create_shell_session = 3;
     EndShellSession end_shell_session = 4;
     ResizeShellSession resize_shell_session = 5;
+    ListDisplays list_displays = 6;
+    WatchDisplay watch_display = 7;
+    RequestDriver request_driver = 8;
+    ReleaseDriver release_driver = 9;
   }
 }
 
@@ -32,6 +36,7 @@ message ControlResponse {
     Ack ack = 3;
     ShellSessionList shell_sessions = 4;
     ShellSession shell_session = 5;
+    DisplayList displays = 6;
   }
 }
 
@@ -41,6 +46,9 @@ message ControlEvent {
     AccessLevelChanged access_level_changed = 1;
     ShellSessionList shell_sessions_changed = 2;
     ShellSessionExited shell_session_exited = 3;
+    DisplayList displays_changed = 4;
+    DriverChanged driver_changed = 5;
+    DriverRequested driver_requested = 6;
   }
 }
 
@@ -90,4 +98,55 @@ message ResizeShellSession {
 message ShellSessionExited {
   string session_id = 1;
   int32 exit_code = 2;
+}
+
+// ===== Desktop =====
+// 画面走 WebRTC 视频轨（H.264）：Desktop 开放时 Host 的 offer 中带一个 sendonly 的视频段，
+// Controller 用 WatchDisplay 选择观看的显示器，Host 把该显示器的共享码流接到这条轨上，切换显示器不需要重新协商。
+
+message Display {
+  string id = 1;
+  // 系统给出的显示器名称，可能为空。
+  string name = 2;
+  // 物理像素尺寸。
+  uint32 width = 3;
+  uint32 height = 4;
+  bool primary = 5;
+}
+
+message DisplayList {
+  repeated Display displays = 1;
+}
+
+message ListDisplays {}
+
+// 观看指定显示器；display_id 为空表示停止观看。View 与 Full 均可。
+message WatchDisplay {
+  string display_id = 1;
+}
+
+// 申请成为 Driver（仅 Full）。当前没有 Driver 且 Host 未锁定时立即成为 Driver；否则申请同时提交给 Host 终端，
+// 并向当前 Driver 推送 DriverRequested，由任一方交出。结果以 DriverChanged 告知。
+message RequestDriver {}
+
+// Driver 让出输入权。to_controller_id 为空时不交给任何人；否则交给该 Controller（须为 Full）。
+message ReleaseDriver {
+  string to_controller_id = 1;
+}
+
+// Driver 变化。Controller 打开 control 通道后 Host 先推送一次当前状态。
+message DriverChanged {
+  // 接收方自己是否为 Driver。
+  bool you = 1;
+  // 当前 Driver 的显示名；没有 Driver 时为空。
+  string driver_display_name = 2;
+  bool has_driver = 3;
+  // Host 已收回并锁定输入权：申请只能由 Host 分配。
+  bool host_locked = 4;
+}
+
+// 推送给当前 Driver：有人申请输入权。
+message DriverRequested {
+  string controller_id = 1;
+  string display_name = 2;
 }

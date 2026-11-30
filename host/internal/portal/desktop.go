@@ -1,0 +1,250 @@
+package portal
+
+import (
+	"errors"
+	"slices"
+	"time"
+
+	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
+)
+
+// driverState 记录当前 Driver。Driver 以 resumeToken 标识：续连后 controllerId 会变，输入权保留。
+type driverState struct {
+	token string
+	// gen 在 Driver 变化或重新连上时递增，作废断线后的延迟释放。
+	gen int
+	// locked：Host 收回并锁定了输入权，申请只能由 Host 分配。
+	locked bool
+	// requests 是等待中的申请（controllerId，按到达顺序），Driver 变化时清空。
+	requests []string
+}
+
+// defaultDriverGrace 是 Driver 断开后保留输入权的时间，期间凭 resumeToken 续连仍是 Driver。
+const defaultDriverGrace = 10 * time.Second
+
+func (p *Portal) desktopEnabled() bool {
+	return p.hasCapability(portalv1.Capability_CAPABILITY_DESKTOP) && p.desktop != nil
+}
+
+// isDriver 报告 c 是否为当前 Driver。
+func (p *Portal) isDriver(c *controller) bool {
+	return p.driver.token != "" && string(c.resumeToken) == p.driver.token
+}
+
+// driverController 返回在线的 Driver；Driver 断线或没有 Driver 时返回 nil。
+func (p *Portal) driverController() *controller {
+	if p.driver.token == "" {
+		return nil
+	}
+	for _, id := range p.order {
+		if c := p.controllers[id]; c.phase == phaseAdmitted && p.isDriver(c) {
+			return c
+		}
+	}
+	return nil
+}
+
+// setDriver 把输入权交给 c（nil 表示没有 Driver），并通知所有 Controller。
+func (p *Portal) setDriver(c *controller) {
+	token := ""
+	if c != nil {
+		token = string(c.resumeToken)
+	}
+	if token == p.driver.token {
+		return
+	}
+	p.driver.token = token
+	p.driver.gen++
+	p.driver.requests = nil
+	p.broadcastDriver()
+	p.publish(nil)
+}
+
+// isRequesting 报告 c 是否在等待输入权。
+func (p *Portal) isRequesting(c *controller) bool { return slices.Contains(p.driver.requests, c.id) }
+
+func (p *Portal) driverMessage(c *controller) *portalv1.ControlHostMessage {
+	m := &portalv1.DriverChanged{HasDriver: p.driver.token != "", You: p.isDriver(c), HostLocked: p.driver.locked}
+	if e, ok := p.resume[p.driver.token]; ok {
+		m.DriverDisplayName = e.displayName
+	}
+	return controlEvent(&portalv1.ControlEvent{Event: &portalv1.ControlEvent_DriverChanged{DriverChanged: m}})
+}
+
+func (p *Portal) broadcastDriver() {
+	for _, id := range p.order {
+		if c := p.controllers[id]; c.phase == phaseAdmitted && c.peer != nil {
+			_ = c.peer.SendControl(p.driverMessage(c))
+		}
+	}
+}
+
+// onAdmittedDriver 在接纳后调用：续连的 Driver 取消延迟释放；没有 Driver 时第一个 Full 自动成为 Driver。
+func (p *Portal) onAdmittedDriver(c *controller) {
+	if !p.desktopEnabled() {
+		return
+	}
+	switch {
+	case p.isDriver(c):
+		p.driver.gen++
+	case p.driver.token == "" && !p.driver.locked && c.access == portalv1.AccessLevel_ACCESS_LEVEL_FULL:
+		p.setDriver(c)
+	}
+}
+
+// onRemovedDriver 在 Controller 移除后调用：Driver 被踢出时立即释放，断线时保留 driverGrace。
+func (p *Portal) onRemovedDriver(c *controller) {
+	p.driver.requests = slices.DeleteFunc(p.driver.requests, func(id string) bool { return id == c.id })
+	if !p.isDriver(c) {
+		return
+	}
+	if _, ok := p.resume[p.driver.token]; !ok {
+		p.setDriver(nil)
+		return
+	}
+	gen := p.driver.gen
+	p.after(p.cfg.DriverGrace, func() {
+		if p.driver.gen == gen && p.driverController() == nil {
+			p.setDriver(nil)
+		}
+	})
+}
+
+// ToggleDriverLock 收回输入权并锁定（申请只能由 Host 用 GrantDriver 分配）；已锁定时解除锁定。
+func (p *Portal) ToggleDriverLock() {
+	p.post(func() {
+		if !p.desktopEnabled() {
+			return
+		}
+		p.driver.locked = !p.driver.locked
+		if p.driver.locked && p.driver.token != "" {
+			p.setDriver(nil) // 已广播含 host_locked 的状态
+			return
+		}
+		p.broadcastDriver()
+		p.publish(nil)
+	})
+}
+
+// GrantDriver 由 Host 把输入权交给某个 Full Controller，同时解除锁定。
+func (p *Portal) GrantDriver(id string) {
+	p.post(func() {
+		c, ok := p.controllers[id]
+		if !p.desktopEnabled() || !ok || c.phase != phaseAdmitted || c.access != portalv1.AccessLevel_ACCESS_LEVEL_FULL {
+			return
+		}
+		p.driver.locked = false
+		if p.isDriver(c) {
+			p.broadcastDriver()
+			p.publish(nil)
+			return
+		}
+		p.setDriver(c)
+	})
+}
+
+func (p *Portal) handleDesktop(c *controller, id uint32, req any) *portalv1.ControlHostMessage {
+	ack := controlResponse(&portalv1.ControlResponse{Id: id, Result: &portalv1.ControlResponse_Ack{Ack: &portalv1.Ack{}}})
+	full := c.access == portalv1.AccessLevel_ACCESS_LEVEL_FULL
+	switch r := req.(type) {
+	case *portalv1.ControlRequest_ListDisplays:
+		list, err := p.displayList()
+		if err != nil {
+			return controlError(id, portalv1.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
+		}
+		return controlResponse(&portalv1.ControlResponse{Id: id, Result: &portalv1.ControlResponse_Displays{Displays: list}})
+	case *portalv1.ControlRequest_WatchDisplay:
+		if r.WatchDisplay.GetDisplayId() != "" && (c.peer == nil || c.peer.Video() == nil) {
+			// 浏览器不支持 H.264，视频段在协商时被拒绝。
+			return controlError(id, portalv1.ErrorCode_ERROR_CODE_CAPABILITY_DISABLED, "video not negotiated")
+		}
+		if err := p.watch(c, r.WatchDisplay.GetDisplayId()); err != nil {
+			return controlError(id, portalv1.ErrorCode_ERROR_CODE_NOT_FOUND, err.Error())
+		}
+		return ack
+	case *portalv1.ControlRequest_RequestDriver:
+		if !full {
+			return controlError(id, portalv1.ErrorCode_ERROR_CODE_PERMISSION_DENIED, "")
+		}
+		switch {
+		case p.isDriver(c):
+		case p.driver.token == "" && !p.driver.locked:
+			p.setDriver(c)
+		default:
+			// 同时提交给 Host 终端与当前 Driver，任一方都能交出。
+			if !p.isRequesting(c) {
+				p.driver.requests = append(p.driver.requests, c.id)
+				p.publish(&Notice{Kind: NoticeDriverRequested, Controller: c.view()})
+			}
+			if d := p.driverController(); d != nil && d.peer != nil {
+				_ = d.peer.SendControl(controlEvent(&portalv1.ControlEvent{Event: &portalv1.ControlEvent_DriverRequested{DriverRequested: &portalv1.DriverRequested{
+					ControllerId: c.id, DisplayName: c.displayName,
+				}}}))
+			}
+		}
+		return ack
+	case *portalv1.ControlRequest_ReleaseDriver:
+		if !p.isDriver(c) {
+			return controlError(id, portalv1.ErrorCode_ERROR_CODE_PERMISSION_DENIED, "")
+		}
+		to := r.ReleaseDriver.GetToControllerId()
+		if to == "" {
+			p.setDriver(nil)
+			return ack
+		}
+		t, ok := p.controllers[to]
+		if !ok || t.phase != phaseAdmitted || t.access != portalv1.AccessLevel_ACCESS_LEVEL_FULL {
+			return controlError(id, portalv1.ErrorCode_ERROR_CODE_NOT_FOUND, "")
+		}
+		p.setDriver(t)
+		return ack
+	}
+	return controlError(id, portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unknown request")
+}
+
+func (p *Portal) displayList() (*portalv1.DisplayList, error) {
+	ds, err := p.desktop.Displays()
+	if err != nil {
+		return nil, err
+	}
+	list := &portalv1.DisplayList{}
+	for _, d := range ds {
+		list.Displays = append(list.Displays, &portalv1.Display{
+			Id: d.ID, Name: d.Name, Width: uint32(d.Width), Height: uint32(d.Height), Primary: d.Primary,
+		})
+	}
+	return list, nil
+}
+
+// watch 把 c 的视频轨切到 displayID（空表示停止观看）。
+func (p *Portal) watch(c *controller, displayID string) error {
+	if c.watching == displayID || c.peer == nil {
+		return nil
+	}
+	if displayID == "" {
+		p.unwatch(c)
+		return nil
+	}
+	w := c.peer.Video()
+	if w == nil {
+		return errors.New("no video")
+	}
+	if err := p.desktop.Attach(displayID, w); err != nil {
+		return err
+	}
+	if c.watching != "" {
+		p.desktop.Detach(c.watching, w)
+	}
+	c.watching = displayID
+	return nil
+}
+
+func (p *Portal) unwatch(c *controller) {
+	if c.watching == "" {
+		return
+	}
+	if c.peer != nil {
+		p.desktop.Detach(c.watching, c.peer.Video())
+	}
+	c.watching = ""
+}

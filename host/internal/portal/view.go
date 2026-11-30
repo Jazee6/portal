@@ -26,6 +26,8 @@ const (
 	// NoticeJoinCode：Join Code 已更换。
 	NoticeJoinCode
 	NoticeJoinPaused
+	// NoticeDriverRequested：有 Controller 申请输入权。
+	NoticeDriverRequested
 	NoticeError
 )
 
@@ -49,16 +51,20 @@ const (
 
 // ControllerView 是 Controller 的只读快照。
 type ControllerView struct {
-	ID               string
-	Name             string
-	Country          string
-	Region           string
-	City             string
-	Phase            Phase
-	Access           portalv1.AccessLevel
-	Resumed          bool
-	Connected        bool
-	Route            rtc.Route
+	ID        string
+	Name      string
+	Country   string
+	Region    string
+	City      string
+	Phase     Phase
+	Access    portalv1.AccessLevel
+	Resumed   bool
+	Connected bool
+	Route     rtc.Route
+	// Driver 表示该 Controller 持有输入权。
+	Driver bool
+	// DriverRequested 表示该 Controller 正在申请输入权。
+	DriverRequested  bool
 	Arrived          time.Time
 	AdmittedAt       time.Time
 	VerificationCode string
@@ -77,6 +83,8 @@ type View struct {
 	Access       portalv1.AccessLevel
 	Approve      bool
 	OneTime      bool
+	// DriverLocked：Host 已收回并锁定输入权。
+	DriverLocked bool
 	// Controllers 是已接纳的 Controller，按进入顺序。
 	Controllers []ControllerView
 	// Approvals 是等待 Approval 的 Controller，按到达顺序。
@@ -113,6 +121,7 @@ func (p *Portal) view() View {
 		Access:       p.cfg.Access,
 		Approve:      p.cfg.Approve,
 		OneTime:      p.cfg.OneTime,
+		DriverLocked: p.driver.locked,
 	}
 	switch {
 	case !p.join.enabled:
@@ -126,7 +135,10 @@ func (p *Portal) view() View {
 	}
 	for _, id := range p.order {
 		if c := p.controllers[id]; c.phase == phaseAdmitted {
-			v.Controllers = append(v.Controllers, c.view())
+			cv := c.view()
+			cv.Driver = p.isDriver(c)
+			cv.DriverRequested = p.isRequesting(c)
+			v.Controllers = append(v.Controllers, cv)
 		}
 	}
 	for _, id := range p.approvals {

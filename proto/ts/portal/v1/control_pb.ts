@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file portal/v1/control.proto.
  */
 export const file_portal_v1_control: GenFile = /*@__PURE__*/
-  fileDesc("Chdwb3J0YWwvdjEvY29udHJvbC5wcm90bxIJcG9ydGFsLnYxIpsCCg5Db250cm9sUmVxdWVzdBIKCgJpZBgBIAEoDRI7ChNsaXN0X3NoZWxsX3Nlc3Npb25zGAIgASgLMhwucG9ydGFsLnYxLkxpc3RTaGVsbFNlc3Npb25zSAASPQoUY3JlYXRlX3NoZWxsX3Nlc3Npb24YAyABKAsyHS5wb3J0YWwudjEuQ3JlYXRlU2hlbGxTZXNzaW9uSAASNwoRZW5kX3NoZWxsX3Nlc3Npb24YBCABKAsyGi5wb3J0YWwudjEuRW5kU2hlbGxTZXNzaW9uSAASPQoUcmVzaXplX3NoZWxsX3Nlc3Npb24YBSABKAsyHS5wb3J0YWwudjEuUmVzaXplU2hlbGxTZXNzaW9uSABCCQoHcmVxdWVzdCJ5ChJDb250cm9sSG9zdE1lc3NhZ2USLgoIcmVzcG9uc2UYASABKAsyGi5wb3J0YWwudjEuQ29udHJvbFJlc3BvbnNlSAASKAoFZXZlbnQYAiABKAsyFy5wb3J0YWwudjEuQ29udHJvbEV2ZW50SABCCQoHbWVzc2FnZSLSAQoPQ29udHJvbFJlc3BvbnNlEgoKAmlkGAEgASgNEiEKBWVycm9yGAIgASgLMhAucG9ydGFsLnYxLkVycm9ySAASHQoDYWNrGAMgASgLMg4ucG9ydGFsLnYxLkFja0gAEjUKDnNoZWxsX3Nlc3Npb25zGAQgASgLMhsucG9ydGFsLnYxLlNoZWxsU2Vzc2lvbkxpc3RIABIwCg1zaGVsbF9zZXNzaW9uGAUgASgLMhcucG9ydGFsLnYxLlNoZWxsU2Vzc2lvbkgAQggKBnJlc3VsdCLUAQoMQ29udHJvbEV2ZW50Ej0KFGFjY2Vzc19sZXZlbF9jaGFuZ2VkGAEgASgLMh0ucG9ydGFsLnYxLkFjY2Vzc0xldmVsQ2hhbmdlZEgAEj0KFnNoZWxsX3Nlc3Npb25zX2NoYW5nZWQYAiABKAsyGy5wb3J0YWwudjEuU2hlbGxTZXNzaW9uTGlzdEgAEj0KFHNoZWxsX3Nlc3Npb25fZXhpdGVkGAMgASgLMh0ucG9ydGFsLnYxLlNoZWxsU2Vzc2lvbkV4aXRlZEgAQgcKBWV2ZW50IkIKEkFjY2Vzc0xldmVsQ2hhbmdlZBIsCgxhY2Nlc3NfbGV2ZWwYASABKA4yFi5wb3J0YWwudjEuQWNjZXNzTGV2ZWwicwoMU2hlbGxTZXNzaW9uEgoKAmlkGAEgASgJEg0KBXNoZWxsGAIgASgJEhoKEmNyZWF0ZWRfYXRfdW5peF9tcxgDIAEoAxIMCgRjb2xzGAQgASgNEgwKBHJvd3MYBSABKA0SEAoIYXR0YWNoZWQYBiABKA0iPQoQU2hlbGxTZXNzaW9uTGlzdBIpCghzZXNzaW9ucxgBIAMoCzIXLnBvcnRhbC52MS5TaGVsbFNlc3Npb24iEwoRTGlzdFNoZWxsU2Vzc2lvbnMiMAoSQ3JlYXRlU2hlbGxTZXNzaW9uEgwKBGNvbHMYASABKA0SDAoEcm93cxgCIAEoDSIlCg9FbmRTaGVsbFNlc3Npb24SEgoKc2Vzc2lvbl9pZBgBIAEoCSJEChJSZXNpemVTaGVsbFNlc3Npb24SEgoKc2Vzc2lvbl9pZBgBIAEoCRIMCgRjb2xzGAIgASgNEgwKBHJvd3MYAyABKA0iOwoSU2hlbGxTZXNzaW9uRXhpdGVkEhIKCnNlc3Npb25faWQYASABKAkSEQoJZXhpdF9jb2RlGAIgASgFQpsBCg1jb20ucG9ydGFsLnYxQgxDb250cm9sUHJvdG9QAVo3cG9ydGFsLnZ1aWtpLmNvbS9ob3N0L2ludGVybmFsL3Byb3RvL3BvcnRhbC92MTtwb3J0YWx2MaICA1BYWKoCCVBvcnRhbC5WMcoCCVBvcnRhbFxWMeICFVBvcnRhbFxWMVxHUEJNZXRhZGF0YeoCClBvcnRhbDo6VjFiBnByb3RvMw", [file_portal_v1_common]);
+  fileDesc("Chdwb3J0YWwvdjEvY29udHJvbC5wcm90bxIJcG9ydGFsLnYxIucDCg5Db250cm9sUmVxdWVzdBIKCgJpZBgBIAEoDRI7ChNsaXN0X3NoZWxsX3Nlc3Npb25zGAIgASgLMhwucG9ydGFsLnYxLkxpc3RTaGVsbFNlc3Npb25zSAASPQoUY3JlYXRlX3NoZWxsX3Nlc3Npb24YAyABKAsyHS5wb3J0YWwudjEuQ3JlYXRlU2hlbGxTZXNzaW9uSAASNwoRZW5kX3NoZWxsX3Nlc3Npb24YBCABKAsyGi5wb3J0YWwudjEuRW5kU2hlbGxTZXNzaW9uSAASPQoUcmVzaXplX3NoZWxsX3Nlc3Npb24YBSABKAsyHS5wb3J0YWwudjEuUmVzaXplU2hlbGxTZXNzaW9uSAASMAoNbGlzdF9kaXNwbGF5cxgGIAEoCzIXLnBvcnRhbC52MS5MaXN0RGlzcGxheXNIABIwCg13YXRjaF9kaXNwbGF5GAcgASgLMhcucG9ydGFsLnYxLldhdGNoRGlzcGxheUgAEjIKDnJlcXVlc3RfZHJpdmVyGAggASgLMhgucG9ydGFsLnYxLlJlcXVlc3REcml2ZXJIABIyCg5yZWxlYXNlX2RyaXZlchgJIAEoCzIYLnBvcnRhbC52MS5SZWxlYXNlRHJpdmVySABCCQoHcmVxdWVzdCJ5ChJDb250cm9sSG9zdE1lc3NhZ2USLgoIcmVzcG9uc2UYASABKAsyGi5wb3J0YWwudjEuQ29udHJvbFJlc3BvbnNlSAASKAoFZXZlbnQYAiABKAsyFy5wb3J0YWwudjEuQ29udHJvbEV2ZW50SABCCQoHbWVzc2FnZSL+AQoPQ29udHJvbFJlc3BvbnNlEgoKAmlkGAEgASgNEiEKBWVycm9yGAIgASgLMhAucG9ydGFsLnYxLkVycm9ySAASHQoDYWNrGAMgASgLMg4ucG9ydGFsLnYxLkFja0gAEjUKDnNoZWxsX3Nlc3Npb25zGAQgASgLMhsucG9ydGFsLnYxLlNoZWxsU2Vzc2lvbkxpc3RIABIwCg1zaGVsbF9zZXNzaW9uGAUgASgLMhcucG9ydGFsLnYxLlNoZWxsU2Vzc2lvbkgAEioKCGRpc3BsYXlzGAYgASgLMhYucG9ydGFsLnYxLkRpc3BsYXlMaXN0SABCCAoGcmVzdWx0IvQCCgxDb250cm9sRXZlbnQSPQoUYWNjZXNzX2xldmVsX2NoYW5nZWQYASABKAsyHS5wb3J0YWwudjEuQWNjZXNzTGV2ZWxDaGFuZ2VkSAASPQoWc2hlbGxfc2Vzc2lvbnNfY2hhbmdlZBgCIAEoCzIbLnBvcnRhbC52MS5TaGVsbFNlc3Npb25MaXN0SAASPQoUc2hlbGxfc2Vzc2lvbl9leGl0ZWQYAyABKAsyHS5wb3J0YWwudjEuU2hlbGxTZXNzaW9uRXhpdGVkSAASMgoQZGlzcGxheXNfY2hhbmdlZBgEIAEoCzIWLnBvcnRhbC52MS5EaXNwbGF5TGlzdEgAEjIKDmRyaXZlcl9jaGFuZ2VkGAUgASgLMhgucG9ydGFsLnYxLkRyaXZlckNoYW5nZWRIABI2ChBkcml2ZXJfcmVxdWVzdGVkGAYgASgLMhoucG9ydGFsLnYxLkRyaXZlclJlcXVlc3RlZEgAQgcKBWV2ZW50IkIKEkFjY2Vzc0xldmVsQ2hhbmdlZBIsCgxhY2Nlc3NfbGV2ZWwYASABKA4yFi5wb3J0YWwudjEuQWNjZXNzTGV2ZWwicwoMU2hlbGxTZXNzaW9uEgoKAmlkGAEgASgJEg0KBXNoZWxsGAIgASgJEhoKEmNyZWF0ZWRfYXRfdW5peF9tcxgDIAEoAxIMCgRjb2xzGAQgASgNEgwKBHJvd3MYBSABKA0SEAoIYXR0YWNoZWQYBiABKA0iPQoQU2hlbGxTZXNzaW9uTGlzdBIpCghzZXNzaW9ucxgBIAMoCzIXLnBvcnRhbC52MS5TaGVsbFNlc3Npb24iEwoRTGlzdFNoZWxsU2Vzc2lvbnMiMAoSQ3JlYXRlU2hlbGxTZXNzaW9uEgwKBGNvbHMYASABKA0SDAoEcm93cxgCIAEoDSIlCg9FbmRTaGVsbFNlc3Npb24SEgoKc2Vzc2lvbl9pZBgBIAEoCSJEChJSZXNpemVTaGVsbFNlc3Npb24SEgoKc2Vzc2lvbl9pZBgBIAEoCRIMCgRjb2xzGAIgASgNEgwKBHJvd3MYAyABKA0iOwoSU2hlbGxTZXNzaW9uRXhpdGVkEhIKCnNlc3Npb25faWQYASABKAkSEQoJZXhpdF9jb2RlGAIgASgFIlMKB0Rpc3BsYXkSCgoCaWQYASABKAkSDAoEbmFtZRgCIAEoCRINCgV3aWR0aBgDIAEoDRIOCgZoZWlnaHQYBCABKA0SDwoHcHJpbWFyeRgFIAEoCCIzCgtEaXNwbGF5TGlzdBIkCghkaXNwbGF5cxgBIAMoCzISLnBvcnRhbC52MS5EaXNwbGF5Ig4KDExpc3REaXNwbGF5cyIiCgxXYXRjaERpc3BsYXkSEgoKZGlzcGxheV9pZBgBIAEoCSIPCg1SZXF1ZXN0RHJpdmVyIikKDVJlbGVhc2VEcml2ZXISGAoQdG9fY29udHJvbGxlcl9pZBgBIAEoCSJiCg1Ecml2ZXJDaGFuZ2VkEgsKA3lvdRgBIAEoCBIbChNkcml2ZXJfZGlzcGxheV9uYW1lGAIgASgJEhIKCmhhc19kcml2ZXIYAyABKAgSEwoLaG9zdF9sb2NrZWQYBCABKAgiPgoPRHJpdmVyUmVxdWVzdGVkEhUKDWNvbnRyb2xsZXJfaWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJQpsBCg1jb20ucG9ydGFsLnYxQgxDb250cm9sUHJvdG9QAVo3cG9ydGFsLnZ1aWtpLmNvbS9ob3N0L2ludGVybmFsL3Byb3RvL3BvcnRhbC92MTtwb3J0YWx2MaICA1BYWKoCCVBvcnRhbC5WMcoCCVBvcnRhbFxWMeICFVBvcnRhbFxWMVxHUEJNZXRhZGF0YeoCClBvcnRhbDo6VjFiBnByb3RvMw", [file_portal_v1_common]);
 
 /**
  * @generated from message portal.v1.ControlRequest
@@ -52,6 +52,30 @@ export type ControlRequest = Message<"portal.v1.ControlRequest"> & {
      */
     value: ResizeShellSession;
     case: "resizeShellSession";
+  } | {
+    /**
+     * @generated from field: portal.v1.ListDisplays list_displays = 6;
+     */
+    value: ListDisplays;
+    case: "listDisplays";
+  } | {
+    /**
+     * @generated from field: portal.v1.WatchDisplay watch_display = 7;
+     */
+    value: WatchDisplay;
+    case: "watchDisplay";
+  } | {
+    /**
+     * @generated from field: portal.v1.RequestDriver request_driver = 8;
+     */
+    value: RequestDriver;
+    case: "requestDriver";
+  } | {
+    /**
+     * @generated from field: portal.v1.ReleaseDriver release_driver = 9;
+     */
+    value: ReleaseDriver;
+    case: "releaseDriver";
   } | { case: undefined; value?: undefined };
 };
 
@@ -127,6 +151,12 @@ export type ControlResponse = Message<"portal.v1.ControlResponse"> & {
      */
     value: ShellSession;
     case: "shellSession";
+  } | {
+    /**
+     * @generated from field: portal.v1.DisplayList displays = 6;
+     */
+    value: DisplayList;
+    case: "displays";
   } | { case: undefined; value?: undefined };
 };
 
@@ -164,6 +194,24 @@ export type ControlEvent = Message<"portal.v1.ControlEvent"> & {
      */
     value: ShellSessionExited;
     case: "shellSessionExited";
+  } | {
+    /**
+     * @generated from field: portal.v1.DisplayList displays_changed = 4;
+     */
+    value: DisplayList;
+    case: "displaysChanged";
+  } | {
+    /**
+     * @generated from field: portal.v1.DriverChanged driver_changed = 5;
+     */
+    value: DriverChanged;
+    case: "driverChanged";
+  } | {
+    /**
+     * @generated from field: portal.v1.DriverRequested driver_requested = 6;
+     */
+    value: DriverRequested;
+    case: "driverRequested";
   } | { case: undefined; value?: undefined };
 };
 
@@ -358,4 +406,193 @@ export type ShellSessionExited = Message<"portal.v1.ShellSessionExited"> & {
  */
 export const ShellSessionExitedSchema: GenMessage<ShellSessionExited> = /*@__PURE__*/
   messageDesc(file_portal_v1_control, 11);
+
+/**
+ * @generated from message portal.v1.Display
+ */
+export type Display = Message<"portal.v1.Display"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * 系统给出的显示器名称，可能为空。
+   *
+   * @generated from field: string name = 2;
+   */
+  name: string;
+
+  /**
+   * 物理像素尺寸。
+   *
+   * @generated from field: uint32 width = 3;
+   */
+  width: number;
+
+  /**
+   * @generated from field: uint32 height = 4;
+   */
+  height: number;
+
+  /**
+   * @generated from field: bool primary = 5;
+   */
+  primary: boolean;
+};
+
+/**
+ * Describes the message portal.v1.Display.
+ * Use `create(DisplaySchema)` to create a new message.
+ */
+export const DisplaySchema: GenMessage<Display> = /*@__PURE__*/
+  messageDesc(file_portal_v1_control, 12);
+
+/**
+ * @generated from message portal.v1.DisplayList
+ */
+export type DisplayList = Message<"portal.v1.DisplayList"> & {
+  /**
+   * @generated from field: repeated portal.v1.Display displays = 1;
+   */
+  displays: Display[];
+};
+
+/**
+ * Describes the message portal.v1.DisplayList.
+ * Use `create(DisplayListSchema)` to create a new message.
+ */
+export const DisplayListSchema: GenMessage<DisplayList> = /*@__PURE__*/
+  messageDesc(file_portal_v1_control, 13);
+
+/**
+ * @generated from message portal.v1.ListDisplays
+ */
+export type ListDisplays = Message<"portal.v1.ListDisplays"> & {
+};
+
+/**
+ * Describes the message portal.v1.ListDisplays.
+ * Use `create(ListDisplaysSchema)` to create a new message.
+ */
+export const ListDisplaysSchema: GenMessage<ListDisplays> = /*@__PURE__*/
+  messageDesc(file_portal_v1_control, 14);
+
+/**
+ * 观看指定显示器；display_id 为空表示停止观看。View 与 Full 均可。
+ *
+ * @generated from message portal.v1.WatchDisplay
+ */
+export type WatchDisplay = Message<"portal.v1.WatchDisplay"> & {
+  /**
+   * @generated from field: string display_id = 1;
+   */
+  displayId: string;
+};
+
+/**
+ * Describes the message portal.v1.WatchDisplay.
+ * Use `create(WatchDisplaySchema)` to create a new message.
+ */
+export const WatchDisplaySchema: GenMessage<WatchDisplay> = /*@__PURE__*/
+  messageDesc(file_portal_v1_control, 15);
+
+/**
+ * 申请成为 Driver（仅 Full）。当前没有 Driver 且 Host 未锁定时立即成为 Driver；否则申请同时提交给 Host 终端，
+ * 并向当前 Driver 推送 DriverRequested，由任一方交出。结果以 DriverChanged 告知。
+ *
+ * @generated from message portal.v1.RequestDriver
+ */
+export type RequestDriver = Message<"portal.v1.RequestDriver"> & {
+};
+
+/**
+ * Describes the message portal.v1.RequestDriver.
+ * Use `create(RequestDriverSchema)` to create a new message.
+ */
+export const RequestDriverSchema: GenMessage<RequestDriver> = /*@__PURE__*/
+  messageDesc(file_portal_v1_control, 16);
+
+/**
+ * Driver 让出输入权。to_controller_id 为空时不交给任何人；否则交给该 Controller（须为 Full）。
+ *
+ * @generated from message portal.v1.ReleaseDriver
+ */
+export type ReleaseDriver = Message<"portal.v1.ReleaseDriver"> & {
+  /**
+   * @generated from field: string to_controller_id = 1;
+   */
+  toControllerId: string;
+};
+
+/**
+ * Describes the message portal.v1.ReleaseDriver.
+ * Use `create(ReleaseDriverSchema)` to create a new message.
+ */
+export const ReleaseDriverSchema: GenMessage<ReleaseDriver> = /*@__PURE__*/
+  messageDesc(file_portal_v1_control, 17);
+
+/**
+ * Driver 变化。Controller 打开 control 通道后 Host 先推送一次当前状态。
+ *
+ * @generated from message portal.v1.DriverChanged
+ */
+export type DriverChanged = Message<"portal.v1.DriverChanged"> & {
+  /**
+   * 接收方自己是否为 Driver。
+   *
+   * @generated from field: bool you = 1;
+   */
+  you: boolean;
+
+  /**
+   * 当前 Driver 的显示名；没有 Driver 时为空。
+   *
+   * @generated from field: string driver_display_name = 2;
+   */
+  driverDisplayName: string;
+
+  /**
+   * @generated from field: bool has_driver = 3;
+   */
+  hasDriver: boolean;
+
+  /**
+   * Host 已收回并锁定输入权：申请只能由 Host 分配。
+   *
+   * @generated from field: bool host_locked = 4;
+   */
+  hostLocked: boolean;
+};
+
+/**
+ * Describes the message portal.v1.DriverChanged.
+ * Use `create(DriverChangedSchema)` to create a new message.
+ */
+export const DriverChangedSchema: GenMessage<DriverChanged> = /*@__PURE__*/
+  messageDesc(file_portal_v1_control, 18);
+
+/**
+ * 推送给当前 Driver：有人申请输入权。
+ *
+ * @generated from message portal.v1.DriverRequested
+ */
+export type DriverRequested = Message<"portal.v1.DriverRequested"> & {
+  /**
+   * @generated from field: string controller_id = 1;
+   */
+  controllerId: string;
+
+  /**
+   * @generated from field: string display_name = 2;
+   */
+  displayName: string;
+};
+
+/**
+ * Describes the message portal.v1.DriverRequested.
+ * Use `create(DriverRequestedSchema)` to create a new message.
+ */
+export const DriverRequestedSchema: GenMessage<DriverRequested> = /*@__PURE__*/
+  messageDesc(file_portal_v1_control, 19);
 

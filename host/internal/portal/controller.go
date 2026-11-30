@@ -47,6 +47,8 @@ type controller struct {
 	peer  *rtc.Peer
 	state rtc.State
 	route rtc.Route
+	// watching 是正在观看的显示器，空表示没有。
+	watching string
 }
 
 // maxDisplayName 是显示名的最大字符数。
@@ -189,6 +191,7 @@ func (p *Portal) admit(c *controller, access portalv1.AccessLevel, token []byte)
 	}}})
 	p.send(&portalv1.HostFrame{Frame: &portalv1.HostFrame_Admit{Admit: &portalv1.Admit{ControllerId: c.id}}})
 	p.publish(&Notice{Kind: NoticeAdmitted, Controller: c.view()})
+	p.onAdmittedDriver(c)
 
 	if p.iceValid() {
 		p.startPeer(c)
@@ -266,7 +269,7 @@ func (p *Portal) startPeer(c *controller) {
 		ice = p.ice
 	}
 	mine := func() bool { return p.controllers[c.id] == c }
-	peer, err := rtc.NewPeer(p.cfg.WebRTC, rtc.ICEServers(ice), rtc.Handlers{
+	peer, err := rtc.NewPeer(p.cfg.WebRTC, rtc.ICEServers(ice), rtc.Options{Video: p.desktopEnabled()}, rtc.Handlers{
 		Signal: func(m *portalv1.SignalMessage) {
 			p.post(func() {
 				if mine() {
@@ -290,6 +293,20 @@ func (p *Portal) startPeer(c *controller) {
 		},
 		Control: func(req *portalv1.ControlRequest) *portalv1.ControlHostMessage {
 			return p.syncControl(c, req)
+		},
+		ControlOpen: func() {
+			p.post(func() {
+				if mine() && c.peer != nil && p.desktopEnabled() {
+					_ = c.peer.SendControl(p.driverMessage(c))
+				}
+			})
+		},
+		Keyframe: func() {
+			p.post(func() {
+				if mine() && c.watching != "" {
+					p.desktop.Keyframe(c.watching)
+				}
+			})
 		},
 		DataChannel: func(dc *webrtc.DataChannel) {
 			in := acceptChannel(dc)

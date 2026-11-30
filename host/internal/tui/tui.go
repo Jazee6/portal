@@ -167,6 +167,14 @@ func (m *model) onKey(k tea.KeyPressMsg) tea.Cmd {
 		if m.selected != "" && m.desktop() {
 			m.p.ToggleAccess(m.selected)
 		}
+	case "d":
+		if m.desktop() {
+			m.p.ToggleDriverLock()
+		}
+	case "g":
+		if m.selected != "" && m.desktop() {
+			m.p.GrantDriver(m.selected)
+		}
 	case "j":
 		m.p.ResumeJoinCode()
 	case "up":
@@ -248,7 +256,11 @@ func (m *model) View() tea.View {
 	if len(v.Approvals) > 0 {
 		line(m.approvalView(v))
 	} else {
-		line(bold.Render(i18n.T("controllers.title", "Count", len(v.Controllers))))
+		title := bold.Render(i18n.T("controllers.title", "Count", len(v.Controllers)))
+		if v.DriverLocked {
+			title += "  " + warn.Render(i18n.T("driver.locked"))
+		}
+		line(title)
 		if len(v.Controllers) == 0 {
 			line(dim.Render("  " + i18n.T("controllers.empty")))
 		}
@@ -257,7 +269,13 @@ func (m *model) View() tea.View {
 			if c.ID == m.selected {
 				cursor = "› "
 			}
-			row := pad(truncate(name(c), 20), 21) + pad(truncate(location(c), 24), 25) + pad(accessName(c.Access), 7) + routeName(c)
+			row := pad(truncate(name(c), 20), 21) + pad(truncate(location(c), 24), 25) + pad(accessName(c.Access), 7) + pad(routeName(c), 8)
+			switch {
+			case c.Driver:
+				row += accent.Render(i18n.T("tag.driver"))
+			case c.DriverRequested:
+				row += warn.Render(i18n.T("tag.requesting"))
+			}
 			if m.now.Sub(c.AdmittedAt) < highlightFor {
 				row = newRow.Render(row)
 			}
@@ -303,7 +321,14 @@ func (m *model) keys() string {
 	if len(m.view.Controllers) > 0 {
 		hints = append(hints, hint{"k", i18n.T("key.kick")}, hint{"K", i18n.T("key.kickAll")})
 		if m.desktop() {
-			hints = append(hints, hint{"l", i18n.T("key.access")})
+			hints = append(hints, hint{"l", i18n.T("key.access")}, hint{"g", i18n.T("key.grantDriver")})
+		}
+	}
+	if m.desktop() {
+		if m.view.DriverLocked {
+			hints = append(hints, hint{"d", i18n.T("key.unlockDriver")})
+		} else {
+			hints = append(hints, hint{"d", i18n.T("key.revokeDriver")})
 		}
 	}
 	if m.view.Join == portal.JoinPaused {
