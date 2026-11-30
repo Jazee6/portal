@@ -3,6 +3,7 @@ package desktop
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -53,6 +54,12 @@ const (
 	idleClose = 3 * time.Second
 )
 
+// 采集打开失败后的重试间隔（可在测试中调整）。
+var (
+	openRetryMin = time.Second
+	openRetryMax = 10 * time.Second
+)
+
 // Hub 按显示器共享采集编码：每个显示器一个 Stream，编码结果写给所有观看该显示器的 Writer。
 type Hub struct {
 	src Source
@@ -63,7 +70,14 @@ type Hub struct {
 }
 
 type stream struct {
-	s       Stream
+	// s 在采集打开之前为 nil（打开可能耗时数秒，不阻塞调用方）。
+	s Stream
+	// dead：已从 Hub 移除，打开完成后立即关闭。
+	dead bool
+	// keyWanted：打开之前收到的关键帧请求。
+	keyWanted bool
+	// retry 是打开失败后的重试间隔。
+	retry   time.Duration
 	viewers map[Writer]*viewer
 	// gen 在观看者增减时递增，用来作废延迟关闭。
 	gen      int
@@ -86,7 +100,7 @@ func NewHub(src Source) *Hub {
 // Displays 返回显示器列表。
 func (h *Hub) Displays() ([]Display, error) { return h.src.Displays() }
 
-// Attach 让 w 开始接收某个显示器的码流；必要时开始采集，并请求关键帧。
+// Attach 让 w 开始接收某个显示器的码流；必要时在后台开始采集，并请求关键帧。
 func (h *Hub) Attach(displayID string, w Writer) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -95,18 +109,69 @@ func (h *Hub) Attach(displayID string, w Writer) error {
 	}
 	st, ok := h.streams[displayID]
 	if !ok {
-		st = &stream{viewers: map[Writer]*viewer{}}
-		s, err := h.src.Open(displayID, func(smp Sample) { h.write(st, smp) })
-		if err != nil {
+		if err := h.checkDisplay(displayID); err != nil {
 			return err
 		}
-		st.s = s
+		st = &stream{viewers: map[Writer]*viewer{}}
 		h.streams[displayID] = st
+		go h.open(displayID, st)
 	}
 	st.viewers[w] = &viewer{waitKey: true}
 	st.gen++
 	h.keyframe(st)
 	return nil
+}
+
+func (h *Hub) checkDisplay(displayID string) error {
+	ds, err := h.src.Displays()
+	if err != nil {
+		return err
+	}
+	for _, d := range ds {
+		if d.ID == displayID {
+			return nil
+		}
+	}
+	return fmt.Errorf("desktop: display %q not found", displayID)
+}
+
+// open 在后台打开采集。失败时（如屏幕录制权限被撤销）只要还有观看者就按退避重试，否则移除，下次 Attach 重新打开。
+func (h *Hub) open(displayID string, st *stream) {
+	s, err := h.src.Open(displayID, func(smp Sample) { h.write(st, smp) })
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err != nil {
+		if h.streams[displayID] != st || st.dead || h.closed {
+			return
+		}
+		if len(st.viewers) == 0 {
+			delete(h.streams, displayID)
+			return
+		}
+		st.retry = min(max(st.retry*2, openRetryMin), openRetryMax)
+		time.AfterFunc(st.retry, func() {
+			h.mu.Lock()
+			again := h.streams[displayID] == st && !st.dead && !h.closed
+			if again && len(st.viewers) == 0 {
+				delete(h.streams, displayID)
+				again = false
+			}
+			h.mu.Unlock()
+			if again {
+				h.open(displayID, st)
+			}
+		})
+		return
+	}
+	st.s = s
+	if st.dead || h.closed {
+		go s.Close()
+		return
+	}
+	if st.keyWanted {
+		st.keyWanted = false
+		h.keyframe(st)
+	}
 }
 
 // Detach 让 w 停止接收；最后一个观看者离开 idleClose 之后停止采集。
@@ -128,7 +193,10 @@ func (h *Hub) Detach(displayID string, w Writer) {
 		defer h.mu.Unlock()
 		if h.streams[displayID] == st && st.gen == gen {
 			delete(h.streams, displayID)
-			go st.s.Close()
+			st.dead = true
+			if st.s != nil {
+				go st.s.Close()
+			}
 		}
 	})
 }
@@ -144,6 +212,10 @@ func (h *Hub) Keyframe(displayID string) {
 
 // keyframe 请求关键帧；距上次请求不足 keyframeGap 时合并为一次延后的请求（不能丢弃：新观看者在等关键帧）。
 func (h *Hub) keyframe(st *stream) {
+	if st.s == nil {
+		st.keyWanted = true
+		return
+	}
 	if st.keyPending {
 		return
 	}
@@ -195,10 +267,17 @@ func (h *Hub) write(st *stream, smp Sample) {
 func (h *Hub) Close() {
 	h.mu.Lock()
 	h.closed = true
-	all := h.streams
+	var open []Stream
+	for _, st := range h.streams {
+		st.dead = true
+		if st.s != nil {
+			open = append(open, st.s)
+		}
+	}
 	h.streams = map[string]*stream{}
 	h.mu.Unlock()
-	for _, st := range all {
-		st.s.Close()
+	// 仍在打开的采集由 open 在完成后关闭。
+	for _, s := range open {
+		s.Close()
 	}
 }
