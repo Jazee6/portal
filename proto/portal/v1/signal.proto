@@ -32,6 +32,8 @@ message HelloAck {
   bytes public_key = 3;
   // 已开放的 Capability。
   repeated Capability capabilities = 4;
+  // Host 的操作系统，取 Go 的 GOOS（如 "darwin"、"windows"、"linux"）。网页端据此显示修饰键的名称。
+  string os = 5;
 }
 
 message HelloReject {

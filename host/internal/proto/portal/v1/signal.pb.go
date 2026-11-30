@@ -239,7 +239,9 @@ type HelloAck struct {
 	// X25519 临时公钥，32 字节。此后双方以信令密钥通信。
 	PublicKey []byte `protobuf:"bytes,3,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
 	// 已开放的 Capability。
-	Capabilities  []Capability `protobuf:"varint,4,rep,packed,name=capabilities,proto3,enum=portal.v1.Capability" json:"capabilities,omitempty"`
+	Capabilities []Capability `protobuf:"varint,4,rep,packed,name=capabilities,proto3,enum=portal.v1.Capability" json:"capabilities,omitempty"`
+	// Host 的操作系统，取 Go 的 GOOS（如 "darwin"、"windows"、"linux"）。网页端据此显示修饰键的名称。
+	Os            string `protobuf:"bytes,5,opt,name=os,proto3" json:"os,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -300,6 +302,13 @@ func (x *HelloAck) GetCapabilities() []Capability {
 		return x.Capabilities
 	}
 	return nil
+}
+
+func (x *HelloAck) GetOs() string {
+	if x != nil {
+		return x.Os
+	}
+	return ""
 }
 
 type HelloReject struct {
@@ -1150,13 +1159,14 @@ const file_portal_v1_signal_proto_rawDesc = "" +
 	"HelloReply\x12'\n" +
 	"\x03ack\x18\x01 \x01(\v2\x13.portal.v1.HelloAckH\x00R\x03ack\x120\n" +
 	"\x06reject\x18\x02 \x01(\v2\x16.portal.v1.HelloRejectH\x00R\x06rejectB\a\n" +
-	"\x05reply\"\xbf\x01\n" +
+	"\x05reply\"\xcf\x01\n" +
 	"\bHelloAck\x126\n" +
 	"\bprotocol\x18\x01 \x01(\v2\x1a.portal.v1.ProtocolVersionR\bprotocol\x12!\n" +
 	"\fhost_version\x18\x02 \x01(\tR\vhostVersion\x12\x1d\n" +
 	"\n" +
 	"public_key\x18\x03 \x01(\fR\tpublicKey\x129\n" +
-	"\fcapabilities\x18\x04 \x03(\x0e2\x15.portal.v1.CapabilityR\fcapabilities\"\x92\x01\n" +
+	"\fcapabilities\x18\x04 \x03(\x0e2\x15.portal.v1.CapabilityR\fcapabilities\x12\x0e\n" +
+	"\x02os\x18\x05 \x01(\tR\x02os\"\x92\x01\n" +
 	"\vHelloReject\x12(\n" +
 	"\x04code\x18\x01 \x01(\x0e2\x14.portal.v1.ErrorCodeR\x04code\x126\n" +
 	"\bprotocol\x18\x02 \x01(\v2\x1a.portal.v1.ProtocolVersionR\bprotocol\x12!\n" +

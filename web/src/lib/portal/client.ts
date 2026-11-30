@@ -97,6 +97,8 @@ export type State =
       access: AccessLevel;
       capabilities: Capability[];
       hostVersion: string;
+      // Host 的操作系统（GOOS），旧版 Host 为空。
+      hostOs: string;
       rtc: "connecting" | "connected" | "reconnecting";
       route: Route | null;
       // Desktop 未开放或尚未收到时为 null。
@@ -215,6 +217,7 @@ export class PortalClient {
   private remoteCandidates: RTCIceCandidateInit[] = [];
   private capabilities: Capability[] = [];
   private hostVersion = "";
+  private hostOs = "";
   // Host 发来的桌面视频轨（P2P 连通后才有）。
   private video: MediaStream | null = null;
   private videoListeners = new Set<() => void>();
@@ -278,6 +281,7 @@ export class PortalClient {
     this.resumeDeadline = 0;
     this.capabilities = [];
     this.hostVersion = "";
+    this.hostOs = "";
     this.displayName = displayName;
     storage.rememberDisplayName(displayName);
     this.connect(code);
@@ -554,6 +558,7 @@ export class PortalClient {
     if (reply.reply.case !== "ack") return;
     const ack = reply.reply.value;
     this.hostVersion = ack.hostVersion;
+    this.hostOs = ack.os;
     const major = ack.protocol?.major ?? 0;
     if (major > PROTOCOL_MAJOR) return this.close("webOutdated");
     if (major < PROTOCOL_MIN_MAJOR) return this.close("hostOutdated");
@@ -638,6 +643,7 @@ export class PortalClient {
       access: a.accessLevel,
       capabilities: this.capabilities,
       hostVersion: this.hostVersion,
+      hostOs: this.hostOs,
       rtc: "connecting",
       route: null,
       driver: null,

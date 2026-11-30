@@ -1,6 +1,6 @@
 import { MouseButton } from "@portal/proto/input";
 import { describe, expect, it } from "vitest";
-import { mouseButton, videoPoint, wheelPixels } from "./input";
+import { mouseButton, videoPoint, videoToClient, wheelPixels } from "./input";
 
 describe("videoPoint", () => {
   // 1000×500 的元素里显示 1600×1000 的画面：按高度缩放到 800×500，左右各 100 黑边。
@@ -28,6 +28,14 @@ describe("videoPoint", () => {
 
   it("还没有画面时返回 null", () => {
     expect(videoPoint(rect, 0, 0, 510, 270)).toBeNull();
+  });
+
+  it("videoToClient 是反向换算", () => {
+    expect(videoToClient(rect, 1600, 1000, 0.5, 0.5)).toEqual({
+      x: 510,
+      y: 270,
+    });
+    expect(videoToClient(rect, 2000, 500, 1, 0)).toEqual({ x: 1010, y: 145 });
   });
 });
 

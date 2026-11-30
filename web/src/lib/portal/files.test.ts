@@ -58,6 +58,7 @@ class FakeClient {
     access: AccessLevel.FULL,
     capabilities: [],
     hostVersion: "",
+    hostOs: "",
     rtc: "connected",
     route: "direct",
     driver: null,

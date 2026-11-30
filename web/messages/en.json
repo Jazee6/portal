@@ -170,5 +170,9 @@
   "desktop_clipboard_send": "Send local clipboard to remote",
   "desktop_clipboard_copied": "Copied to your clipboard",
   "desktop_clipboard_sent": "Sent to the remote clipboard",
-  "desktop_clipboard_failed": "Clipboard sync failed. Check the browser's clipboard permission."
+  "desktop_clipboard_failed": "Clipboard sync failed. Check the browser's clipboard permission.",
+  "desktop_touch_trackpad": "Trackpad mode",
+  "desktop_touch_direct": "Direct touch mode",
+  "desktop_keyboard": "Keyboard",
+  "desktop_more_keys": "More keys"
 }

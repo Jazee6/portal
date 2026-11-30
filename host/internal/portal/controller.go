@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -144,6 +145,7 @@ func (p *Portal) onHello(c *controller, payload []byte) {
 		HostVersion:  p.cfg.HostVersion,
 		PublicKey:    eph.PublicKey().Bytes(),
 		Capabilities: p.cfg.Capabilities,
+		Os:           runtime.GOOS,
 	}}})
 	c.session = session
 	c.displayName = sanitizeName(hello.GetDisplayName())

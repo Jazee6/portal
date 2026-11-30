@@ -203,6 +203,24 @@ export function videoPoint(
   return { x, y };
 }
 
+// videoToClient 是 videoPoint 的反向换算：画面上的归一化坐标 → 页面坐标。
+export function videoToClient(
+  rect: Rect,
+  videoWidth: number,
+  videoHeight: number,
+  x: number,
+  y: number,
+): { x: number; y: number } | null {
+  if (!videoWidth || !videoHeight || !rect.width || !rect.height) return null;
+  const scale = Math.min(rect.width / videoWidth, rect.height / videoHeight);
+  const w = videoWidth * scale;
+  const h = videoHeight * scale;
+  return {
+    x: rect.left + (rect.width - w) / 2 + x * w,
+    y: rect.top + (rect.height - h) / 2 + y * h,
+  };
+}
+
 // wheelPixels 把 WheelEvent 的滚动量统一换算为像素。
 export function wheelPixels(e: {
   deltaX: number;

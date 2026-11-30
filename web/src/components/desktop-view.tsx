@@ -1,14 +1,20 @@
 import { AccessLevel } from "@portal/proto/common";
 import type { Display } from "@portal/proto/control";
+import { MouseButton } from "@portal/proto/input";
 import {
   ClipboardIcon,
+  EllipsisIcon,
+  HandIcon,
+  KeyboardIcon,
   MaximizeIcon,
   MinimizeIcon,
   MonitorIcon,
+  MousePointer2Icon,
 } from "lucide-react";
 import {
   type RefObject,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -50,9 +56,34 @@ import {
   desktopInput,
   mouseButton,
   videoPoint,
+  videoToClient,
   wheelPixels,
 } from "@/lib/portal/input";
+import {
+  charToKey,
+  clampView,
+  contentBox,
+  followView,
+  type GestureSink,
+  IDENTITY,
+  MOD_CODES,
+  MOD_ORDER,
+  type Mod,
+  SOFT_KEYS,
+  StickyMods,
+  TouchGestures,
+  type TouchMode,
+  type View,
+  zoomView,
+} from "@/lib/portal/touch";
+import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
+
+function touchModeLabel(mode: TouchMode): string {
+  return mode === "trackpad"
+    ? m.desktop_touch_trackpad()
+    : m.desktop_touch_direct();
+}
 
 function displayLabel(d: Display): string {
   return m.desktop_display_item({
@@ -80,6 +111,31 @@ export function DesktopView() {
   const [fullscreen, setFullscreen] = useState(false);
   const input = desktopInput(client);
   const inputOn = useSyncExternalStore(input.subscribe, input.getEnabled);
+  const coarse = useCoarsePointer();
+  const [touchMode, setTouchMode] = useState(loadTouchMode);
+  const [mods] = useState(() => new StickyMods());
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  const [focused, setKeyboardOpen] = useState(false);
+  const keyboardOpen = focused && inputOn;
+  // 失去输入权时 textarea 随之卸载，不会触发 blur。
+  useEffect(() => {
+    if (inputOn) return;
+    mods.clear();
+  }, [inputOn, mods]);
+  const toggleTouchMode = () => {
+    const next = touchMode === "trackpad" ? "direct" : "trackpad";
+    setTouchMode(next);
+    try {
+      localStorage.setItem(TOUCH_MODE_KEY, next);
+    } catch {}
+  };
+  // 在点击处理函数里同步调用 focus，iOS 才会弹出软键盘。
+  const toggleKeyboard = () => {
+    const t = textRef.current;
+    if (!t) return;
+    if (keyboardOpen) t.blur();
+    else t.focus({ preventScroll: true });
+  };
 
   // 视图打开期间才观看。
   useEffect(() => store.start(), [store]);
@@ -156,7 +212,7 @@ export function DesktopView() {
               render={<Button variant="outline" size="sm" />}
             >
               <MonitorIcon />
-              {displayLabel(current)}
+              <span className="hidden sm:inline">{displayLabel(current)}</span>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
               <DropdownMenuRadioGroup
@@ -173,36 +229,79 @@ export function DesktopView() {
           </DropdownMenu>
         )}
         <div className="ml-auto flex items-center gap-2">
+          {coarse && inputOn && (
+            <>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label={touchModeLabel(touchMode)}
+                      onClick={toggleTouchMode}
+                    />
+                  }
+                >
+                  {touchMode === "trackpad" ? (
+                    <MousePointer2Icon />
+                  ) : (
+                    <HandIcon />
+                  )}
+                </TooltipTrigger>
+                <TooltipContent>{touchModeLabel(touchMode)}</TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant={keyboardOpen ? "secondary" : "ghost"}
+                      size="icon"
+                      aria-label={m.desktop_keyboard()}
+                      aria-pressed={keyboardOpen}
+                      onPointerDown={(e) => e.preventDefault()}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={toggleKeyboard}
+                    />
+                  }
+                >
+                  <KeyboardIcon />
+                </TooltipTrigger>
+                <TooltipContent>{m.desktop_keyboard()}</TooltipContent>
+              </Tooltip>
+            </>
+          )}
           <ClipboardControls canSend={inputOn} />
           <DriverControls requested={snap.requested} />
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label={
-                    fullscreen
-                      ? m.desktop_exit_fullscreen()
-                      : m.desktop_fullscreen()
-                  }
-                  onClick={toggleFullscreen}
-                />
-              }
-            >
-              {fullscreen ? <MinimizeIcon /> : <MaximizeIcon />}
-            </TooltipTrigger>
-            <TooltipContent>
-              {fullscreen
-                ? m.desktop_exit_fullscreen()
-                : m.desktop_fullscreen()}
-            </TooltipContent>
-          </Tooltip>
+          {document.fullscreenEnabled && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={
+                      fullscreen
+                        ? m.desktop_exit_fullscreen()
+                        : m.desktop_fullscreen()
+                    }
+                    onClick={toggleFullscreen}
+                  />
+                }
+              >
+                {fullscreen ? <MinimizeIcon /> : <MaximizeIcon />}
+              </TooltipTrigger>
+              <TooltipContent>
+                {fullscreen
+                  ? m.desktop_exit_fullscreen()
+                  : m.desktop_fullscreen()}
+              </TooltipContent>
+            </Tooltip>
+          )}
         </div>
       </div>
       <div
         ref={containerRef}
-        className="relative flex min-h-0 flex-1 items-center justify-center bg-black"
+        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black"
       >
         <video
           ref={videoRef}
@@ -213,7 +312,17 @@ export function DesktopView() {
           onPlaying={onFrame}
           onResize={onFrame}
         />
-        {inputOn && playing && <InputSurface videoRef={videoRef} />}
+        {playing && (
+          <Surface
+            videoRef={videoRef}
+            textRef={textRef}
+            inputOn={inputOn}
+            mode={touchMode}
+            mods={mods}
+            keyboardOpen={keyboardOpen}
+            onKeyboard={setKeyboardOpen}
+          />
+        )}
         {(!playing || state.rtc !== "connected") && (
           <Skeleton className="absolute inset-0 rounded-none" />
         )}
@@ -231,21 +340,311 @@ function keyboard(): KeyboardLock | undefined {
   return (navigator as Navigator & { keyboard?: KeyboardLock }).keyboard;
 }
 
-// 作为 Driver 时覆盖在画面上，采集键鼠。键盘事件由隐藏的 textarea 接收，这样输入法可以组合，组合结果作为文本发送。
-function InputSurface({
+// 触控设备（手机、平板）上显示触控模式切换、键盘按钮与修饰键工具条。
+const coarseQuery = "(any-pointer: coarse)";
+function subscribeCoarse(l: () => void) {
+  const q = matchMedia(coarseQuery);
+  q.addEventListener("change", l);
+  return () => q.removeEventListener("change", l);
+}
+function useCoarsePointer(): boolean {
+  return useSyncExternalStore(
+    subscribeCoarse,
+    () => matchMedia(coarseQuery).matches,
+  );
+}
+
+const TOUCH_MODE_KEY = "portal.touchMode";
+function loadTouchMode(): TouchMode {
+  try {
+    return localStorage.getItem(TOUCH_MODE_KEY) === "direct"
+      ? "direct"
+      : "trackpad";
+  } catch {
+    return "trackpad";
+  }
+}
+
+// 软键盘挡住的高度：iOS 弹出键盘时不缩小布局视口，工具条要按 visualViewport 抬高。
+function useKeyboardInset(): number {
+  const [inset, setInset] = useState(0);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const update = () =>
+      setInset(Math.max(0, window.innerHeight - vv.height - vv.offsetTop));
+    update();
+    vv.addEventListener("resize", update);
+    vv.addEventListener("scroll", update);
+    return () => {
+      vv.removeEventListener("resize", update);
+      vv.removeEventListener("scroll", update);
+    };
+  }, []);
+  return inset;
+}
+
+// 软键盘的这些输入不经过 keydown 的 code，按 inputType 换算为按键。
+const INPUT_KEYS: Record<string, string> = {
+  insertLineBreak: "Enter",
+  insertParagraph: "Enter",
+  deleteContentBackward: "Backspace",
+  deleteContentForward: "Delete",
+};
+
+const MODIFIER_CODES = new Set(Object.values(MOD_CODES));
+
+// textarea 里始终留一个空格：Android 键盘在空输入框里按退格不产生任何事件。
+const SENTINEL = " ";
+function resetText(t: HTMLTextAreaElement) {
+  t.value = SENTINEL;
+  t.setSelectionRange(SENTINEL.length, SENTINEL.length);
+}
+
+// touchGestures 按需创建手势识别器，通过 sink 调用最新的处理逻辑。
+function touchGestures(
+  ref: RefObject<TouchGestures | null>,
+  sink: RefObject<GestureSink | null>,
+): TouchGestures {
+  ref.current ??= new TouchGestures({
+    moveBy: (dx, dy) => sink.current?.moveBy(dx, dy),
+    moveTo: (x, y, clamp) => sink.current?.moveTo(x, y, clamp) ?? false,
+    button: (b, down) => sink.current?.button(b, down),
+    scroll: (dx, dy, x, y) => sink.current?.scroll(dx, dy, x, y),
+    zoom: (f, x, y, dx, dy) => sink.current?.zoom(f, x, y, dx, dy),
+    longPress: () => sink.current?.longPress?.(),
+  });
+  return ref.current;
+}
+
+// 指针离可见区域边缘不足此距离时，放大的视图跟着平移。
+const FOLLOW_MARGIN = 32;
+
+// 覆盖在画面上。触摸：缩放本地视图，作为 Driver 时按触控模式转为键鼠（见 lib/portal/touch.ts）。
+// 鼠标与键盘只在作为 Driver 时采集；键盘事件由隐藏的 textarea 接收，这样输入法可以组合，组合结果作为文本发送。
+function Surface({
   videoRef,
+  textRef,
+  inputOn,
+  mode,
+  mods,
+  keyboardOpen,
+  onKeyboard,
 }: {
   videoRef: RefObject<HTMLVideoElement | null>;
+  textRef: RefObject<HTMLTextAreaElement | null>;
+  inputOn: boolean;
+  mode: TouchMode;
+  mods: StickyMods;
+  keyboardOpen: boolean;
+  onKeyboard: (open: boolean) => void;
 }) {
-  const { client } = usePortal();
+  const { client, state } = usePortal();
   const input = desktopInput(client);
   const clipboard = desktopClipboard(client);
   const clip = useSyncExternalStore(clipboard.subscribe, clipboard.getSnapshot);
+  const coarse = useCoarsePointer();
   const surfaceRef = useRef<HTMLDivElement>(null);
-  const textRef = useRef<HTMLTextAreaElement>(null);
+  const cursorRef = useRef<HTMLDivElement>(null);
   // 按下粘贴快捷键后，先把本地剪贴板发给 Host，Host 写入后再转发按键；期间的按键依次排队。
   const held = useRef<{ keys: (() => void)[]; timer: number } | null>(null);
   const [mac] = useState(isMac);
+  // 本地视图的缩放与平移，以及触控板模式下的指针位置（归一化坐标）。直接改 DOM，不触发渲染。
+  const view = useRef<View>(IDENTITY);
+  const cursor = useRef({ x: 0.5, y: 0.5 });
+  // 触摸按下按键时一并按下的粘滞修饰键，松开时释放。
+  const heldMods = useRef<string[]>([]);
+  const [touched, setTouched] = useState(false);
+  const showCursor = touched && inputOn && mode === "trackpad";
+
+  const geometry = () => {
+    const v = videoRef.current;
+    const box = v?.parentElement;
+    if (!v || !box || !v.videoWidth || !v.videoHeight) return null;
+    return {
+      video: v,
+      rect: v.getBoundingClientRect(),
+      box: box.getBoundingClientRect(),
+      vw: v.videoWidth,
+      vh: v.videoHeight,
+    };
+  };
+  const boxOf = (g: NonNullable<ReturnType<typeof geometry>>) =>
+    contentBox(g.box.width, g.box.height, g.vw, g.vh);
+
+  const placeCursor = () => {
+    const el = cursorRef.current;
+    const g = geometry();
+    if (!el || !g) return;
+    const p = videoToClient(
+      g.rect,
+      g.vw,
+      g.vh,
+      cursor.current.x,
+      cursor.current.y,
+    );
+    if (p)
+      el.style.transform = `translate(${p.x - g.box.left}px, ${p.y - g.box.top}px)`;
+  };
+
+  const applyView = (v: View) => {
+    view.current = v;
+    const video = videoRef.current;
+    if (video) {
+      video.style.transformOrigin = "0 0";
+      video.style.transform =
+        v.s === 1 ? "" : `translate(${v.x}px, ${v.y}px) scale(${v.s})`;
+    }
+    placeCursor();
+  };
+
+  // 修饰键：粘滞修饰键在按键或点击前按下，之后松开。
+  const modsDown = (extra: string[] = []) => {
+    const codes = [
+      ...mods.codes(),
+      ...extra.filter((c) => !mods.codes().includes(c)),
+    ];
+    for (const c of codes) input.key(c, true);
+    return codes;
+  };
+  const modsUp = (codes: string[]) => {
+    for (const c of codes.toReversed()) input.key(c, false);
+    mods.consume();
+  };
+  const press = (code: string, shift = false) => {
+    const codes = modsDown(shift ? [MOD_CODES.shift] : []);
+    input.key(code, true);
+    input.key(code, false);
+    modsUp(codes);
+  };
+  const typeText = (text: string) => {
+    if (mods.codes().length === 0) return input.text(text);
+    for (const ch of text) {
+      const k = charToKey(ch);
+      if (k) press(k.code, k.shift);
+      else input.text(ch);
+    }
+  };
+
+  const sink = useRef<GestureSink>(null);
+  useLayoutEffect(() => {
+    sink.current = {
+      moveBy: (dx, dy) => {
+        const g = geometry();
+        if (!g) return;
+        const scale = Math.min(g.rect.width / g.vw, g.rect.height / g.vh);
+        const c = cursor.current;
+        c.x = Math.min(1, Math.max(0, c.x + dx / (g.vw * scale)));
+        c.y = Math.min(1, Math.max(0, c.y + dy / (g.vh * scale)));
+        input.move(c.x, c.y);
+        const p = videoToClient(g.rect, g.vw, g.vh, c.x, c.y);
+        if (p && view.current.s > 1) {
+          applyView(
+            followView(
+              view.current,
+              p.x - g.box.left,
+              p.y - g.box.top,
+              boxOf(g),
+              FOLLOW_MARGIN,
+            ),
+          );
+        } else placeCursor();
+      },
+      moveTo: (x, y, clamp) => {
+        const g = geometry();
+        const p = g && videoPoint(g.rect, g.vw, g.vh, x, y, clamp);
+        if (!p) return false;
+        cursor.current = p;
+        input.move(p.x, p.y);
+        return true;
+      },
+      button: (b, down) => {
+        const button = b === "left" ? MouseButton.LEFT : MouseButton.RIGHT;
+        const { x, y } = cursor.current;
+        if (down) {
+          heldMods.current = modsDown();
+          input.button(button, true, x, y);
+        } else {
+          input.button(button, false, x, y);
+          modsUp(heldMods.current);
+          heldMods.current = [];
+        }
+      },
+      scroll: (dx, dy, x, y) => {
+        const g = geometry();
+        const p =
+          mode === "trackpad"
+            ? cursor.current
+            : g && videoPoint(g.rect, g.vw, g.vh, x, y);
+        if (p) input.wheel(p.x, p.y, dx, dy);
+      },
+      zoom: (factor, x, y, dx, dy) => {
+        const g = geometry();
+        if (!g) return;
+        applyView(
+          zoomView(
+            view.current,
+            factor,
+            x - g.box.left,
+            y - g.box.top,
+            dx,
+            dy,
+            boxOf(g),
+          ),
+        );
+      },
+      longPress: () => navigator.vibrate?.(10),
+    };
+  });
+  const gesturesRef = useRef<TouchGestures>(null);
+  const gestures = () => touchGestures(gesturesRef, sink);
+
+  useEffect(() => {
+    const g = touchGestures(gesturesRef, sink);
+    g.reset();
+    g.mode = mode;
+    g.input = inputOn;
+  }, [mode, inputOn]);
+
+  // 卸载（切换显示器、断线）时复原视图。
+  useEffect(() => {
+    const video = videoRef.current;
+    const g = touchGestures(gesturesRef, sink);
+    return () => {
+      g.reset();
+      if (video) video.style.transform = "";
+      view.current = IDENTITY;
+    };
+  }, [videoRef]);
+
+  // 容器尺寸变化（旋转屏幕、全屏）时重新限制视图。
+  useEffect(() => {
+    const box = videoRef.current?.parentElement;
+    if (!box) return;
+    const ro = new ResizeObserver(() => {
+      const g = geometry();
+      if (g) applyView(clampView(view.current, boxOf(g)));
+    });
+    ro.observe(box);
+    return () => ro.disconnect();
+  });
+
+  useLayoutEffect(() => {
+    if (showCursor) placeCursor();
+  });
+
+  // 阻止 iOS 的页面缩放和长按菜单。
+  useEffect(() => {
+    const el = surfaceRef.current;
+    if (!el) return;
+    const prevent = (e: Event) => e.preventDefault();
+    el.addEventListener("gesturestart", prevent);
+    el.addEventListener("touchmove", prevent, { passive: false });
+    return () => {
+      el.removeEventListener("gesturestart", prevent);
+      el.removeEventListener("touchmove", prevent);
+    };
+  }, []);
 
   const runKey = (f: () => void) => {
     if (held.current) held.current.keys.push(f);
@@ -274,7 +673,7 @@ function InputSurface({
 
   useEffect(() => {
     const el = surfaceRef.current;
-    if (!el) return;
+    if (!el || !inputOn) return;
     // React 的 onWheel 是 passive 的，不能阻止页面滚动。
     const onWheel = (e: WheelEvent) => {
       const v = videoRef.current;
@@ -299,17 +698,48 @@ function InputSurface({
     el.addEventListener("wheel", onWheel, { passive: false });
     window.addEventListener("blur", release);
     document.addEventListener("visibilitychange", onVisibility);
-    textRef.current?.focus({ preventScroll: true });
+    // 触控设备上不自动聚焦，免得弹出软键盘；由工具栏的键盘按钮打开。
+    const t = textRef.current;
+    if (t) {
+      resetText(t);
+      if (!matchMedia("(pointer: coarse)").matches)
+        t.focus({ preventScroll: true });
+    }
     return () => {
       el.removeEventListener("wheel", onWheel);
       window.removeEventListener("blur", release);
       document.removeEventListener("visibilitychange", onVisibility);
       release();
+      // textarea 卸载时不触发 blur。
+      onKeyboard(false);
     };
-  }, [input, videoRef]);
+  }, [input, videoRef, textRef, inputOn, onKeyboard]);
+
+  // 软键盘：文字、回车和退格以 beforeinput 到达（keydown 没有 code）。
+  useEffect(() => {
+    const t = textRef.current;
+    if (!t || !inputOn) return;
+    const onBeforeInput = (e: InputEvent) => {
+      const key = INPUT_KEYS[e.inputType];
+      if (key) {
+        e.preventDefault();
+        press(key);
+      } else if (e.inputType === "insertText" && e.data) {
+        e.preventDefault();
+        typeText(e.data);
+      }
+    };
+    t.addEventListener("beforeinput", onBeforeInput);
+    return () => t.removeEventListener("beforeinput", onBeforeInput);
+  });
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === "touch") return;
+    if (e.pointerType === "touch") {
+      if (!touched) setTouched(true);
+      gestures().down(e.pointerId, e.clientX, e.clientY, e.timeStamp);
+      return;
+    }
+    if (!inputOn) return;
     const p = point(e);
     const b = mouseButton(e.button);
     if (!p || b === null) return;
@@ -319,13 +749,21 @@ function InputSurface({
     input.button(b, true, p.x, p.y);
   };
   const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === "touch") return;
+    if (e.pointerType === "touch") {
+      gestures().up(e.pointerId, e.timeStamp, e.type === "pointercancel");
+      return;
+    }
+    if (!inputOn) return;
     const p = point(e, true);
     const b = mouseButton(e.button);
     if (p && b !== null) input.button(b, false, p.x, p.y);
   };
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === "touch") return;
+    if (e.pointerType === "touch") {
+      gestures().move(e.pointerId, e.clientX, e.clientY, e.timeStamp);
+      return;
+    }
+    if (!inputOn) return;
     // 按住按键拖到画面外时收到边缘，松开前不会丢失拖动。
     const p = point(e, e.buttons !== 0);
     if (p) input.move(p.x, p.y);
@@ -334,7 +772,16 @@ function InputSurface({
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // 输入法组合中的按键交给输入法。
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    const { code, repeat } = e;
+    const { code, key, repeat } = e;
+    // 软键盘的按键没有 code：功能键按 key 换算，文字交给 beforeinput。
+    if (!code || key === "Unidentified") {
+      const soft = SOFT_KEYS[key];
+      if (soft) {
+        e.preventDefault();
+        runKey(() => press(soft));
+      }
+      return;
+    }
     if (clip.available && !held.current && isPasteShortcut(e, mac)) {
       // 不阻止默认行为，textarea 才会收到 paste 事件；paste 没有到达时照常转发。
       held.current = {
@@ -344,6 +791,11 @@ function InputSurface({
       return;
     }
     e.preventDefault();
+    // 有粘滞修饰键时整个按下松开一次发出，之后的 keyup 被忽略。
+    if (!MODIFIER_CODES.has(code) && mods.codes().length > 0) {
+      runKey(() => press(code));
+      return;
+    }
     runKey(() => input.key(code, true, repeat));
   };
   const onKeyUp = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -355,7 +807,12 @@ function InputSurface({
   const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     e.preventDefault();
     const h = held.current;
-    if (!h) return;
+    if (!h) {
+      // 软键盘上的粘贴（建议栏、剪贴板面板）：作为文字输入。
+      const text = e.clipboardData.getData("text/plain");
+      if (text) typeText(text);
+      return;
+    }
     clearTimeout(h.timer);
     // 本地内容需要同步时先发给 Host（见 localAction）；不需要发送或发送失败（不再是 Driver、超时）时直接转发按键，Host 粘贴它原有的内容。
     void clipFromDataTransfer(e.clipboardData)
@@ -367,44 +824,160 @@ function InputSurface({
   };
 
   return (
+    <>
+      <div
+        ref={surfaceRef}
+        className={cn(
+          "absolute inset-0 touch-none select-none [-webkit-touch-callout:none]",
+          inputOn && "cursor-default",
+        )}
+        onPointerDown={onPointerDown}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+        onPointerMove={onPointerMove}
+        onMouseDown={(e) => e.preventDefault()}
+        onContextMenu={(e) => e.preventDefault()}
+      >
+        {inputOn && (
+          <textarea
+            ref={textRef}
+            aria-hidden
+            tabIndex={-1}
+            autoCapitalize="off"
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            className="pointer-events-none absolute top-0 left-0 size-px resize-none text-base opacity-0"
+            onKeyDown={onKeyDown}
+            onKeyUp={onKeyUp}
+            onPaste={onPaste}
+            onCompositionEnd={(e) => {
+              typeText(e.data);
+              resetText(e.currentTarget);
+            }}
+            onInput={(e) => {
+              if (!(e.nativeEvent as InputEvent).isComposing)
+                resetText(e.currentTarget);
+            }}
+            onFocus={() => onKeyboard(true)}
+            onBlur={() => {
+              onKeyboard(false);
+              // 工具条随键盘收起，看不到的粘滞修饰键不能继续生效。
+              mods.clear();
+              if (held.current) {
+                clearTimeout(held.current.timer);
+                held.current = null;
+              }
+              input.releaseAll();
+            }}
+          />
+        )}
+        {showCursor && (
+          <div
+            ref={cursorRef}
+            className="pointer-events-none absolute top-0 left-0"
+          >
+            <MousePointer2Icon className="size-5 -translate-x-[3px] -translate-y-[2px] fill-background stroke-foreground" />
+          </div>
+        )}
+      </div>
+      {inputOn && coarse && keyboardOpen && (
+        <KeyBar
+          mods={mods}
+          hostOs={state.phase === "admitted" ? state.hostOs : ""}
+          onKey={(code) => runKey(() => press(code))}
+        />
+      )}
+    </>
+  );
+}
+
+const MOD_LABELS: Record<"mac" | "other", Record<Mod, string>> = {
+  mac: { ctrl: "⌃", alt: "⌥", meta: "⌘", shift: "⇧" },
+  other: { ctrl: "Ctrl", alt: "Alt", meta: "Win", shift: "Shift" },
+};
+const MOD_VARIANT = {
+  off: "outline",
+  once: "secondary",
+  locked: "default",
+} as const;
+const MAIN_KEYS: [code: string, label: string][] = [
+  ["Escape", "Esc"],
+  ["Tab", "Tab"],
+];
+const ARROW_KEYS: [code: string, label: string][] = [
+  ["ArrowLeft", "←"],
+  ["ArrowUp", "↑"],
+  ["ArrowDown", "↓"],
+  ["ArrowRight", "→"],
+];
+const MORE_KEYS: [code: string, label: string][] = [
+  ...Array.from({ length: 12 }, (_, i): [string, string] => [
+    `F${i + 1}`,
+    `F${i + 1}`,
+  ]),
+  ["Delete", "Del"],
+  ["Home", "Home"],
+  ["End", "End"],
+  ["PageUp", "PgUp"],
+  ["PageDown", "PgDn"],
+];
+
+// 软键盘上方的修饰键工具条。按钮不获取焦点，软键盘保持打开。
+function KeyBar({
+  mods,
+  hostOs,
+  onKey,
+}: {
+  mods: StickyMods;
+  hostOs: string;
+  onKey: (code: string) => void;
+}) {
+  const state = useSyncExternalStore(mods.subscribe, mods.getSnapshot);
+  const [more, setMore] = useState(false);
+  const inset = useKeyboardInset();
+  const labels = MOD_LABELS[hostOs === "darwin" ? "mac" : "other"];
+  const key = ([code, label]: [string, string]) => (
+    <Button key={code} variant="outline" size="sm" onClick={() => onKey(code)}>
+      {label}
+    </Button>
+  );
+  return (
     <div
-      ref={surfaceRef}
-      className="absolute inset-0 cursor-default touch-none select-none"
-      onPointerDown={onPointerDown}
-      onPointerUp={onPointerUp}
-      onPointerCancel={onPointerUp}
-      onPointerMove={onPointerMove}
+      className="fixed inset-x-0 z-40 flex flex-col gap-1 border-t bg-background p-1"
+      style={{ bottom: inset }}
+      onPointerDown={(e) => e.preventDefault()}
       onMouseDown={(e) => e.preventDefault()}
-      onContextMenu={(e) => e.preventDefault()}
     >
-      <textarea
-        ref={textRef}
-        aria-hidden
-        tabIndex={-1}
-        autoCapitalize="off"
-        autoComplete="off"
-        autoCorrect="off"
-        spellCheck={false}
-        className="pointer-events-none absolute top-0 left-0 size-px resize-none opacity-0"
-        onKeyDown={onKeyDown}
-        onKeyUp={onKeyUp}
-        onPaste={onPaste}
-        onCompositionEnd={(e) => {
-          input.text(e.data);
-          e.currentTarget.value = "";
-        }}
-        onInput={(e) => {
-          if (!(e.nativeEvent as InputEvent).isComposing)
-            e.currentTarget.value = "";
-        }}
-        onBlur={() => {
-          if (held.current) {
-            clearTimeout(held.current.timer);
-            held.current = null;
-          }
-          input.releaseAll();
-        }}
-      />
+      {more && (
+        <div className="flex gap-1 overflow-x-auto [scrollbar-width:none]">
+          {MORE_KEYS.map(key)}
+        </div>
+      )}
+      <div className="flex gap-1 overflow-x-auto [scrollbar-width:none]">
+        {MAIN_KEYS.map(key)}
+        {MOD_ORDER.map((mod) => (
+          <Button
+            key={mod}
+            variant={MOD_VARIANT[state[mod]]}
+            size="sm"
+            aria-pressed={state[mod] !== "off"}
+            onClick={() => mods.tap(mod)}
+          >
+            {labels[mod]}
+          </Button>
+        ))}
+        {ARROW_KEYS.map(key)}
+        <Button
+          variant={more ? "secondary" : "ghost"}
+          size="icon-sm"
+          aria-label={m.desktop_more_keys()}
+          aria-pressed={more}
+          onClick={() => setMore(!more)}
+        >
+          <EllipsisIcon />
+        </Button>
+      </div>
     </div>
   );
 }
