@@ -215,8 +215,9 @@ func TestExitAndEnd(t *testing.T) {
 	info2, _ := m.Create("c1", 80, 24)
 	s2 := &fakeSink{}
 	at2, _ := m.Attach("c1", info2.ID, s2)
-	at2.Write([]byte("sleep 300 & echo child=$!\n"))
-	eventually(t, "子进程", func() bool { return strings.Contains(s2.String(), "child=") })
+	// 用引号拆开标记，命令回显里不会出现 "child=" 与 " end"；$! 后接空格，避免 bash 的历史展开。
+	at2.Write([]byte("sleep 300 & echo \"chi\"\"ld=$! e\"\"nd\"\n"))
+	eventually(t, "子进程", func() bool { return strings.Contains(s2.String(), " end") })
 	var pid int
 	out := s2.String()
 	_, _ = fmt.Sscanf(out[strings.LastIndex(out, "child=")+len("child="):], "%d", &pid)

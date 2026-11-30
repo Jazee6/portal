@@ -98,11 +98,12 @@ func (sh *simShell) waitFor(what string) string {
 	sh.t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		if out := sh.output(); strings.Contains(out, what) {
+		out := sh.output()
+		if strings.Contains(out, what) {
 			return out
 		}
 		if time.Now().After(deadline) {
-			sh.t.Fatalf("没有等到输出 %q", what)
+			sh.t.Fatalf("没有等到输出 %q：%q", what, out)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -248,9 +249,10 @@ func TestShellEndsWithPortal(t *testing.T) {
 	a := h.connected("Alice")
 	sess := createShell(t, a, 80, 24)
 	sh := a.openShell(sess.GetId())
-	sh.send("sleep 300 & echo pids=$$,$!\n")
-	out := sh.waitFor("pids=")
-	// 跳过命令回显，取真正的输出行。
+	// 用引号拆开标记，命令回显里不会出现 "pids=" 与 " end"，等到的一定是完整的输出行。
+	// $! 后接空格，避免 bash 的历史展开。
+	sh.send("sleep 300 & echo \"pi\"\"ds=$$,$! e\"\"nd\"\n")
+	out := sh.waitFor(" end")
 	out = out[strings.LastIndex(out, "pids=")+len("pids="):]
 	var shellPid, childPid int
 	if _, err := fmt.Sscanf(out, "%d,%d", &shellPid, &childPid); err != nil {
