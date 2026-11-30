@@ -35,6 +35,11 @@ export function JoinCodeForm({
     validators: { onSubmit: schema },
     onSubmit: async ({ value }) => setServerError(await onSubmit(value)),
   });
+  // 粘贴完整的码时，fill 与 InputOTP 的 onComplete 会先后触发提交；
+  // 编号解析是一次性的，第二次请求会拿到 joinInvalid 并闪出错误。提交中忽略重复提交。
+  const submit = () => {
+    if (!form.state.isSubmitting) void form.handleSubmit();
+  };
 
   // 粘贴或输入完整的码时拆分到两个输入框。
   const fill = (text: string): boolean => {
@@ -42,7 +47,7 @@ export function JoinCodeForm({
     if (!full) return false;
     form.setFieldValue("nameplate", full[1]!);
     form.setFieldValue("password", full[2]!);
-    void form.handleSubmit();
+    submit();
     return true;
   };
 
@@ -51,7 +56,7 @@ export function JoinCodeForm({
       noValidate
       onSubmit={(e) => {
         e.preventDefault();
-        void form.handleSubmit();
+        submit();
       }}
     >
       <form.Subscribe
@@ -118,7 +123,7 @@ export function JoinCodeForm({
                         setServerError(null);
                         field.handleChange(value);
                       }}
-                      onComplete={() => void form.handleSubmit()}
+                      onComplete={submit}
                       pasteTransformer={(text) => {
                         const full = FULL_CODE.exec(text);
                         if (!full) return text.replace(/\D/g, "");
