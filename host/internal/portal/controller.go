@@ -292,12 +292,13 @@ func (p *Portal) startPeer(c *controller) {
 			return p.syncControl(c, req)
 		},
 		DataChannel: func(dc *webrtc.DataChannel) {
+			in := acceptChannel(dc)
 			p.post(func() {
 				if !mine() {
 					_ = dc.Close()
 					return
 				}
-				p.onDataChannel(c, dc)
+				p.onDataChannel(c, dc, in)
 			})
 		},
 	})

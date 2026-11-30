@@ -81,5 +81,17 @@
   "closed_network": "Couldn't connect",
   "closed_network_description": "Check your network and try again.",
   "closed_connectionLost": "Connection lost",
-  "closed_connectionLost_description": "Couldn't reconnect to the Host."
+  "closed_connectionLost_description": "Couldn't reconnect to the Host.",
+  "cancel": "Cancel",
+  "shell_new": "New Shell Session",
+  "shell_end": "End Shell Session",
+  "shell_end_title": "End {name}?",
+  "shell_end_description": "Programs running in it will be terminated, and everyone attached will be disconnected.",
+  "shell_end_confirm": "End",
+  "shell_empty": "No Shell Sessions yet",
+  "shell_empty_description": "Shell Sessions keep running after you leave, and anyone with Full access can attach.",
+  "shell_exited": "Shell Session exited (code {code})",
+  "shell_permission": "You don't have permission to use Shell.",
+  "shell_not_found": "This Shell Session has ended.",
+  "shell_request_failed": "Something went wrong. Please try again."
 }

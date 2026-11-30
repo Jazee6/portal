@@ -147,6 +147,7 @@ type sim struct {
 	controlDC *webrtc.DataChannel
 	pc        *webrtc.PeerConnection
 	control   chan *portalv1.ControlHostMessage
+	events    []*portalv1.ControlEvent
 }
 
 func (s *sim) deliver(f *portalv1.BeaconFrame) { s.inbox <- f }
@@ -310,7 +311,7 @@ func (s *sim) connectRTC() {
 	}
 	s.t.Cleanup(func() { _ = pc.Close() })
 	s.pc = pc
-	s.control = make(chan *portalv1.ControlHostMessage, 16)
+	s.control = make(chan *portalv1.ControlHostMessage, 1024)
 	opened := make(chan *webrtc.DataChannel, 1)
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
 		if dc.Label() != "control" {

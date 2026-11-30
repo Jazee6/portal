@@ -1,13 +1,17 @@
 package portal
 
 import (
+	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pion/webrtc/v4"
 
 	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
+	"portal.vuiki.com/host/internal/rtc"
+	"portal.vuiki.com/host/internal/shell"
 )
 
 // syncControl 在事件循环上处理 control 请求（需要读取 Access Level），供 Pion 回调同步等待。
@@ -38,27 +42,148 @@ func (p *Portal) capabilityError(c *controller, cap portalv1.Capability) portalv
 }
 
 func controlError(id uint32, code portalv1.ErrorCode, msg string) *portalv1.ControlHostMessage {
-	return &portalv1.ControlHostMessage{Message: &portalv1.ControlHostMessage_Response{Response: &portalv1.ControlResponse{
-		Id: id, Result: &portalv1.ControlResponse_Error{Error: &portalv1.Error{Code: code, Message: msg}},
-	}}}
+	return controlResponse(&portalv1.ControlResponse{Id: id, Result: &portalv1.ControlResponse_Error{Error: &portalv1.Error{Code: code, Message: msg}}})
+}
+
+func controlResponse(r *portalv1.ControlResponse) *portalv1.ControlHostMessage {
+	return &portalv1.ControlHostMessage{Message: &portalv1.ControlHostMessage_Response{Response: r}}
+}
+
+func controlEvent(e *portalv1.ControlEvent) *portalv1.ControlHostMessage {
+	return &portalv1.ControlHostMessage{Message: &portalv1.ControlHostMessage_Event{Event: e}}
 }
 
 func (p *Portal) handleControl(c *controller, req *portalv1.ControlRequest) *portalv1.ControlHostMessage {
-	switch req.GetRequest().(type) {
+	id := req.GetId()
+	switch r := req.GetRequest().(type) {
 	case *portalv1.ControlRequest_ListShellSessions, *portalv1.ControlRequest_CreateShellSession,
 		*portalv1.ControlRequest_EndShellSession, *portalv1.ControlRequest_ResizeShellSession:
 		if code := p.capabilityError(c, portalv1.Capability_CAPABILITY_SHELL); code != 0 {
-			return controlError(req.GetId(), code, "")
+			return controlError(id, code, "")
 		}
-		// Shell Session 见 roadmap M1 §6。
-		return controlError(req.GetId(), portalv1.ErrorCode_ERROR_CODE_CAPABILITY_DISABLED, "shell not implemented")
+		return p.handleShell(c, id, r)
 	default:
-		return controlError(req.GetId(), portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unknown request")
+		return controlError(id, portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unknown request")
 	}
 }
 
+// ===== Shell =====
+
+func (p *Portal) handleShell(c *controller, id uint32, req any) *portalv1.ControlHostMessage {
+	ack := controlResponse(&portalv1.ControlResponse{Id: id, Result: &portalv1.ControlResponse_Ack{Ack: &portalv1.Ack{}}})
+	shellErr := func(err error) *portalv1.ControlHostMessage {
+		if errors.Is(err, shell.ErrNotFound) {
+			return controlError(id, portalv1.ErrorCode_ERROR_CODE_NOT_FOUND, "")
+		}
+		return controlError(id, portalv1.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
+	}
+	switch r := req.(type) {
+	case *portalv1.ControlRequest_ListShellSessions:
+		return controlResponse(&portalv1.ControlResponse{Id: id, Result: &portalv1.ControlResponse_ShellSessions{ShellSessions: p.shellList()}})
+	case *portalv1.ControlRequest_CreateShellSession:
+		info, err := p.shells.Create(c.id, r.CreateShellSession.GetCols(), r.CreateShellSession.GetRows())
+		if err != nil {
+			return shellErr(err)
+		}
+		return controlResponse(&portalv1.ControlResponse{Id: id, Result: &portalv1.ControlResponse_ShellSession{ShellSession: shellInfo(info)}})
+	case *portalv1.ControlRequest_EndShellSession:
+		if err := p.shells.End(r.EndShellSession.GetSessionId()); err != nil {
+			return shellErr(err)
+		}
+		return ack
+	case *portalv1.ControlRequest_ResizeShellSession:
+		m := r.ResizeShellSession
+		if err := p.shells.Resize(c.id, m.GetSessionId(), m.GetCols(), m.GetRows()); err != nil {
+			return shellErr(err)
+		}
+		return ack
+	}
+	return controlError(id, portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unknown request")
+}
+
+func shellInfo(i shell.Info) *portalv1.ShellSession {
+	return &portalv1.ShellSession{
+		Id: i.ID, Shell: i.Shell, CreatedAtUnixMs: i.CreatedAt.UnixMilli(),
+		Cols: uint32(i.Cols), Rows: uint32(i.Rows), Attached: uint32(i.Attached),
+	}
+}
+
+func (p *Portal) shellList() *portalv1.ShellSessionList {
+	list := &portalv1.ShellSessionList{}
+	for _, i := range p.shells.List() {
+		list.Sessions = append(list.Sessions, shellInfo(i))
+	}
+	return list
+}
+
+// broadcastShell 把 Shell 事件推送给所有能使用 Shell 的 Controller。
+func (p *Portal) broadcastShell(e *portalv1.ControlEvent) {
+	if !p.hasCapability(portalv1.Capability_CAPABILITY_SHELL) {
+		return
+	}
+	m := controlEvent(e)
+	for _, id := range p.order {
+		c := p.controllers[id]
+		if c.phase == phaseAdmitted && c.peer != nil && c.access == portalv1.AccessLevel_ACCESS_LEVEL_FULL {
+			_ = c.peer.SendControl(m)
+		}
+	}
+}
+
+func (p *Portal) onShellsChanged() {
+	p.broadcastShell(&portalv1.ControlEvent{Event: &portalv1.ControlEvent_ShellSessionsChanged{ShellSessionsChanged: p.shellList()}})
+}
+
+func (p *Portal) onShellExited(id string, code int) {
+	p.broadcastShell(&portalv1.ControlEvent{Event: &portalv1.ControlEvent_ShellSessionExited{ShellSessionExited: &portalv1.ShellSessionExited{
+		SessionId: id, ExitCode: int32(code),
+	}}})
+}
+
+// ===== Controller 创建的 DataChannel =====
+
+// maxEarlyInput 是通道接入完成之前最多缓存的输入字节数。
+const maxEarlyInput = 1 << 20
+
+// channelInput 在 Pion 的回调里同步注册 OnMessage（之后注册会丢消息），
+// 接入完成之前到达的消息先缓存，接入后按顺序交给 handler。
+type channelInput struct {
+	mu      sync.Mutex
+	handler func([]byte)
+	pending [][]byte
+	size    int
+}
+
+func acceptChannel(dc *webrtc.DataChannel) *channelInput {
+	in := &channelInput{}
+	dc.OnMessage(func(m webrtc.DataChannelMessage) { in.push(m.Data) })
+	return in
+}
+
+func (in *channelInput) push(b []byte) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if in.handler != nil {
+		in.handler(b)
+		return
+	}
+	if in.size+len(b) <= maxEarlyInput {
+		in.pending = append(in.pending, b)
+		in.size += len(b)
+	}
+}
+
+func (in *channelInput) set(h func([]byte)) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	for _, b := range in.pending {
+		h(b)
+	}
+	in.pending, in.size, in.handler = nil, 0, h
+}
+
 // onDataChannel 处理 Controller 创建的通道：fs、shell:<id>、file:<id>。
-func (p *Portal) onDataChannel(c *controller, dc *webrtc.DataChannel) {
+func (p *Portal) onDataChannel(c *controller, dc *webrtc.DataChannel, in *channelInput) {
 	label := dc.Label()
 	var cap portalv1.Capability
 	switch {
@@ -71,6 +196,37 @@ func (p *Portal) onDataChannel(c *controller, dc *webrtc.DataChannel) {
 		_ = dc.Close()
 		return
 	}
-	// Shell 与 Files 见 roadmap M1 §6、§7。
+	if cap == portalv1.Capability_CAPABILITY_SHELL {
+		p.openShellChannel(c, dc, in, strings.TrimPrefix(label, "shell:"))
+		return
+	}
+	// Files 见 roadmap M1 §7。
 	_ = dc.Close()
+}
+
+// openShellChannel 在通道打开后把它接入 Shell Session：先回放回滚缓冲，再接实时输出。
+func (p *Portal) openShellChannel(c *controller, dc *webrtc.DataChannel, in *channelInput, id string) {
+	if !p.shells.Exists(id) {
+		_ = dc.Close()
+		return
+	}
+	// OnOpen 在通道已打开时也会调用；接入回到事件循环上重新检查权限（期间可能被降为 View）。
+	dc.OnOpen(func() {
+		p.post(func() {
+			if p.capabilityError(c, portalv1.Capability_CAPABILITY_SHELL) != 0 {
+				_ = dc.Close()
+				return
+			}
+			att, err := p.shells.Attach(c.id, id, rtc.NewSender(dc))
+			if err != nil {
+				_ = dc.Close()
+				return
+			}
+			dc.OnClose(att.Close)
+			in.set(att.Write)
+			if s := dc.ReadyState(); s == webrtc.DataChannelStateClosing || s == webrtc.DataChannelStateClosed {
+				att.Close()
+			}
+		})
+	})
 }

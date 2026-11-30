@@ -8,10 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"os/user"
-	"runtime"
 	"syscall"
 
 	"golang.org/x/term"
@@ -20,6 +18,7 @@ import (
 	"portal.vuiki.com/host/internal/i18n"
 	"portal.vuiki.com/host/internal/portal"
 	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
+	"portal.vuiki.com/host/internal/shell"
 	"portal.vuiki.com/host/internal/tui"
 )
 
@@ -88,7 +87,8 @@ func parseFlags() (*options, error) {
 }
 
 // capabilities 按 flag 与本机环境确定开放的 Capability，并给出被禁用的原因。
-func capabilities(o *options) (caps []portalv1.Capability, disabled []string) {
+// shellPath 是检测到的默认 shell，为空表示没有可用的 shell。
+func capabilities(o *options, shellPath string) (caps []portalv1.Capability, disabled []string) {
 	off := func(c portalv1.Capability, reason string) {
 		disabled = append(disabled, i18n.T("log.disabled", "Capability", tui.CapabilityName(c), "Reason", reason))
 	}
@@ -108,7 +108,7 @@ func capabilities(o *options) (caps []portalv1.Capability, disabled []string) {
 		off(portalv1.Capability_CAPABILITY_SHELL, byFlag("--no-shell"))
 	case o.root != "":
 		off(portalv1.Capability_CAPABILITY_SHELL, byFlag("--root"))
-	case !shellAvailable():
+	case shellPath == "":
 		off(portalv1.Capability_CAPABILITY_SHELL, i18n.T("reason.noShell"))
 	default:
 		caps = append(caps, portalv1.Capability_CAPABILITY_SHELL)
@@ -119,23 +119,6 @@ func capabilities(o *options) (caps []portalv1.Capability, disabled []string) {
 		caps = append(caps, portalv1.Capability_CAPABILITY_FILES)
 	}
 	return caps, disabled
-}
-
-// shellAvailable 检测默认 shell：$SHELL；Windows 上依次尝试 pwsh、powershell、cmd。
-func shellAvailable() bool {
-	candidates := []string{os.Getenv("SHELL"), "sh"}
-	if runtime.GOOS == "windows" {
-		candidates = []string{"pwsh", "powershell", "cmd"}
-	}
-	for _, c := range candidates {
-		if c == "" {
-			continue
-		}
-		if _, err := exec.LookPath(c); err == nil {
-			return true
-		}
-	}
-	return false
 }
 
 func fail(err error) int {
@@ -164,7 +147,8 @@ func run() int {
 			return fail(errors.New(i18n.T("err.root", "Dir", o.root)))
 		}
 	}
-	caps, disabled := capabilities(o)
+	shellPath, _ := shell.Detect()
+	caps, disabled := capabilities(o, shellPath)
 	access := portalv1.AccessLevel_ACCESS_LEVEL_FULL
 	if o.access == "view" {
 		access = portalv1.AccessLevel_ACCESS_LEVEL_VIEW
@@ -214,6 +198,7 @@ func run() int {
 		Approve:      o.approve,
 		OneTime:      o.oneTime,
 		JoinCode:     !o.noJoinCode,
+		Shell:        shellPath,
 	})
 
 	runCtx, cancel := context.WithCancel(ctx)

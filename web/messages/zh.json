@@ -81,5 +81,17 @@
   "closed_network": "无法连接",
   "closed_network_description": "请检查网络后重试。",
   "closed_connectionLost": "连接已断开",
-  "closed_connectionLost_description": "无法重新连接到 Host。"
+  "closed_connectionLost_description": "无法重新连接到 Host。",
+  "cancel": "取消",
+  "shell_new": "新建 Shell Session",
+  "shell_end": "结束 Shell Session",
+  "shell_end_title": "结束 {name}？",
+  "shell_end_description": "其中运行的程序会被终止，其他接入者也会随之断开。",
+  "shell_end_confirm": "结束",
+  "shell_empty": "还没有 Shell Session",
+  "shell_empty_description": "Shell Session 在你离开后继续运行，其他 Full 等级的人也可以接入。",
+  "shell_exited": "Shell Session 已退出（退出码 {code}）",
+  "shell_permission": "你没有使用 Shell 的权限。",
+  "shell_not_found": "该 Shell Session 已结束。",
+  "shell_request_failed": "操作失败，请重试。"
 }

@@ -1,0 +1,193 @@
+import type { ShellSession } from "@portal/proto/control";
+import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import { WebglAddon } from "@xterm/addon-webgl";
+import { type ITheme, Terminal } from "@xterm/xterm";
+import { useEffect, useRef } from "react";
+import { usePortal } from "@/components/portal-context";
+import { shellSessions } from "@/lib/portal/shell";
+
+// 最近一次测得的终端尺寸，新建 Shell Session 时作为初始尺寸。
+export const lastSize = { cols: 80, rows: 24 };
+
+const REPORT_DELAY_MS = 150;
+// shell:* 通道上单条消息的上限，两个方向相同。
+const MAX_CHUNK = 16 * 1024;
+const REATTACH_DELAY_MS = 1000;
+
+// xterm 只认 rgb/hex：把主题变量（oklch）画到 1×1 画布上读回。
+function themeColor(css: string): string {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return css;
+  ctx.fillStyle = css;
+  ctx.fillRect(0, 0, 1, 1);
+  const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+  return `rgba(${r}, ${g}, ${b}, ${(a ?? 255) / 255})`;
+}
+
+function terminalTheme(): ITheme {
+  const css = getComputedStyle(document.documentElement);
+  const v = (name: string) => css.getPropertyValue(name).trim();
+  const background = themeColor(v("--background"));
+  const foreground = themeColor(v("--foreground"));
+  return {
+    background,
+    foreground,
+    cursor: foreground,
+    cursorAccent: background,
+    selectionBackground: themeColor(
+      `color-mix(in oklch, ${v("--foreground")} 25%, transparent)`,
+    ),
+  };
+}
+
+// 接入一个 Shell Session 的终端：先回放 Host 的回滚缓冲，再接实时输出。
+// 显示尺寸取本机可容纳的尺寸与 Shell Session 当前尺寸（所有接入者的最小值）中的较小者。
+export function ShellTerminal({ session }: { session: ShellSession }) {
+  const { client, state } = usePortal();
+  const store = shellSessions(client);
+  const container = useRef<HTMLDivElement>(null);
+  const terminal = useRef<{ term: Terminal; fit: FitAddon } | null>(null);
+  const sessionSize = useRef({ cols: session.cols, rows: session.rows });
+  // 调整显示尺寸，并在本机尺寸变化时上报（防抖）。force 用于重新接入后补报。
+  const layout = useRef<(force?: boolean) => void>(() => {});
+  const connected = state.rtc === "connected";
+  const sessionId = session.id;
+
+  // 终端实例随 Shell Session 创建与销毁。
+  useEffect(() => {
+    const el = container.current!;
+    const term = new Terminal({
+      cursorBlink: true,
+      fontFamily: getComputedStyle(el).fontFamily,
+      fontSize: 13,
+      scrollback: 10_000,
+      theme: terminalTheme(),
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.loadAddon(new WebLinksAddon());
+    term.open(el);
+    try {
+      const webgl = new WebglAddon();
+      webgl.onContextLoss(() => webgl.dispose());
+      term.loadAddon(webgl);
+    } catch {
+      // 没有 WebGL 时使用默认渲染器。
+    }
+    terminal.current = { term, fit };
+
+    let reported = "";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    layout.current = (force = false) => {
+      const proposed = fit.proposeDimensions();
+      if (!proposed || !proposed.cols || !proposed.rows) return;
+      const own = {
+        cols: Math.max(2, proposed.cols),
+        rows: Math.max(1, proposed.rows),
+      };
+      Object.assign(lastSize, own);
+      const host = sessionSize.current;
+      const cols = host.cols ? Math.min(own.cols, host.cols) : own.cols;
+      const rows = host.rows ? Math.min(own.rows, host.rows) : own.rows;
+      if (cols !== term.cols || rows !== term.rows) term.resize(cols, rows);
+      const key = `${own.cols}x${own.rows}`;
+      if (!force && key === reported) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        reported = key;
+        store.resize(sessionId, own.cols, own.rows);
+      }, REPORT_DELAY_MS);
+    };
+    const observer = new ResizeObserver(() => layout.current());
+    observer.observe(el);
+    // 深色模式切换时更新配色。
+    const themeObserver = new MutationObserver(() => {
+      term.options.theme = terminalTheme();
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class"],
+    });
+    term.focus();
+    return () => {
+      clearTimeout(timer);
+      observer.disconnect();
+      themeObserver.disconnect();
+      layout.current = () => {};
+      terminal.current = null;
+      term.dispose();
+    };
+  }, [sessionId, store]);
+
+  // Host 推送的尺寸变化。
+  useEffect(() => {
+    sessionSize.current = { cols: session.cols, rows: session.rows };
+    layout.current();
+  }, [session.cols, session.rows]);
+
+  // shell:<id> 通道：P2P 连通时接入，续连后重新接入。
+  useEffect(() => {
+    const t = terminal.current;
+    if (!connected || !t) return;
+    const { term } = t;
+    const encoder = new TextEncoder();
+    let disposed = false;
+    let dc: RTCDataChannel | null = null;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+
+    const attach = () => {
+      const ch = client.openChannel(`shell:${sessionId}`);
+      if (!ch) return;
+      dc = ch;
+      ch.addEventListener("open", () => {
+        // 回放的是完整的回滚缓冲：先清掉上一次接入时的内容。
+        term.reset();
+        layout.current(true);
+      });
+      ch.addEventListener("message", (e) => {
+        if (e.data instanceof ArrayBuffer) term.write(new Uint8Array(e.data));
+      });
+      ch.addEventListener("close", () => {
+        if (disposed || dc !== ch) return;
+        dc = null;
+        // Host 关闭了通道（输出积压、权限变化或会话结束）：会话仍在就重新接入。
+        retry = setTimeout(() => {
+          const exists = store
+            .getSnapshot()
+            .sessions.some((s) => s.id === sessionId);
+          if (!disposed && exists) attach();
+        }, REATTACH_DELAY_MS);
+      });
+    };
+    // 大段粘贴按 MAX_CHUNK 切开：浏览器对单条消息的大小有限制（docs/protocol.md §6）。
+    const send = (b: Uint8Array<ArrayBuffer>) => {
+      if (dc?.readyState !== "open") return;
+      for (let i = 0; i < b.length; i += MAX_CHUNK) {
+        dc.send(b.subarray(i, i + MAX_CHUNK));
+      }
+    };
+    const onData = term.onData((d) => send(encoder.encode(d)));
+    const onBinary = term.onBinary((d) =>
+      send(Uint8Array.from(d, (ch) => ch.charCodeAt(0) & 0xff)),
+    );
+    attach();
+    return () => {
+      disposed = true;
+      clearTimeout(retry);
+      onData.dispose();
+      onBinary.dispose();
+      dc?.close();
+    };
+  }, [connected, sessionId, client, store]);
+
+  return (
+    <div className="relative min-h-0 flex-1 bg-background">
+      <div className="absolute inset-0 p-2 font-mono">
+        <div ref={container} className="size-full" />
+      </div>
+    </div>
+  );
+}

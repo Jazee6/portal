@@ -12,6 +12,10 @@ import {
 } from "@portal/proto/beacon";
 import { AccessLevel, Capability, ErrorCode } from "@portal/proto/common";
 import {
+  ControlHostMessageSchema,
+  ControlRequestSchema,
+} from "@portal/proto/control";
+import {
   HelloReplySchema,
   HelloSchema,
   JoinGrantSchema,
@@ -35,6 +39,7 @@ import {
   type Session,
 } from "./crypto";
 import { type Options, PortalClient, type State } from "./client";
+import { ShellSessions } from "./shell";
 import * as storage from "./storage";
 
 class MemoryStorage {
@@ -508,5 +513,215 @@ describe("Join Code", () => {
     } finally {
       FakeSocket.prototype.send = send;
     }
+  });
+});
+
+// ===== control 请求与 Shell Session 列表 =====
+
+class FakeChannel {
+  readyState: RTCDataChannelState = "open";
+  binaryType = "";
+  sent: Uint8Array[] = [];
+  private listeners: Record<string, ((e: unknown) => void)[]> = {};
+  constructor(readonly label: string) {}
+  addEventListener(type: string, l: (e: unknown) => void) {
+    (this.listeners[type] ??= []).push(l);
+  }
+  send(b: Uint8Array) {
+    this.sent.push(b);
+  }
+  emit(type: string, e: unknown = {}) {
+    for (const l of this.listeners[type] ?? []) l(e);
+  }
+  // Host → Controller
+  host(message: MessageInitShape<typeof ControlHostMessageSchema>["message"]) {
+    const b = toBinary(
+      ControlHostMessageSchema,
+      create(ControlHostMessageSchema, { message }),
+    );
+    this.emit("message", { data: copy(b).buffer });
+  }
+  lastRequest() {
+    return fromBinary(ControlRequestSchema, this.sent.at(-1)!);
+  }
+}
+
+let peers: FakePeer[];
+
+class FakePeer {
+  ondatachannel: ((e: { channel: FakeChannel }) => void) | null = null;
+  onicecandidate = null;
+  onconnectionstatechange: (() => void) | null = null;
+  connectionState = "new";
+  created: FakeChannel[] = [];
+  constructor() {
+    peers.push(this);
+  }
+  setConfiguration() {}
+  close() {}
+  async getStats() {
+    return new Map();
+  }
+  createDataChannel(label: string) {
+    const ch = new FakeChannel(label);
+    this.created.push(ch);
+    return ch;
+  }
+}
+
+// 进入并建立 control 通道。
+async function connectControl() {
+  peers = [];
+  storeLink(host.portalKey);
+  const client = newClient({
+    env: {
+      WebSocket: FakeSocket as unknown as typeof WebSocket,
+      RTCPeerConnection: FakePeer as unknown as typeof RTCPeerConnection,
+    },
+  });
+  client.enter("Alice");
+  await until(client, (s) => s.phase === "admitted");
+  sockets[0]!.deliver({ case: "iceServers", value: { servers: [] } });
+  await vi.waitFor(() => expect(peers.length).toBe(1));
+  const control = new FakeChannel("control");
+  peers[0]!.ondatachannel!({ channel: control });
+  await until(client, (s) => s.phase === "admitted" && s.rtc === "connected");
+  return { client, control, peer: peers[0]! };
+}
+
+describe("control 请求", () => {
+  test("按 id 对应响应，Host 的错误作为响应返回", async () => {
+    const { client, control } = await connectControl();
+    const a = client.request({
+      request: { case: "listShellSessions", value: {} },
+    });
+    const idA = control.lastRequest().id;
+    const b = client.request({
+      request: { case: "endShellSession", value: { sessionId: "x" } },
+    });
+    const idB = control.lastRequest().id;
+    expect(idA).not.toBe(idB);
+    // 乱序响应。
+    control.host({
+      case: "response",
+      value: {
+        id: idB,
+        result: { case: "error", value: { code: ErrorCode.NOT_FOUND } },
+      },
+    });
+    control.host({
+      case: "response",
+      value: { id: idA, result: { case: "shellSessions", value: {} } },
+    });
+    expect((await a).result.case).toBe("shellSessions");
+    const rb = await b;
+    expect(rb.result.case === "error" && rb.result.value.code).toBe(
+      ErrorCode.NOT_FOUND,
+    );
+    client.dispose();
+  });
+
+  test("超时与断线时 reject", async () => {
+    const { client, control } = await connectControl();
+    await expect(
+      client.request({ request: { case: "listShellSessions", value: {} } }, 20),
+    ).rejects.toMatchObject({ reason: "timeout" });
+    const pending = client.request({
+      request: { case: "listShellSessions", value: {} },
+    });
+    control.readyState = "closed";
+    control.emit("close");
+    await expect(pending).rejects.toMatchObject({ reason: "disconnected" });
+    await expect(
+      client.request({ request: { case: "listShellSessions", value: {} } }),
+    ).rejects.toMatchObject({ reason: "disconnected" });
+    client.dispose();
+  });
+
+  test("openChannel 只在 P2P 连通时可用", async () => {
+    const { client, peer } = await connectControl();
+    const dc = client.openChannel("shell:abc");
+    expect(dc?.label).toBe("shell:abc");
+    expect(dc?.binaryType).toBe("arraybuffer");
+    expect(peer.created).toHaveLength(1);
+    client.dispose();
+    expect(newClient().openChannel("shell:abc")).toBeNull();
+  });
+});
+
+describe("ShellSessions", () => {
+  test("连通后拉取列表，跟随推送更新", async () => {
+    const { client, control } = await connectControl();
+    const store = new ShellSessions(client);
+    expect(store.getSnapshot().loaded).toBe(false);
+    const list = control.lastRequest();
+    expect(list.request.case).toBe("listShellSessions");
+    control.host({
+      case: "response",
+      value: {
+        id: list.id,
+        result: {
+          case: "shellSessions",
+          value: { sessions: [{ id: "s1", shell: "zsh", cols: 80, rows: 24 }] },
+        },
+      },
+    });
+    await vi.waitFor(() => expect(store.getSnapshot().loaded).toBe(true));
+    expect(store.getSnapshot().sessions.map((s) => s.id)).toEqual(["s1"]);
+
+    // 创建：响应先于 ShellSessionsChanged 到达时也立即出现在列表中。
+    const created = store.create(100, 30);
+    const req = control.lastRequest();
+    expect(
+      req.request.case === "createShellSession" && req.request.value,
+    ).toMatchObject({ cols: 100, rows: 30 });
+    control.host({
+      case: "response",
+      value: {
+        id: req.id,
+        result: { case: "shellSession", value: { id: "s2", shell: "zsh" } },
+      },
+    });
+    expect((await created).id).toBe("s2");
+    expect(store.getSnapshot().sessions.map((s) => s.id)).toEqual(["s1", "s2"]);
+
+    // 退出：从列表移除并通知。
+    const exits: [string, number][] = [];
+    store.onExit((id, code) => exits.push([id, code]));
+    control.host({
+      case: "event",
+      value: {
+        event: {
+          case: "shellSessionExited",
+          value: { sessionId: "s1", exitCode: 3 },
+        },
+      },
+    });
+    expect(exits).toEqual([["s1", 3]]);
+    expect(store.getSnapshot().sessions.map((s) => s.id)).toEqual(["s2"]);
+
+    control.host({
+      case: "event",
+      value: {
+        event: {
+          case: "shellSessionsChanged",
+          value: { sessions: [{ id: "s2", shell: "zsh", attached: 2 }] },
+        },
+      },
+    });
+    expect(store.getSnapshot().sessions[0]?.attached).toBe(2);
+
+    // Host 拒绝：ShellError 带上错误码。
+    const ended = store.end("s9");
+    const endReq = control.lastRequest();
+    control.host({
+      case: "response",
+      value: {
+        id: endReq.id,
+        result: { case: "error", value: { code: ErrorCode.NOT_FOUND } },
+      },
+    });
+    await expect(ended).rejects.toMatchObject({ code: ErrorCode.NOT_FOUND });
+    client.dispose();
   });
 });

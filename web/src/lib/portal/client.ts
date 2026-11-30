@@ -17,6 +17,7 @@ import { AccessLevel, type Capability, ErrorCode } from "@portal/proto/common";
 import {
   ControlHostMessageSchema,
   ControlRequestSchema,
+  type ControlResponse,
 } from "@portal/proto/control";
 import {
   PROTOCOL_MAJOR,
@@ -114,6 +115,25 @@ type ControlListener = (
 ) => void;
 
 const RESUME_WINDOW_MS = 60_000;
+const REQUEST_TIMEOUT_MS = 10_000;
+
+// control 请求没有得到响应：超时，或连接在响应之前断开。
+export class RequestError extends Error {
+  constructor(readonly reason: "timeout" | "disconnected") {
+    super(`control request ${reason}`);
+    this.name = "RequestError";
+  }
+}
+
+interface ControlRequestInit {
+  request: MessageInitShape<typeof ControlRequestSchema>["request"];
+}
+
+interface PendingRequest {
+  resolve: (r: ControlResponse) => void;
+  reject: (e: RequestError) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
 
 function defaultEnv(): Env {
   return {
@@ -173,6 +193,8 @@ export class PortalClient {
   // WebRTC。
   private pc: RTCPeerConnection | null = null;
   private control: RTCDataChannel | null = null;
+  private nextRequestId = 1;
+  private requests = new Map<number, PendingRequest>();
   private iceServers: IceServers | null = null;
   private earlySignals: SignalMessage[] = [];
   private remoteCandidates: RTCIceCandidateInit[] = [];
@@ -675,18 +697,66 @@ export class PortalClient {
       ) {
         this.patchAdmitted({ access: m.message.value.event.value.accessLevel });
       }
+      if (m.message.case === "response") {
+        const r = m.message.value;
+        const pending = this.requests.get(r.id);
+        if (pending) {
+          this.requests.delete(r.id);
+          clearTimeout(pending.timer);
+          pending.resolve(r);
+        }
+      }
       for (const l of this.controlListeners) l(m);
     });
     if (dc.readyState === "open") opened();
   }
 
-  // control 通道上的请求（Shell 等在后续章节使用）。
-  sendControl(request: MessageInitShape<typeof ControlRequestSchema>): boolean {
-    if (this.control?.readyState !== "open") return false;
-    this.control.send(
-      toBinary(ControlRequestSchema, create(ControlRequestSchema, request)),
-    );
-    return true;
+  // 在 control 通道上发送请求，按 id 等待响应。Host 返回的错误也作为响应交给调用方；
+  // 只有超时或断线才 reject（RequestError）。
+  request(
+    request: ControlRequestInit,
+    timeoutMs = REQUEST_TIMEOUT_MS,
+  ): Promise<ControlResponse> {
+    const dc = this.control;
+    if (dc?.readyState !== "open") {
+      return Promise.reject(new RequestError("disconnected"));
+    }
+    const id = this.nextRequestId;
+    this.nextRequestId = id >= 0xffff_ffff ? 1 : id + 1;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.requests.delete(id);
+        reject(new RequestError("timeout"));
+      }, timeoutMs);
+      this.requests.set(id, { resolve, reject, timer });
+      try {
+        dc.send(
+          toBinary(
+            ControlRequestSchema,
+            create(ControlRequestSchema, { id, request: request.request }),
+          ),
+        );
+      } catch {
+        this.requests.delete(id);
+        clearTimeout(timer);
+        reject(new RequestError("disconnected"));
+      }
+    });
+  }
+
+  // 打开一条由 Controller 创建的 DataChannel（shell:<id>、fs、file:<id>）。
+  // Host 的 offer 已包含 application 段，无需重新协商。P2P 未连通时返回 null。
+  openChannel(label: string): RTCDataChannel | null {
+    if (
+      !this.pc ||
+      this.state.phase !== "admitted" ||
+      this.state.rtc !== "connected"
+    ) {
+      return null;
+    }
+    const dc = this.pc.createDataChannel(label, { ordered: true });
+    dc.binaryType = "arraybuffer";
+    return dc;
   }
 
   private async onRtcSignal(m: SignalMessage) {
@@ -810,6 +880,12 @@ export class PortalClient {
     const pc = this.pc;
     this.pc = null;
     this.control = null;
+    const requests = [...this.requests.values()];
+    this.requests.clear();
+    for (const r of requests) {
+      clearTimeout(r.timer);
+      r.reject(new RequestError("disconnected"));
+    }
     this.earlySignals = [];
     this.remoteCandidates = [];
     pc?.close();

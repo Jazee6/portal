@@ -16,6 +16,7 @@ import (
 	"portal.vuiki.com/host/internal/crypto"
 	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
 	"portal.vuiki.com/host/internal/rtc"
+	"portal.vuiki.com/host/internal/shell"
 )
 
 // Protocol 是 Host 实现的协议版本。
@@ -40,6 +41,8 @@ type Config struct {
 	Approve  bool
 	OneTime  bool
 	JoinCode bool
+	// Shell 是 Shell Session 启动的 shell 路径（见 shell.Detect）。
+	Shell string
 
 	// 以下可选，零值取默认。
 	ApprovalTimeout time.Duration // 60 秒
@@ -68,6 +71,7 @@ type Portal struct {
 	online bool
 	ice    *portalv1.IceServers
 	join   joinState
+	shells *shell.Manager
 }
 
 type resumeEntry struct {
@@ -101,6 +105,11 @@ func New(cfg Config) *Portal {
 		seenHello:   map[string]bool{},
 	}
 	p.join.enabled = cfg.JoinCode
+	p.shells = shell.NewManager(shell.Options{
+		Shell:    cfg.Shell,
+		OnChange: func() { p.post(p.onShellsChanged) },
+		OnExit:   func(id string, code int) { p.post(func() { p.onShellExited(id, code) }) },
+	})
 	return p
 }
 
@@ -200,12 +209,14 @@ func (p *Portal) shutdown() {
 	}
 }
 
+// closeAll 关闭所有连接并结束所有 Shell Session。
 func (p *Portal) closeAll() {
 	for _, c := range p.controllers {
 		if c.peer != nil {
 			c.peer.Close()
 		}
 	}
+	p.shells.Close()
 }
 
 func (p *Portal) onBeacon(e beacon.Event) error {
@@ -303,6 +314,7 @@ func (p *Portal) remove(id string) *controller {
 	if c.peer != nil {
 		c.peer.Close()
 	}
+	p.shells.DetachController(id)
 	delete(p.controllers, id)
 	p.order = slices.DeleteFunc(p.order, func(x string) bool { return x == id })
 	p.approvals = slices.DeleteFunc(p.approvals, func(x string) bool { return x == id })
@@ -371,6 +383,8 @@ func (p *Portal) toggleAccess(id string) {
 	}
 	if c.access == portalv1.AccessLevel_ACCESS_LEVEL_FULL {
 		c.access = portalv1.AccessLevel_ACCESS_LEVEL_VIEW
+		// Shell 只对 Full 开放：关闭它已接入的 shell:* 通道。
+		p.shells.DetachController(id)
 	} else {
 		c.access = portalv1.AccessLevel_ACCESS_LEVEL_FULL
 	}
