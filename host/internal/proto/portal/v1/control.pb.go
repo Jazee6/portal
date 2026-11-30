@@ -1290,9 +1290,11 @@ type DriverChanged struct {
 	DriverDisplayName string `protobuf:"bytes,2,opt,name=driver_display_name,json=driverDisplayName,proto3" json:"driver_display_name,omitempty"`
 	HasDriver         bool   `protobuf:"varint,3,opt,name=has_driver,json=hasDriver,proto3" json:"has_driver,omitempty"`
 	// Host 已收回并锁定输入权：申请只能由 Host 分配。
-	HostLocked    bool `protobuf:"varint,4,opt,name=host_locked,json=hostLocked,proto3" json:"host_locked,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	HostLocked bool `protobuf:"varint,4,opt,name=host_locked,json=hostLocked,proto3" json:"host_locked,omitempty"`
+	// Host 无法注入输入（如 macOS 未授予辅助功能权限）：Driver 只能观看。授权后 Host 重新推送。
+	InputUnavailable bool `protobuf:"varint,5,opt,name=input_unavailable,json=inputUnavailable,proto3" json:"input_unavailable,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *DriverChanged) Reset() {
@@ -1349,6 +1351,13 @@ func (x *DriverChanged) GetHasDriver() bool {
 func (x *DriverChanged) GetHostLocked() bool {
 	if x != nil {
 		return x.HostLocked
+	}
+	return false
+}
+
+func (x *DriverChanged) GetInputUnavailable() bool {
+	if x != nil {
+		return x.InputUnavailable
 	}
 	return false
 }
@@ -1483,14 +1492,15 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"display_id\x18\x01 \x01(\tR\tdisplayId\"\x0f\n" +
 	"\rRequestDriver\"9\n" +
 	"\rReleaseDriver\x12(\n" +
-	"\x10to_controller_id\x18\x01 \x01(\tR\x0etoControllerId\"\x91\x01\n" +
+	"\x10to_controller_id\x18\x01 \x01(\tR\x0etoControllerId\"\xbe\x01\n" +
 	"\rDriverChanged\x12\x10\n" +
 	"\x03you\x18\x01 \x01(\bR\x03you\x12.\n" +
 	"\x13driver_display_name\x18\x02 \x01(\tR\x11driverDisplayName\x12\x1d\n" +
 	"\n" +
 	"has_driver\x18\x03 \x01(\bR\thasDriver\x12\x1f\n" +
 	"\vhost_locked\x18\x04 \x01(\bR\n" +
-	"hostLocked\"Y\n" +
+	"hostLocked\x12+\n" +
+	"\x11input_unavailable\x18\x05 \x01(\bR\x10inputUnavailable\"Y\n" +
 	"\x0fDriverRequested\x12#\n" +
 	"\rcontroller_id\x18\x01 \x01(\tR\fcontrollerId\x12!\n" +
 	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayNameB\x9b\x01\n" +

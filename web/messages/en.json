@@ -162,5 +162,6 @@
   "desktop_no_display": "No display available",
   "desktop_no_display_description": "The Host has no display to share right now.",
   "desktop_unsupported": "This browser can't play the remote desktop",
-  "desktop_unsupported_description": "It doesn't support H.264 video. Try the latest Chrome, Edge, Safari or Firefox."
+  "desktop_unsupported_description": "It doesn't support H.264 video. Try the latest Chrome, Edge, Safari or Firefox.",
+  "desktop_input_unavailable": "Host hasn't allowed input"
 }

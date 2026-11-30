@@ -251,6 +251,14 @@ func (m *model) View() tea.View {
 	if v.Access == portalv1.AccessLevel_ACCESS_LEVEL_FULL && !v.Approve {
 		line(warn.Render("! " + i18n.T("warn.full", "User", m.opts.User)))
 	}
+	if m.desktop() {
+		switch v.Input {
+		case portal.InputNoPermission:
+			line(warn.Render("! " + i18n.T("warn.inputPermission")))
+		case portal.InputUnsupported:
+			line(warn.Render("! " + i18n.T("warn.inputUnsupported")))
+		}
+	}
 	line("")
 
 	if len(v.Approvals) > 0 {

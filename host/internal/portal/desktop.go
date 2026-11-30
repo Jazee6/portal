@@ -56,6 +56,7 @@ func (p *Portal) setDriver(c *controller) {
 	p.driver.token = token
 	p.driver.gen++
 	p.driver.requests = nil
+	p.syncInput()
 	p.broadcastDriver()
 	p.publish(nil)
 }
@@ -64,7 +65,10 @@ func (p *Portal) setDriver(c *controller) {
 func (p *Portal) isRequesting(c *controller) bool { return slices.Contains(p.driver.requests, c.id) }
 
 func (p *Portal) driverMessage(c *controller) *portalv1.ControlHostMessage {
-	m := &portalv1.DriverChanged{HasDriver: p.driver.token != "", You: p.isDriver(c), HostLocked: p.driver.locked}
+	m := &portalv1.DriverChanged{
+		HasDriver: p.driver.token != "", You: p.isDriver(c), HostLocked: p.driver.locked,
+		InputUnavailable: p.inputStatus() != InputReady,
+	}
 	if e, ok := p.resume[p.driver.token]; ok {
 		m.DriverDisplayName = e.displayName
 	}
@@ -87,6 +91,7 @@ func (p *Portal) onAdmittedDriver(c *controller) {
 	switch {
 	case p.isDriver(c):
 		p.driver.gen++
+		p.syncInput()
 	case p.driver.token == "" && !p.driver.locked && c.access == portalv1.AccessLevel_ACCESS_LEVEL_FULL:
 		p.setDriver(c)
 	}
@@ -236,6 +241,7 @@ func (p *Portal) watch(c *controller, displayID string) error {
 		p.desktop.Detach(c.watching, w)
 	}
 	c.watching = displayID
+	p.syncInput()
 	return nil
 }
 
@@ -247,4 +253,5 @@ func (p *Portal) unwatch(c *controller) {
 		p.desktop.Detach(c.watching, c.peer.Video())
 	}
 	c.watching = ""
+	p.syncInput()
 }

@@ -49,6 +49,8 @@ type Config struct {
 	FS *files.FS
 	// Desktop 是本机的采集编码实现；Capabilities 含 Desktop 时必须提供。
 	Desktop desktop.Source
+	// Input 是本机的输入注入实现；为 nil 时 Driver 只能观看。
+	Input desktop.Input
 
 	// 以下可选，零值取默认。
 	ApprovalTimeout time.Duration // 60 秒
@@ -82,6 +84,7 @@ type Portal struct {
 	files   *files.Service
 	desktop *desktop.Hub
 	driver  driverState
+	input   inputState
 }
 
 type resumeEntry struct {
@@ -128,6 +131,9 @@ func New(cfg Config) *Portal {
 	p.files = files.New(files.Options{FS: cfg.FS})
 	if cfg.Desktop != nil {
 		p.desktop = desktop.NewHub(cfg.Desktop)
+		if cfg.Input != nil {
+			p.input.queue = make(chan func(desktop.Input), inputQueueSize)
+		}
 	}
 	p.shells = shell.NewManager(shell.Options{
 		Shell:    cfg.Shell,
@@ -164,6 +170,7 @@ func (p *Portal) Run(ctx context.Context) error {
 	defer cancel()
 	p.ctx = runCtx
 	defer close(p.updates)
+	p.startInput(runCtx)
 	p.publish(nil)
 	events := p.cfg.Beacon.Events()
 	for {
@@ -355,6 +362,7 @@ func (p *Portal) remove(id string) *controller {
 		p.resume[string(c.resumeToken)] = e
 	}
 	p.onRemovedDriver(c)
+	p.syncInput()
 	return c
 }
 

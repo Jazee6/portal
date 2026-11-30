@@ -85,6 +85,8 @@ type View struct {
 	OneTime      bool
 	// DriverLocked：Host 已收回并锁定输入权。
 	DriverLocked bool
+	// Input 是 Host 能否注入 Driver 的输入（Desktop 开放时才有意义）。
+	Input InputStatus
 	// Controllers 是已接纳的 Controller，按进入顺序。
 	Controllers []ControllerView
 	// Approvals 是等待 Approval 的 Controller，按到达顺序。
@@ -122,6 +124,7 @@ func (p *Portal) view() View {
 		Approve:      p.cfg.Approve,
 		OneTime:      p.cfg.OneTime,
 		DriverLocked: p.driver.locked,
+		Input:        p.inputStatus(),
 	}
 	switch {
 	case !p.join.enabled:

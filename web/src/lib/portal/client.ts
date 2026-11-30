@@ -84,6 +84,8 @@ export interface DriverState {
   name: string;
   // Host 已收回并锁定输入权，申请只能由 Host 分配。
   hostLocked: boolean;
+  // Host 无法注入输入（如 macOS 未授予辅助功能权限），Driver 只能观看。
+  inputUnavailable: boolean;
 }
 
 export type State =
@@ -724,6 +726,7 @@ export class PortalClient {
               hasDriver: ev.value.hasDriver,
               name: ev.value.driverDisplayName,
               hostLocked: ev.value.hostLocked,
+              inputUnavailable: ev.value.inputUnavailable,
             },
           });
         }
@@ -775,9 +778,12 @@ export class PortalClient {
     });
   }
 
-  // 打开一条由 Controller 创建的 DataChannel（shell:<id>、fs、file:<id>）。
+  // 打开一条由 Controller 创建的 DataChannel（shell:<id>、fs、file:<id>、input、pointer），默认可靠有序。
   // Host 的 offer 已包含 application 段，无需重新协商。P2P 未连通时返回 null。
-  openChannel(label: string): RTCDataChannel | null {
+  openChannel(
+    label: string,
+    init: RTCDataChannelInit = { ordered: true },
+  ): RTCDataChannel | null {
     if (
       !this.pc ||
       this.state.phase !== "admitted" ||
@@ -785,7 +791,7 @@ export class PortalClient {
     ) {
       return null;
     }
-    const dc = this.pc.createDataChannel(label, { ordered: true });
+    const dc = this.pc.createDataChannel(label, init);
     dc.binaryType = "arraybuffer";
     return dc;
   }

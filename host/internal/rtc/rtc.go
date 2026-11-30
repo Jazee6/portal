@@ -1,5 +1,5 @@
 // Package rtc 管理每个 Controller 的 WebRTC PeerConnection。Host 是 offerer，并创建 control DataChannel；
-// 其余 DataChannel（fs、shell:<id>、file:<id>）由 Controller 创建。
+// 其余 DataChannel（fs、shell:<id>、file:<id>、input、pointer）由 Controller 创建。
 package rtc
 
 import (

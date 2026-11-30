@@ -1,0 +1,70 @@
+syntax = "proto3";
+
+package portal.v1;
+
+// Desktop 输入：由 Controller 在成为 Driver 后打开两条 DataChannel，不再是 Driver 时关闭。
+//   - `pointer`（无序、maxRetransmits=0）：PointerMove，丢包无害。
+//   - `input`（可靠、有序）：InputEvent。按键、鼠标按键与滚轮都带绝对坐标，不依赖 `pointer` 的顺序。
+// 只有 Full 等级能打开这两条通道；Host 只注入当前 Driver 的输入，其余静默丢弃。
+// 坐标是相对该 Controller 正在观看的显示器（WatchDisplay）的归一化值 [0,1]，(0,0) 为左上角；
+// 没有在观看时，带坐标的输入被丢弃。
+// Driver 变化、断线、被踢出、降为 View、`input` 通道关闭或收到 ReleaseAll 时，Host 释放所有按下的键和鼠标按键。
+
+message PointerMove {
+  // 每条通道从 1 开始递增；Host 丢弃不比已收到的更新的消息（通道无序）。
+  uint32 seq = 1;
+  float x = 2;
+  float y = 3;
+}
+
+message InputEvent {
+  oneof event {
+    KeyEvent key = 1;
+    MouseButtonEvent button = 2;
+    WheelEvent wheel = 3;
+    TextInput text = 4;
+    ReleaseAll release_all = 5;
+  }
+}
+
+// 物理键，code 为 KeyboardEvent.code（如 "KeyA"、"ShiftLeft"）；Host 不认识的 code 被忽略。
+// 修饰键按原样发送，不做 Ctrl 与 Cmd 之间的映射。
+message KeyEvent {
+  string code = 1;
+  bool down = 2;
+  // 按住不放时浏览器产生的重复按下。
+  bool repeat = 3;
+}
+
+enum MouseButton {
+  MOUSE_BUTTON_UNSPECIFIED = 0;
+  MOUSE_BUTTON_LEFT = 1;
+  MOUSE_BUTTON_MIDDLE = 2;
+  MOUSE_BUTTON_RIGHT = 3;
+  MOUSE_BUTTON_BACK = 4;
+  MOUSE_BUTTON_FORWARD = 5;
+}
+
+// 双击由 Host 按两次按下的间隔与距离识别。
+message MouseButtonEvent {
+  MouseButton button = 1;
+  bool down = 2;
+  float x = 3;
+  float y = 4;
+}
+
+// 滚动量为 CSS 像素，向右、向下为正（与 WheelEvent.deltaX / deltaY 相同）。
+message WheelEvent {
+  float x = 1;
+  float y = 2;
+  float dx = 3;
+  float dy = 4;
+}
+
+// 输入法组合完成后的文本，直接作为字符输入，不经过键码映射。
+message TextInput {
+  string text = 1;
+}
+
+// 释放所有按下的键和鼠标按键（页面失焦、切到后台时发送）。
+message ReleaseAll {}

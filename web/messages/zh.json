@@ -162,5 +162,6 @@
   "desktop_no_display": "没有可用的显示器",
   "desktop_no_display_description": "Host 当前没有可以共享的显示器。",
   "desktop_unsupported": "浏览器无法播放远程桌面",
-  "desktop_unsupported_description": "当前浏览器不支持 H.264 视频，请换用最新的 Chrome、Edge、Safari 或 Firefox。"
+  "desktop_unsupported_description": "当前浏览器不支持 H.264 视频，请换用最新的 Chrome、Edge、Safari 或 Firefox。",
+  "desktop_input_unavailable": "Host 未授权输入"
 }

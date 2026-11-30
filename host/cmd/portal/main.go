@@ -162,6 +162,11 @@ func run() int {
 	}
 	shellPath, _ := shell.Detect()
 	caps, desktopSrc, disabled := capabilities(o, shellPath)
+	var input desktop.Input
+	if desktopSrc != nil {
+		// 没有辅助功能权限时触发系统授权提示；Desktop 仍可观看，授权后输入自动生效。
+		input, _ = desktop.NewInput()
+	}
 	access := portalv1.AccessLevel_ACCESS_LEVEL_FULL
 	if o.access == "view" {
 		access = portalv1.AccessLevel_ACCESS_LEVEL_VIEW
@@ -214,6 +219,7 @@ func run() int {
 		Shell:        shellPath,
 		FS:           fsys,
 		Desktop:      desktopSrc,
+		Input:        input,
 	})
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -233,6 +239,12 @@ func run() int {
 	} else {
 		for _, d := range disabled {
 			fmt.Println(d)
+		}
+		switch {
+		case desktopSrc != nil && input == nil:
+			fmt.Println(i18n.T("warn.inputUnsupported"))
+		case input != nil && !input.Ready():
+			fmt.Println(i18n.T("warn.inputPermission"))
 		}
 		go tui.RunLog(os.Stdout, p.Updates())
 	}

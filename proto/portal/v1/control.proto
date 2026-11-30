@@ -143,6 +143,8 @@ message DriverChanged {
   bool has_driver = 3;
   // Host 已收回并锁定输入权：申请只能由 Host 分配。
   bool host_locked = 4;
+  // Host 无法注入输入（如 macOS 未授予辅助功能权限）：Driver 只能观看。授权后 Host 重新推送。
+  bool input_unavailable = 5;
 }
 
 // 推送给当前 Driver：有人申请输入权。

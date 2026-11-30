@@ -90,5 +90,7 @@
   "tag.requesting": "requesting",
   "driver.locked": "You took back input control and locked it",
   "reason.screenPermission": "needs Screen Recording permission: allow this terminal in System Settings → Privacy & Security → Screen & System Audio Recording, then restart the terminal",
-  "reason.desktopUnsupported": "not supported on this platform yet"
+  "reason.desktopUnsupported": "not supported on this platform yet",
+  "warn.inputPermission": "Controllers can only watch: allow this terminal in System Settings → Privacy & Security → Accessibility. No restart needed.",
+  "warn.inputUnsupported": "Controllers can only watch: input isn't supported on this machine."
 }

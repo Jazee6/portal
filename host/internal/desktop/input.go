@@ -1,0 +1,29 @@
+package desktop
+
+// Button 是鼠标按键。
+type Button int
+
+const (
+	ButtonLeft Button = iota + 1
+	ButtonMiddle
+	ButtonRight
+	ButtonBack
+	ButtonForward
+)
+
+// Input 是平台的输入注入实现。除 Ready 外，方法只在一个 goroutine 上串行调用。
+// 坐标是相对显示器 display 的归一化值 [0,1]，由实现换算成系统坐标（处理 HiDPI 缩放与多显示器排布）。
+type Input interface {
+	// Ready 报告当前能否注入（如 macOS 已授予辅助功能权限）。可在任意 goroutine 上调用。
+	Ready() bool
+	Move(display string, x, y float64)
+	Button(display string, x, y float64, b Button, down bool)
+	// Wheel 滚动，dx、dy 为像素，向右、向下为正。
+	Wheel(display string, x, y, dx, dy float64)
+	// Key 按下或松开一个物理键，code 为 KeyboardEvent.code；不认识的 code 被忽略。
+	Key(code string, down, repeat bool)
+	// Text 直接输入文本（输入法组合结果）。
+	Text(s string)
+	// ReleaseAll 松开所有按下的键和鼠标按键。
+	ReleaseAll()
+}

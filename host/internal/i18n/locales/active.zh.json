@@ -90,5 +90,7 @@
   "tag.requesting": "申请中",
   "driver.locked": "输入权已由你收回并锁定",
   "reason.screenPermission": "需要屏幕录制权限：在“系统设置 → 隐私与安全性 → 屏幕与系统录音”中允许当前终端，然后重启终端",
-  "reason.desktopUnsupported": "本平台暂不支持"
+  "reason.desktopUnsupported": "本平台暂不支持",
+  "warn.inputPermission": "Controller 暂时只能观看：在“系统设置 → 隐私与安全性 → 辅助功能”中允许当前终端，授权后立即生效，无需重启",
+  "warn.inputUnsupported": "Controller 只能观看：本机不支持输入注入"
 }
