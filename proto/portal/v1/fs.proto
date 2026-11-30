@@ -9,9 +9,13 @@ import "portal/v1/common.proto";
 // 路径：一律为以 "/" 开头、"/" 分隔的虚拟路径。
 //   - 未指定 --root：Unix 上即绝对路径；Windows 上 "/" 列出所有盘符，"/C:/Users" 对应 C:\Users。
 //   - 指定 --root：虚拟根 "/" 对应该目录，路径经规范化与符号链接逃逸检查，越界返回 OUTSIDE_ROOT。
+//     使用绝对路径的符号链接一律视为越界（即使目标在根目录之内），只有相对路径的链接可以跟随。
+//   - 虚拟根与 Windows 盘符根不能修改：mkdir / rename / delete / 上传到这里返回 PERMISSION_DENIED。
 //
-// 文件传输：每个传输一条 `file:<transferId>` DataChannel，只承载原始字节（64 KiB 分块，按
-// bufferedAmountLowThreshold 背压）。由 Controller 在拿到 transferId 后打开。
+// 文件传输：每个传输一条 `file:<transferId>` DataChannel，只承载原始字节（每条不超过 64 KiB 与
+// 对端 max-message-size 中较小者，按 bufferedAmountLowThreshold 背压）。由 Controller 在拿到 transferId 后打开。
+//
+// 每条 FsResponse 同样不超过上述大小：目录较大时 FsDirectory 分成多条发送（见 FsDirectory.partial）。
 
 message FsRequest {
   // 由 Controller 分配，响应中原样带回。
@@ -30,6 +34,7 @@ message FsRequest {
 }
 
 message FsResponse {
+  // 对应请求的 id；Host 主动推送（transfer_finished）时为 0。
   uint32 id = 1;
   oneof result {
     Error error = 2;
@@ -38,6 +43,7 @@ message FsResponse {
     FileEntry entry = 5;
     UploadOpened upload_opened = 6;
     DownloadOpened download_opened = 7;
+    TransferFinished transfer_finished = 8;
   }
 }
 
@@ -71,6 +77,8 @@ message FsDirectory {
   // 规范化后的路径。
   string path = 1;
   repeated FileEntry entries = 2;
+  // 为 true 时同一 id 还有后续分片，Controller 合并 entries，直到收到 partial 为 false 的一条。
+  bool partial = 3;
 }
 
 message FsStat {
@@ -88,16 +96,19 @@ message FsRename {
   string to = 2;
 }
 
-// 递归删除。界面在发出前做二次确认。
+// 递归删除。界面在发出前做二次确认。虚拟根与 Windows 盘符根不能删除。
 message FsDelete {
   repeated string paths = 1;
 }
 
 // ===== 上传（Controller → Host）=====
-// 1. UploadOpen：Host 打开 <path>.portal-part，返回 transferId 与已有字节数 offset。
+// 1. UploadOpen：Host 自动创建缺失的父目录，打开 <path>.portal-part，返回 transferId 与已有字节数 offset。
+//    同一路径已有接入了通道的上传时返回 ALREADY_EXISTS；之前中断（没有通道）的同路径上传被作废。
 // 2. Controller 打开 file:<transferId>，从 offset 起发送剩余字节。
 // 3. UploadCommit：Host 等累计写入达到 size 后校验 SHA-256，通过则重命名为 path，返回最终的 FileEntry。
-// 断点续传：在同一标签页内用 resume_transfer_id 重新 UploadOpen，从返回的 offset 续写。
+//    通道在写够之前关闭时返回 CANCELLED；校验失败返回 CHECKSUM_MISMATCH，并删除 .portal-part、作废该传输。
+// 断点续传：在同一标签页内用 resume_transfer_id 重新 UploadOpen（path、size 须与首次一致），
+// 从返回的 offset 续写；Host 先断开该传输原有的通道。写入出错时 Host 推送 TransferFinished 并关闭通道，可以续传。
 
 message UploadOpen {
   string path = 1;
@@ -121,8 +132,10 @@ message UploadCommit {
 
 // ===== 下载（Host → Controller）=====
 // 1. DownloadOpen：返回 transferId 与大小。
-// 2. Controller 打开 file:<transferId>，Host 从 offset 起发送到文件末尾后关闭通道。
-// 目录即时打包为 zip（store 模式），大小未知，不支持续传（offset 必须为 0）。
+// 2. Controller 打开 file:<transferId>，Host 从 offset 起发送到文件末尾，推送 TransferFinished 后关闭通道。
+//    TransferFinished 走 fs 通道，可能先于最后几块数据到达：收到的字节数达到 bytes 才算完成。
+//    DownloadOpen 之后 60 秒内没有打开通道，传输作废。
+// 目录即时打包为 zip（store 模式，跳过符号链接与无法读取的项），大小未知，不支持续传（offset 必须为 0）。
 
 message DownloadOpen {
   string path = 1;
@@ -144,4 +157,13 @@ message DownloadOpened {
 // 取消上传或下载。上传的 .portal-part 保留以便续传，Portal 关闭时清理。
 message TransferCancel {
   string transfer_id = 1;
+}
+
+// Host 主动推送（FsResponse.id 为 0）：下载发送结束，或上传写入出错。
+message TransferFinished {
+  string transfer_id = 1;
+  // 未设置表示成功。
+  Error error = 2;
+  // 下载：从 offset 起实际发送的字节数；上传：已写入的字节数（续传的 offset）。
+  uint64 bytes = 3;
 }

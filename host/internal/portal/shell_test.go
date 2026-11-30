@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
-	"google.golang.org/protobuf/proto"
 
 	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
 	"portal.vuiki.com/host/internal/shell"
@@ -27,68 +26,6 @@ func startShell(t *testing.T, mod func(*Config)) *host {
 			mod(c)
 		}
 	})
-}
-
-// connected 进入 Portal 并完成 WebRTC。
-func (h *host) connected(name string) *sim {
-	h.t.Helper()
-	s := h.hub.connect()
-	s.enter(h.link(), name)
-	s.connectRTC()
-	return s
-}
-
-var reqSeq uint32
-
-// request 在 control 通道上发送请求并等待对应的响应；期间收到的事件存入 events。
-func (s *sim) request(req *portalv1.ControlRequest) *portalv1.ControlResponse {
-	s.t.Helper()
-	reqSeq++
-	req.Id = reqSeq
-	b, _ := proto.Marshal(req)
-	if err := s.controlDC.Send(b); err != nil {
-		s.t.Fatal(err)
-	}
-	deadline := time.After(5 * time.Second)
-	for {
-		select {
-		case m := <-s.control:
-			if r := m.GetResponse(); r != nil && r.GetId() == req.Id {
-				return r
-			}
-			if e := m.GetEvent(); e != nil {
-				s.events = append(s.events, e)
-			}
-		case <-deadline:
-			s.t.Fatalf("%s：等待 control 响应超时", s.id)
-		}
-	}
-}
-
-// event 等待满足 match 的事件（包括 request 期间已收到的）。
-func (s *sim) event(what string, match func(*portalv1.ControlEvent) bool) *portalv1.ControlEvent {
-	s.t.Helper()
-	for i, e := range s.events {
-		if match(e) {
-			s.events = append(s.events[:i:i], s.events[i+1:]...)
-			return e
-		}
-	}
-	deadline := time.After(5 * time.Second)
-	for {
-		select {
-		case m := <-s.control:
-			if e := m.GetEvent(); e != nil {
-				if match(e) {
-					return e
-				}
-				s.events = append(s.events, e)
-			}
-		case <-deadline:
-			s.t.Fatalf("%s：等待事件超时：%s", s.id, what)
-			return nil
-		}
-	}
 }
 
 func createShell(t *testing.T, s *sim, cols, rows uint32) *portalv1.ShellSession {

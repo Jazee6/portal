@@ -151,6 +151,15 @@ func (p *Peer) route() Route {
 	return RouteDirect
 }
 
+// MaxMessageSize 返回对端可接收的最大消息字节数，未知时返回 0。
+func (p *Peer) MaxMessageSize() int {
+	sctp := p.pc.SCTP()
+	if sctp == nil {
+		return 0
+	}
+	return int(sctp.GetCapabilities().MaxMessageSize)
+}
+
 // HandleSignal 处理来自 Controller 的 answer 与 ICE 候选。
 func (p *Peer) HandleSignal(m *portalv1.SignalMessage) error {
 	switch v := m.GetMessage().(type) {

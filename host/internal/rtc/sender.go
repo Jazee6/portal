@@ -52,5 +52,13 @@ func (s *Sender) Send(b []byte) error {
 	return s.dc.Send(b)
 }
 
+// Drain 等待已发送的数据全部被对端确认（或通道关闭、超时），用于在关闭通道之前确保数据送达。
+func (s *Sender) Drain(timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for s.dc.BufferedAmount() > 0 && s.dc.ReadyState() == webrtc.DataChannelStateOpen && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // Close 关闭 DataChannel。
 func (s *Sender) Close() error { return s.dc.Close() }

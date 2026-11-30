@@ -9,6 +9,7 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
+	"portal.vuiki.com/host/internal/files"
 	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
 	"portal.vuiki.com/host/internal/rtc"
 	"portal.vuiki.com/host/internal/shell"
@@ -147,15 +148,20 @@ const maxEarlyInput = 1 << 20
 
 // channelInput 在 Pion 的回调里同步注册 OnMessage（之后注册会丢消息），
 // 接入完成之前到达的消息先缓存，接入后按顺序交给 handler。
+// 缓存超过 maxEarlyInput 时关闭通道而不是丢弃中间的消息：已缓存的是连续的前缀，
+// 上传可以凭 resume_transfer_id 从已写入的位置续传，Shell 则重新接入。
 type channelInput struct {
-	mu      sync.Mutex
-	handler func([]byte)
-	pending [][]byte
-	size    int
+	mu       sync.Mutex
+	handler  func([]byte)
+	pending  [][]byte
+	size     int
+	overflow bool
+	// onOverflow 关闭通道。
+	onOverflow func()
 }
 
 func acceptChannel(dc *webrtc.DataChannel) *channelInput {
-	in := &channelInput{}
+	in := &channelInput{onOverflow: func() { go func() { _ = dc.Close() }() }}
 	dc.OnMessage(func(m webrtc.DataChannelMessage) { in.push(m.Data) })
 	return in
 }
@@ -167,10 +173,16 @@ func (in *channelInput) push(b []byte) {
 		in.handler(b)
 		return
 	}
-	if in.size+len(b) <= maxEarlyInput {
-		in.pending = append(in.pending, b)
-		in.size += len(b)
+	if in.overflow {
+		return
 	}
+	if in.size+len(b) > maxEarlyInput {
+		in.overflow = true
+		in.onOverflow()
+		return
+	}
+	in.pending = append(in.pending, b)
+	in.size += len(b)
 }
 
 func (in *channelInput) set(h func([]byte)) {
@@ -179,7 +191,11 @@ func (in *channelInput) set(h func([]byte)) {
 	for _, b := range in.pending {
 		h(b)
 	}
-	in.pending, in.size, in.handler = nil, 0, h
+	in.pending, in.size = nil, 0
+	// 溢出之后的消息已经丢失，不再交给 handler，避免数据错位。
+	if !in.overflow {
+		in.handler = h
+	}
 }
 
 // onDataChannel 处理 Controller 创建的通道：fs、shell:<id>、file:<id>。
@@ -200,9 +216,42 @@ func (p *Portal) onDataChannel(c *controller, dc *webrtc.DataChannel, in *channe
 		p.openShellChannel(c, dc, in, strings.TrimPrefix(label, "shell:"))
 		return
 	}
-	// Files 见 roadmap M1 §7。
-	_ = dc.Close()
+	p.openFilesChannel(c, dc, in)
 }
+
+// openFilesChannel 在通道打开后接入 fs 或 file:<transferId>。
+func (p *Portal) openFilesChannel(c *controller, dc *webrtc.DataChannel, in *channelInput) {
+	label := dc.Label()
+	dc.OnOpen(func() {
+		p.post(func() {
+			if p.capabilityError(c, portalv1.Capability_CAPABILITY_FILES) != 0 || c.peer == nil {
+				_ = dc.Close()
+				return
+			}
+			sink, maxMsg := rtc.NewSender(dc), c.peer.MaxMessageSize()
+			var handler func([]byte)
+			var closeFn func()
+			if label == "fs" {
+				conn := p.files.OpenFs(c.id, sink, maxMsg)
+				handler, closeFn = conn.Handle, conn.Close
+			} else {
+				f, err := p.files.AttachFile(c.id, strings.TrimPrefix(label, "file:"), sink, maxMsg)
+				if err != nil {
+					_ = dc.Close()
+					return
+				}
+				handler, closeFn = f.Write, f.Close
+			}
+			dc.OnClose(closeFn)
+			in.set(handler)
+			if s := dc.ReadyState(); s == webrtc.DataChannelStateClosing || s == webrtc.DataChannelStateClosed {
+				closeFn()
+			}
+		})
+	})
+}
+
+var _ files.Sink = (*rtc.Sender)(nil)
 
 // openShellChannel 在通道打开后把它接入 Shell Session：先回放回滚缓冲，再接实时输出。
 func (p *Portal) openShellChannel(c *controller, dc *webrtc.DataChannel, in *channelInput, id string) {

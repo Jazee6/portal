@@ -282,7 +282,8 @@ func (*FsRequest_TransferCancel) isFsRequest_Request() {}
 
 type FsResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	Id    uint32                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	// 对应请求的 id；Host 主动推送（transfer_finished）时为 0。
+	Id uint32 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
 	// Types that are valid to be assigned to Result:
 	//
 	//	*FsResponse_Error
@@ -291,6 +292,7 @@ type FsResponse struct {
 	//	*FsResponse_Entry
 	//	*FsResponse_UploadOpened
 	//	*FsResponse_DownloadOpened
+	//	*FsResponse_TransferFinished
 	Result        isFsResponse_Result `protobuf_oneof:"result"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -394,6 +396,15 @@ func (x *FsResponse) GetDownloadOpened() *DownloadOpened {
 	return nil
 }
 
+func (x *FsResponse) GetTransferFinished() *TransferFinished {
+	if x != nil {
+		if x, ok := x.Result.(*FsResponse_TransferFinished); ok {
+			return x.TransferFinished
+		}
+	}
+	return nil
+}
+
 type isFsResponse_Result interface {
 	isFsResponse_Result()
 }
@@ -422,6 +433,10 @@ type FsResponse_DownloadOpened struct {
 	DownloadOpened *DownloadOpened `protobuf:"bytes,7,opt,name=download_opened,json=downloadOpened,proto3,oneof"`
 }
 
+type FsResponse_TransferFinished struct {
+	TransferFinished *TransferFinished `protobuf:"bytes,8,opt,name=transfer_finished,json=transferFinished,proto3,oneof"`
+}
+
 func (*FsResponse_Error) isFsResponse_Result() {}
 
 func (*FsResponse_Ack) isFsResponse_Result() {}
@@ -433,6 +448,8 @@ func (*FsResponse_Entry) isFsResponse_Result() {}
 func (*FsResponse_UploadOpened) isFsResponse_Result() {}
 
 func (*FsResponse_DownloadOpened) isFsResponse_Result() {}
+
+func (*FsResponse_TransferFinished) isFsResponse_Result() {}
 
 type FileEntry struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
@@ -576,8 +593,10 @@ func (x *FsList) GetPath() string {
 type FsDirectory struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 规范化后的路径。
-	Path          string       `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
-	Entries       []*FileEntry `protobuf:"bytes,2,rep,name=entries,proto3" json:"entries,omitempty"`
+	Path    string       `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
+	Entries []*FileEntry `protobuf:"bytes,2,rep,name=entries,proto3" json:"entries,omitempty"`
+	// 为 true 时同一 id 还有后续分片，Controller 合并 entries，直到收到 partial 为 false 的一条。
+	Partial       bool `protobuf:"varint,3,opt,name=partial,proto3" json:"partial,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -624,6 +643,13 @@ func (x *FsDirectory) GetEntries() []*FileEntry {
 		return x.Entries
 	}
 	return nil
+}
+
+func (x *FsDirectory) GetPartial() bool {
+	if x != nil {
+		return x.Partial
+	}
+	return false
 }
 
 type FsStat struct {
@@ -768,7 +794,7 @@ func (x *FsRename) GetTo() string {
 	return ""
 }
 
-// 递归删除。界面在发出前做二次确认。
+// 递归删除。界面在发出前做二次确认。虚拟根与 Windows 盘符根不能删除。
 type FsDelete struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Paths         []string               `protobuf:"bytes,1,rep,name=paths,proto3" json:"paths,omitempty"`
@@ -1172,6 +1198,69 @@ func (x *TransferCancel) GetTransferId() string {
 	return ""
 }
 
+// Host 主动推送（FsResponse.id 为 0）：下载发送结束，或上传写入出错。
+type TransferFinished struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	TransferId string                 `protobuf:"bytes,1,opt,name=transfer_id,json=transferId,proto3" json:"transfer_id,omitempty"`
+	// 未设置表示成功。
+	Error *Error `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`
+	// 下载：从 offset 起实际发送的字节数；上传：已写入的字节数（续传的 offset）。
+	Bytes         uint64 `protobuf:"varint,3,opt,name=bytes,proto3" json:"bytes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransferFinished) Reset() {
+	*x = TransferFinished{}
+	mi := &file_portal_v1_fs_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransferFinished) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransferFinished) ProtoMessage() {}
+
+func (x *TransferFinished) ProtoReflect() protoreflect.Message {
+	mi := &file_portal_v1_fs_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransferFinished.ProtoReflect.Descriptor instead.
+func (*TransferFinished) Descriptor() ([]byte, []int) {
+	return file_portal_v1_fs_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *TransferFinished) GetTransferId() string {
+	if x != nil {
+		return x.TransferId
+	}
+	return ""
+}
+
+func (x *TransferFinished) GetError() *Error {
+	if x != nil {
+		return x.Error
+	}
+	return nil
+}
+
+func (x *TransferFinished) GetBytes() uint64 {
+	if x != nil {
+		return x.Bytes
+	}
+	return 0
+}
+
 var File_portal_v1_fs_proto protoreflect.FileDescriptor
 
 const file_portal_v1_fs_proto_rawDesc = "" +
@@ -1190,7 +1279,7 @@ const file_portal_v1_fs_proto_rawDesc = "" +
 	"\rdownload_open\x18\t \x01(\v2\x17.portal.v1.DownloadOpenH\x00R\fdownloadOpen\x12D\n" +
 	"\x0ftransfer_cancel\x18\n" +
 	" \x01(\v2\x19.portal.v1.TransferCancelH\x00R\x0etransferCancelB\t\n" +
-	"\arequest\"\xe0\x02\n" +
+	"\arequest\"\xac\x03\n" +
 	"\n" +
 	"FsResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\rR\x02id\x12(\n" +
@@ -1199,7 +1288,8 @@ const file_portal_v1_fs_proto_rawDesc = "" +
 	"\tdirectory\x18\x04 \x01(\v2\x16.portal.v1.FsDirectoryH\x00R\tdirectory\x12,\n" +
 	"\x05entry\x18\x05 \x01(\v2\x14.portal.v1.FileEntryH\x00R\x05entry\x12>\n" +
 	"\rupload_opened\x18\x06 \x01(\v2\x17.portal.v1.UploadOpenedH\x00R\fuploadOpened\x12D\n" +
-	"\x0fdownload_opened\x18\a \x01(\v2\x19.portal.v1.DownloadOpenedH\x00R\x0edownloadOpenedB\b\n" +
+	"\x0fdownload_opened\x18\a \x01(\v2\x19.portal.v1.DownloadOpenedH\x00R\x0edownloadOpened\x12J\n" +
+	"\x11transfer_finished\x18\b \x01(\v2\x1b.portal.v1.TransferFinishedH\x00R\x10transferFinishedB\b\n" +
 	"\x06result\"\xec\x01\n" +
 	"\tFileEntry\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12'\n" +
@@ -1211,10 +1301,11 @@ const file_portal_v1_fs_proto_rawDesc = "" +
 	"linkTarget\x12*\n" +
 	"\x11link_to_directory\x18\a \x01(\bR\x0flinkToDirectory\"\x1c\n" +
 	"\x06FsList\x12\x12\n" +
-	"\x04path\x18\x01 \x01(\tR\x04path\"Q\n" +
+	"\x04path\x18\x01 \x01(\tR\x04path\"k\n" +
 	"\vFsDirectory\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12.\n" +
-	"\aentries\x18\x02 \x03(\v2\x14.portal.v1.FileEntryR\aentries\"\x1c\n" +
+	"\aentries\x18\x02 \x03(\v2\x14.portal.v1.FileEntryR\aentries\x12\x18\n" +
+	"\apartial\x18\x03 \x01(\bR\apartial\"\x1c\n" +
 	"\x06FsStat\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\"\x1d\n" +
 	"\aFsMkdir\x12\x12\n" +
@@ -1251,7 +1342,12 @@ const file_portal_v1_fs_proto_rawDesc = "" +
 	"\aarchive\x18\x04 \x01(\bR\aarchive\"1\n" +
 	"\x0eTransferCancel\x12\x1f\n" +
 	"\vtransfer_id\x18\x01 \x01(\tR\n" +
-	"transferId*~\n" +
+	"transferId\"q\n" +
+	"\x10TransferFinished\x12\x1f\n" +
+	"\vtransfer_id\x18\x01 \x01(\tR\n" +
+	"transferId\x12&\n" +
+	"\x05error\x18\x02 \x01(\v2\x10.portal.v1.ErrorR\x05error\x12\x14\n" +
+	"\x05bytes\x18\x03 \x01(\x04R\x05bytes*~\n" +
 	"\bFileKind\x12\x19\n" +
 	"\x15FILE_KIND_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eFILE_KIND_FILE\x10\x01\x12\x17\n" +
@@ -1274,26 +1370,27 @@ func file_portal_v1_fs_proto_rawDescGZIP() []byte {
 }
 
 var file_portal_v1_fs_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_portal_v1_fs_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_portal_v1_fs_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_portal_v1_fs_proto_goTypes = []any{
-	(FileKind)(0),          // 0: portal.v1.FileKind
-	(*FsRequest)(nil),      // 1: portal.v1.FsRequest
-	(*FsResponse)(nil),     // 2: portal.v1.FsResponse
-	(*FileEntry)(nil),      // 3: portal.v1.FileEntry
-	(*FsList)(nil),         // 4: portal.v1.FsList
-	(*FsDirectory)(nil),    // 5: portal.v1.FsDirectory
-	(*FsStat)(nil),         // 6: portal.v1.FsStat
-	(*FsMkdir)(nil),        // 7: portal.v1.FsMkdir
-	(*FsRename)(nil),       // 8: portal.v1.FsRename
-	(*FsDelete)(nil),       // 9: portal.v1.FsDelete
-	(*UploadOpen)(nil),     // 10: portal.v1.UploadOpen
-	(*UploadOpened)(nil),   // 11: portal.v1.UploadOpened
-	(*UploadCommit)(nil),   // 12: portal.v1.UploadCommit
-	(*DownloadOpen)(nil),   // 13: portal.v1.DownloadOpen
-	(*DownloadOpened)(nil), // 14: portal.v1.DownloadOpened
-	(*TransferCancel)(nil), // 15: portal.v1.TransferCancel
-	(*Error)(nil),          // 16: portal.v1.Error
-	(*Ack)(nil),            // 17: portal.v1.Ack
+	(FileKind)(0),            // 0: portal.v1.FileKind
+	(*FsRequest)(nil),        // 1: portal.v1.FsRequest
+	(*FsResponse)(nil),       // 2: portal.v1.FsResponse
+	(*FileEntry)(nil),        // 3: portal.v1.FileEntry
+	(*FsList)(nil),           // 4: portal.v1.FsList
+	(*FsDirectory)(nil),      // 5: portal.v1.FsDirectory
+	(*FsStat)(nil),           // 6: portal.v1.FsStat
+	(*FsMkdir)(nil),          // 7: portal.v1.FsMkdir
+	(*FsRename)(nil),         // 8: portal.v1.FsRename
+	(*FsDelete)(nil),         // 9: portal.v1.FsDelete
+	(*UploadOpen)(nil),       // 10: portal.v1.UploadOpen
+	(*UploadOpened)(nil),     // 11: portal.v1.UploadOpened
+	(*UploadCommit)(nil),     // 12: portal.v1.UploadCommit
+	(*DownloadOpen)(nil),     // 13: portal.v1.DownloadOpen
+	(*DownloadOpened)(nil),   // 14: portal.v1.DownloadOpened
+	(*TransferCancel)(nil),   // 15: portal.v1.TransferCancel
+	(*TransferFinished)(nil), // 16: portal.v1.TransferFinished
+	(*Error)(nil),            // 17: portal.v1.Error
+	(*Ack)(nil),              // 18: portal.v1.Ack
 }
 var file_portal_v1_fs_proto_depIdxs = []int32{
 	4,  // 0: portal.v1.FsRequest.list:type_name -> portal.v1.FsList
@@ -1305,19 +1402,21 @@ var file_portal_v1_fs_proto_depIdxs = []int32{
 	12, // 6: portal.v1.FsRequest.upload_commit:type_name -> portal.v1.UploadCommit
 	13, // 7: portal.v1.FsRequest.download_open:type_name -> portal.v1.DownloadOpen
 	15, // 8: portal.v1.FsRequest.transfer_cancel:type_name -> portal.v1.TransferCancel
-	16, // 9: portal.v1.FsResponse.error:type_name -> portal.v1.Error
-	17, // 10: portal.v1.FsResponse.ack:type_name -> portal.v1.Ack
+	17, // 9: portal.v1.FsResponse.error:type_name -> portal.v1.Error
+	18, // 10: portal.v1.FsResponse.ack:type_name -> portal.v1.Ack
 	5,  // 11: portal.v1.FsResponse.directory:type_name -> portal.v1.FsDirectory
 	3,  // 12: portal.v1.FsResponse.entry:type_name -> portal.v1.FileEntry
 	11, // 13: portal.v1.FsResponse.upload_opened:type_name -> portal.v1.UploadOpened
 	14, // 14: portal.v1.FsResponse.download_opened:type_name -> portal.v1.DownloadOpened
-	0,  // 15: portal.v1.FileEntry.kind:type_name -> portal.v1.FileKind
-	3,  // 16: portal.v1.FsDirectory.entries:type_name -> portal.v1.FileEntry
-	17, // [17:17] is the sub-list for method output_type
-	17, // [17:17] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	16, // 15: portal.v1.FsResponse.transfer_finished:type_name -> portal.v1.TransferFinished
+	0,  // 16: portal.v1.FileEntry.kind:type_name -> portal.v1.FileKind
+	3,  // 17: portal.v1.FsDirectory.entries:type_name -> portal.v1.FileEntry
+	17, // 18: portal.v1.TransferFinished.error:type_name -> portal.v1.Error
+	19, // [19:19] is the sub-list for method output_type
+	19, // [19:19] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_portal_v1_fs_proto_init() }
@@ -1344,6 +1443,7 @@ func file_portal_v1_fs_proto_init() {
 		(*FsResponse_Entry)(nil),
 		(*FsResponse_UploadOpened)(nil),
 		(*FsResponse_DownloadOpened)(nil),
+		(*FsResponse_TransferFinished)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1351,7 +1451,7 @@ func file_portal_v1_fs_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_portal_v1_fs_proto_rawDesc), len(file_portal_v1_fs_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   15,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

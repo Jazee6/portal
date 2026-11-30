@@ -15,6 +15,7 @@ import (
 	"golang.org/x/term"
 
 	"portal.vuiki.com/host/internal/beacon"
+	"portal.vuiki.com/host/internal/files"
 	"portal.vuiki.com/host/internal/i18n"
 	"portal.vuiki.com/host/internal/portal"
 	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
@@ -147,6 +148,10 @@ func run() int {
 			return fail(errors.New(i18n.T("err.root", "Dir", o.root)))
 		}
 	}
+	fsys, err := files.Open(o.root)
+	if err != nil {
+		return fail(errors.New(i18n.T("err.root", "Dir", o.root)))
+	}
 	shellPath, _ := shell.Detect()
 	caps, disabled := capabilities(o, shellPath)
 	access := portalv1.AccessLevel_ACCESS_LEVEL_FULL
@@ -199,6 +204,7 @@ func run() int {
 		OneTime:      o.oneTime,
 		JoinCode:     !o.noJoinCode,
 		Shell:        shellPath,
+		FS:           fsys,
 	})
 
 	runCtx, cancel := context.WithCancel(ctx)

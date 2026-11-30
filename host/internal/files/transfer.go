@@ -1,0 +1,579 @@
+package files
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"hash"
+	"io"
+	"io/fs"
+	"os"
+	"slices"
+	"sync"
+	"time"
+
+	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
+)
+
+// PartSuffix 是上传过程中临时文件的后缀。
+const PartSuffix = ".portal-part"
+
+// errSend 表示通道已关闭，数据无法再发送。
+var errSend = errors.New("files: channel closed")
+
+// ===== 上传 =====
+
+type uploadState int
+
+const (
+	stateOpen uploadState = iota
+	stateDone
+)
+
+type upload struct {
+	id     string
+	target loc
+	part   loc
+	size   uint64
+
+	mu        sync.Mutex
+	overwrite bool
+	state     uploadState
+	f         *os.File
+	h         hash.Hash
+	written   uint64
+	att       *channel
+	notify    *Conn
+	// changed 在 written、att 或 state 变化时关闭并换新。
+	changed chan struct{}
+}
+
+// broadcast 需持有 u.mu。
+func (u *upload) broadcast() {
+	close(u.changed)
+	u.changed = make(chan struct{})
+}
+
+func (s *Service) uploadOpen(c *Conn, req *portalv1.UploadOpen) (*portalv1.UploadOpened, error) {
+	if id := req.GetResumeTransferId(); id != "" {
+		return s.uploadResume(c, id, req)
+	}
+	target, err := s.fs.resolve(req.GetPath())
+	if err != nil {
+		return nil, err
+	}
+	if target.protected {
+		return nil, protectedError(target)
+	}
+	if err := checkTarget(target, req.GetOverwrite()); err != nil {
+		return nil, err
+	}
+	dir, err := s.fs.resolve(parent(target.virtual))
+	if err != nil {
+		return nil, err
+	}
+	if err := dir.b.MkdirAll(dir.name, 0o755); err != nil {
+		return nil, err
+	}
+	part, err := s.fs.resolve(target.virtual + PartSuffix)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_CANCELLED, "portal closed")
+	}
+	n := 0
+	for id, t := range s.transfers {
+		u, ok := t.(*upload)
+		if !ok {
+			continue
+		}
+		n++
+		if u.target.virtual != target.virtual {
+			continue
+		}
+		// 同一路径：正在接收数据的拒绝；之前中断的作废（多半是另一个标签页里丢了 transferId）。
+		u.mu.Lock()
+		active := u.att != nil
+		if !active {
+			u.state = stateDone
+			_ = u.f.Close()
+			u.broadcast()
+		}
+		u.mu.Unlock()
+		if active {
+			return nil, errorf(portalv1.ErrorCode_ERROR_CODE_ALREADY_EXISTS, "%s is being uploaded", target.virtual)
+		}
+		delete(s.transfers, id)
+		n--
+	}
+	if n >= maxUploads {
+		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_RATE_LIMITED, "too many uploads")
+	}
+	f, err := part.b.OpenFile(part.name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	u := &upload{
+		id: newID(), target: target, part: part, size: req.GetSize(), overwrite: req.GetOverwrite(),
+		f: f, h: sha256.New(), notify: c, changed: make(chan struct{}),
+	}
+	s.transfers[u.id] = u
+	return &portalv1.UploadOpened{TransferId: u.id}, nil
+}
+
+// checkTarget 检查上传目标：不能是目录；不覆盖时不能已存在。
+func checkTarget(target loc, overwrite bool) error {
+	fi, err := target.b.Lstat(target.name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case fi.IsDir():
+		return errorf(portalv1.ErrorCode_ERROR_CODE_IS_A_DIRECTORY, "%s", target.virtual)
+	case !overwrite:
+		return errorf(portalv1.ErrorCode_ERROR_CODE_ALREADY_EXISTS, "%s", target.virtual)
+	}
+	return nil
+}
+
+func (s *Service) uploadResume(c *Conn, id string, req *portalv1.UploadOpen) (*portalv1.UploadOpened, error) {
+	u, ok := s.lookup(id).(*upload)
+	if !ok {
+		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_NOT_FOUND, "transfer %s", id)
+	}
+	v, err := Clean(req.GetPath(), s.fs.windows)
+	if err != nil {
+		return nil, err
+	}
+	if v != u.target.virtual || req.GetSize() != u.size {
+		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "resume does not match transfer %s", id)
+	}
+	u.mu.Lock()
+	if u.state != stateOpen {
+		u.mu.Unlock()
+		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_NOT_FOUND, "transfer %s", id)
+	}
+	old := u.att
+	u.att = nil
+	// 原有通道上可能有写到一半的数据：截断到已确认写入的位置。
+	err = u.f.Truncate(int64(u.written))
+	if err == nil {
+		_, err = u.f.Seek(int64(u.written), io.SeekStart)
+	}
+	u.notify, u.overwrite = c, req.GetOverwrite()
+	offset := u.written
+	u.broadcast()
+	u.mu.Unlock()
+	if old != nil {
+		old.close()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &portalv1.UploadOpened{TransferId: id, Offset: offset}, nil
+}
+
+func (u *upload) attach(s *Service, controllerID string, sink Sink) (*File, error) {
+	var ch *channel
+	ch = s.track(controllerID, sink, func() { u.detach(ch) })
+	u.mu.Lock()
+	if u.state != stateOpen || u.att != nil || ch.closed.Load() {
+		u.mu.Unlock()
+		ch.close()
+		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_ALREADY_EXISTS, "transfer %s already has a channel", u.id)
+	}
+	u.att = ch
+	u.broadcast()
+	u.mu.Unlock()
+	return &File{ch: ch, write: func(b []byte) { u.write(ch, b) }}, nil
+}
+
+func (u *upload) detach(ch *channel) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.att == ch {
+		u.att = nil
+		u.broadcast()
+	}
+}
+
+// detachAll 断开当前通道（取消），保留已写入的数据以便续传。
+func (u *upload) detachAll() {
+	u.mu.Lock()
+	att := u.att
+	u.mu.Unlock()
+	if att != nil {
+		att.close()
+	}
+}
+
+func (u *upload) write(ch *channel, b []byte) {
+	u.mu.Lock()
+	if u.att != ch || u.state != stateOpen {
+		u.mu.Unlock()
+		return
+	}
+	var failed error
+	if u.written+uint64(len(b)) > u.size {
+		failed = errorf(portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "more data than the declared size %d", u.size)
+	} else {
+		n, err := u.f.Write(b)
+		u.h.Write(b[:n])
+		u.written += uint64(n)
+		failed = err
+	}
+	if failed != nil {
+		u.att = nil
+	}
+	written, notify := u.written, u.notify
+	u.broadcast()
+	u.mu.Unlock()
+	if failed != nil {
+		ch.close()
+		notify.finished(u.id, failed, written)
+	}
+}
+
+// abort 作废上传并删除 .portal-part。
+func (u *upload) abort() {
+	u.mu.Lock()
+	if u.state == stateOpen {
+		u.state = stateDone
+		_ = u.f.Close()
+		_ = u.part.b.Remove(u.part.name)
+		u.broadcast()
+	}
+	att := u.att
+	u.att = nil
+	u.mu.Unlock()
+	if att != nil {
+		att.close()
+	}
+}
+
+func (s *Service) uploadCommit(req *portalv1.UploadCommit) (*portalv1.FileEntry, error) {
+	u, ok := s.lookup(req.GetTransferId()).(*upload)
+	if !ok {
+		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_NOT_FOUND, "transfer %s", req.GetTransferId())
+	}
+	if len(req.GetSha256()) != sha256.Size {
+		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "sha256 must be 32 bytes")
+	}
+	u.mu.Lock()
+	if err := u.waitComplete(s.opts.CommitTimeout, s.done); err != nil {
+		u.mu.Unlock()
+		return nil, err
+	}
+	att := u.att
+	u.att = nil
+	entry, err := u.finish(s.fs, req.GetSha256())
+	u.mu.Unlock()
+	s.remove(u.id)
+	if att != nil {
+		att.close()
+	}
+	return entry, err
+}
+
+// waitComplete 等待写入达到 size。调用与返回时都持有 u.mu。
+func (u *upload) waitComplete(timeout time.Duration, done <-chan struct{}) error {
+	for {
+		switch {
+		case u.state != stateOpen:
+			return errorf(portalv1.ErrorCode_ERROR_CODE_CANCELLED, "transfer %s ended", u.id)
+		case u.written == u.size:
+			return nil
+		case u.att == nil:
+			return errorf(portalv1.ErrorCode_ERROR_CODE_CANCELLED, "channel closed after %d of %d bytes", u.written, u.size)
+		}
+		changed, written := u.changed, u.written
+		u.mu.Unlock()
+		timer := time.NewTimer(timeout)
+		timedOut := false
+		select {
+		case <-changed:
+		case <-done:
+		case <-timer.C:
+			timedOut = true
+		}
+		timer.Stop()
+		u.mu.Lock()
+		if timedOut && u.written == written && u.state == stateOpen {
+			return errorf(portalv1.ErrorCode_ERROR_CODE_CANCELLED, "no data for %s", timeout)
+		}
+	}
+}
+
+// finish 校验并把 .portal-part 重命名为目标。需持有 u.mu；之后传输结束。
+func (u *upload) finish(fsys *FS, sum []byte) (*portalv1.FileEntry, error) {
+	u.state = stateDone
+	u.broadcast()
+	err := u.f.Close()
+	if err == nil && !bytes.Equal(u.h.Sum(nil), sum) {
+		err = errorf(portalv1.ErrorCode_ERROR_CODE_CHECKSUM_MISMATCH, "sha256 mismatch")
+	}
+	if err == nil {
+		err = checkTarget(u.target, u.overwrite)
+	}
+	if err == nil {
+		err = u.part.b.Rename(u.part.name, u.target.name)
+	}
+	if err != nil {
+		_ = u.part.b.Remove(u.part.name)
+		return nil, err
+	}
+	return fsys.entry(u.target, baseName(u.target.virtual))
+}
+
+// ===== 下载 =====
+
+type download struct {
+	id      string
+	l       loc
+	archive bool
+	offset  uint64
+	size    uint64
+	mtime   int64
+	notify  *Conn
+	timer   *time.Timer
+
+	mu      sync.Mutex
+	started bool
+	att     *channel
+}
+
+func (s *Service) downloadOpen(c *Conn, req *portalv1.DownloadOpen) (*portalv1.DownloadOpened, error) {
+	l, err := s.fs.resolve(req.GetPath())
+	if err != nil {
+		return nil, err
+	}
+	if s.fs.drives && l.virtual == "/" {
+		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "cannot download the drive list")
+	}
+	// 跟随符号链接：下载的是链接指向的内容（--root 下不能越界）。
+	fi, err := l.b.Stat(l.name)
+	if err != nil {
+		return nil, err
+	}
+	d := &download{id: newID(), l: l, notify: c, mtime: fi.ModTime().UnixMilli(), offset: req.GetOffset()}
+	switch {
+	case fi.IsDir():
+		if d.offset != 0 {
+			return nil, errorf(portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "archives cannot be resumed")
+		}
+		d.archive = true
+	case !fi.Mode().IsRegular():
+		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "%s is not a regular file", l.virtual)
+	default:
+		d.size = uint64(fi.Size())
+		if (req.GetExpectedSize() != 0 || req.GetExpectedModifiedAtUnixMs() != 0) &&
+			(req.GetExpectedSize() != d.size || req.GetExpectedModifiedAtUnixMs() != d.mtime) {
+			return nil, errorf(portalv1.ErrorCode_ERROR_CODE_FILE_CHANGED, "%s", l.virtual)
+		}
+		if d.offset > d.size {
+			return nil, errorf(portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "offset beyond end of file")
+		}
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_CANCELLED, "portal closed")
+	}
+	s.transfers[d.id] = d
+	s.mu.Unlock()
+	d.timer = time.AfterFunc(s.opts.OpenTimeout, func() { d.expire(s) })
+	return &portalv1.DownloadOpened{TransferId: d.id, Size: d.size, ModifiedAtUnixMs: d.mtime, Archive: d.archive}, nil
+}
+
+// expire 作废迟迟没有打开通道的下载。
+func (d *download) expire(s *Service) {
+	d.mu.Lock()
+	expired := !d.started
+	d.started = true
+	d.mu.Unlock()
+	if expired {
+		s.remove(d.id)
+	}
+}
+
+func (d *download) cancel(s *Service) {
+	d.mu.Lock()
+	d.started = true
+	att := d.att
+	d.mu.Unlock()
+	d.timer.Stop()
+	s.remove(d.id)
+	if att != nil {
+		att.close()
+	}
+}
+
+func (d *download) attach(s *Service, controllerID string, sink Sink, maxMessage int) (*File, error) {
+	ch := s.track(controllerID, sink, nil)
+	d.mu.Lock()
+	if d.started {
+		d.mu.Unlock()
+		ch.close()
+		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_ALREADY_EXISTS, "transfer %s already started", d.id)
+	}
+	d.started = true
+	d.att = ch
+	d.mu.Unlock()
+	d.timer.Stop()
+	go d.run(s, ch, maxMessage)
+	return &File{ch: ch}, nil
+}
+
+func (d *download) run(s *Service, ch *channel, maxMessage int) {
+	defer s.remove(d.id)
+	w := &chunkWriter{ch: ch, buf: make([]byte, 0, maxMessage)}
+	var err error
+	if d.archive {
+		err = writeArchive(w, d.l)
+	} else {
+		err = d.copyFile(w)
+	}
+	if err == nil {
+		err = w.flush()
+	}
+	if errors.Is(err, errSend) || ch.closed.Load() {
+		ch.close()
+		return
+	}
+	// 先等对端确认收到，TransferFinished 尽量在最后一块数据之后到达。
+	if dr, ok := ch.sink.(drainer); ok {
+		dr.Drain(10 * time.Second)
+	}
+	d.notify.finished(d.id, err, w.n)
+	ch.close()
+}
+
+func (d *download) copyFile(w io.Writer) error {
+	f, err := d.l.b.Open(d.l.name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if uint64(fi.Size()) != d.size || fi.ModTime().UnixMilli() != d.mtime {
+		return errorf(portalv1.ErrorCode_ERROR_CODE_FILE_CHANGED, "%s", d.l.virtual)
+	}
+	if _, err := f.Seek(int64(d.offset), io.SeekStart); err != nil {
+		return err
+	}
+	n, err := io.CopyN(w, f, int64(d.size-d.offset))
+	if errors.Is(err, io.EOF) && uint64(n) < d.size-d.offset {
+		return errorf(portalv1.ErrorCode_ERROR_CODE_FILE_CHANGED, "%s shrank", d.l.virtual)
+	}
+	return err
+}
+
+// chunkWriter 把字节流切成不超过 cap(buf) 的消息发送。
+type chunkWriter struct {
+	ch  *channel
+	buf []byte
+	n   uint64
+}
+
+func (w *chunkWriter) Write(p []byte) (int, error) {
+	written := 0
+	for len(p) > 0 {
+		k := min(len(p), cap(w.buf)-len(w.buf))
+		w.buf = append(w.buf, p[:k]...)
+		p = p[k:]
+		written += k
+		if len(w.buf) == cap(w.buf) {
+			if err := w.flush(); err != nil {
+				return written, err
+			}
+		}
+	}
+	return written, nil
+}
+
+func (w *chunkWriter) flush() error {
+	if len(w.buf) == 0 {
+		return nil
+	}
+	// SCTP 发送时会复制数据，缓冲区可以复用。
+	if w.ch.closed.Load() || w.ch.sink.Send(w.buf) != nil {
+		return errSend
+	}
+	w.n += uint64(len(w.buf))
+	w.buf = w.buf[:0]
+	return nil
+}
+
+// writeArchive 把目录打包为 zip（store 模式）写入 w。跳过符号链接、特殊文件和无法读取的项。
+func writeArchive(w io.Writer, dir loc) error {
+	zw := zip.NewWriter(w)
+	if err := addDir(zw, dir, "", true); err != nil {
+		return err
+	}
+	return zw.Close()
+}
+
+func addDir(zw *zip.Writer, dir loc, prefix string, top bool) error {
+	d, err := dir.b.Open(dir.name)
+	if err != nil {
+		if top {
+			return err
+		}
+		return nil
+	}
+	names, err := d.Readdirnames(-1)
+	_ = d.Close()
+	if err != nil && top {
+		return err
+	}
+	slices.Sort(names)
+	for _, n := range names {
+		c := dir.child(n)
+		fi, err := c.b.Lstat(c.name)
+		if err != nil {
+			continue
+		}
+		name := prefix + n
+		switch {
+		case fi.IsDir():
+			h := &zip.FileHeader{Name: name + "/", Modified: fi.ModTime()}
+			h.SetMode(fi.Mode())
+			if _, err := zw.CreateHeader(h); err != nil {
+				return err
+			}
+			if err := addDir(zw, c, name+"/", false); err != nil {
+				return err
+			}
+		case fi.Mode().IsRegular():
+			if err := addFile(zw, c, name, fi); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func addFile(zw *zip.Writer, l loc, name string, fi fs.FileInfo) error {
+	f, err := l.b.Open(l.name)
+	if err != nil {
+		return nil // 无法读取：跳过
+	}
+	defer func() { _ = f.Close() }()
+	h := &zip.FileHeader{Name: name, Method: zip.Store, Modified: fi.ModTime()}
+	h.SetMode(fi.Mode())
+	out, err := zw.CreateHeader(h)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, f)
+	return err
+}

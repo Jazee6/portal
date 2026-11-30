@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file portal/v1/fs.proto.
  */
 export const file_portal_v1_fs: GenFile = /*@__PURE__*/
-  fileDesc("ChJwb3J0YWwvdjEvZnMucHJvdG8SCXBvcnRhbC52MSKjAwoJRnNSZXF1ZXN0EgoKAmlkGAEgASgNEiEKBGxpc3QYAiABKAsyES5wb3J0YWwudjEuRnNMaXN0SAASIQoEc3RhdBgDIAEoCzIRLnBvcnRhbC52MS5Gc1N0YXRIABIjCgVta2RpchgEIAEoCzISLnBvcnRhbC52MS5Gc01rZGlySAASJQoGcmVuYW1lGAUgASgLMhMucG9ydGFsLnYxLkZzUmVuYW1lSAASJQoGZGVsZXRlGAYgASgLMhMucG9ydGFsLnYxLkZzRGVsZXRlSAASLAoLdXBsb2FkX29wZW4YByABKAsyFS5wb3J0YWwudjEuVXBsb2FkT3BlbkgAEjAKDXVwbG9hZF9jb21taXQYCCABKAsyFy5wb3J0YWwudjEuVXBsb2FkQ29tbWl0SAASMAoNZG93bmxvYWRfb3BlbhgJIAEoCzIXLnBvcnRhbC52MS5Eb3dubG9hZE9wZW5IABI0Cg90cmFuc2Zlcl9jYW5jZWwYCiABKAsyGS5wb3J0YWwudjEuVHJhbnNmZXJDYW5jZWxIAEIJCgdyZXF1ZXN0IqACCgpGc1Jlc3BvbnNlEgoKAmlkGAEgASgNEiEKBWVycm9yGAIgASgLMhAucG9ydGFsLnYxLkVycm9ySAASHQoDYWNrGAMgASgLMg4ucG9ydGFsLnYxLkFja0gAEisKCWRpcmVjdG9yeRgEIAEoCzIWLnBvcnRhbC52MS5Gc0RpcmVjdG9yeUgAEiUKBWVudHJ5GAUgASgLMhQucG9ydGFsLnYxLkZpbGVFbnRyeUgAEjAKDXVwbG9hZF9vcGVuZWQYBiABKAsyFy5wb3J0YWwudjEuVXBsb2FkT3BlbmVkSAASNAoPZG93bmxvYWRfb3BlbmVkGAcgASgLMhkucG9ydGFsLnYxLkRvd25sb2FkT3BlbmVkSABCCAoGcmVzdWx0IqUBCglGaWxlRW50cnkSDAoEbmFtZRgBIAEoCRIhCgRraW5kGAIgASgOMhMucG9ydGFsLnYxLkZpbGVLaW5kEgwKBHNpemUYAyABKAQSGwoTbW9kaWZpZWRfYXRfdW5peF9tcxgEIAEoAxIMCgRtb2RlGAUgASgNEhMKC2xpbmtfdGFyZ2V0GAYgASgJEhkKEWxpbmtfdG9fZGlyZWN0b3J5GAcgASgIIhYKBkZzTGlzdBIMCgRwYXRoGAEgASgJIkIKC0ZzRGlyZWN0b3J5EgwKBHBhdGgYASABKAkSJQoHZW50cmllcxgCIAMoCzIULnBvcnRhbC52MS5GaWxlRW50cnkiFgoGRnNTdGF0EgwKBHBhdGgYASABKAkiFwoHRnNNa2RpchIMCgRwYXRoGAEgASgJIiQKCEZzUmVuYW1lEgwKBGZyb20YASABKAkSCgoCdG8YAiABKAkiGQoIRnNEZWxldGUSDQoFcGF0aHMYASADKAkiVwoKVXBsb2FkT3BlbhIMCgRwYXRoGAEgASgJEgwKBHNpemUYAiABKAQSEQoJb3ZlcndyaXRlGAMgASgIEhoKEnJlc3VtZV90cmFuc2Zlcl9pZBgEIAEoCSIzCgxVcGxvYWRPcGVuZWQSEwoLdHJhbnNmZXJfaWQYASABKAkSDgoGb2Zmc2V0GAIgASgEIjMKDFVwbG9hZENvbW1pdBITCgt0cmFuc2Zlcl9pZBgBIAEoCRIOCgZzaGEyNTYYAiABKAwiaQoMRG93bmxvYWRPcGVuEgwKBHBhdGgYASABKAkSDgoGb2Zmc2V0GAIgASgEEhUKDWV4cGVjdGVkX3NpemUYAyABKAQSJAocZXhwZWN0ZWRfbW9kaWZpZWRfYXRfdW5peF9tcxgEIAEoAyJhCg5Eb3dubG9hZE9wZW5lZBITCgt0cmFuc2Zlcl9pZBgBIAEoCRIMCgRzaXplGAIgASgEEhsKE21vZGlmaWVkX2F0X3VuaXhfbXMYAyABKAMSDwoHYXJjaGl2ZRgEIAEoCCIlCg5UcmFuc2ZlckNhbmNlbBITCgt0cmFuc2Zlcl9pZBgBIAEoCSp+CghGaWxlS2luZBIZChVGSUxFX0tJTkRfVU5TUEVDSUZJRUQQABISCg5GSUxFX0tJTkRfRklMRRABEhcKE0ZJTEVfS0lORF9ESVJFQ1RPUlkQAhIVChFGSUxFX0tJTkRfU1lNTElOSxADEhMKD0ZJTEVfS0lORF9PVEhFUhAEQpYBCg1jb20ucG9ydGFsLnYxQgdGc1Byb3RvUAFaN3BvcnRhbC52dWlraS5jb20vaG9zdC9pbnRlcm5hbC9wcm90by9wb3J0YWwvdjE7cG9ydGFsdjGiAgNQWFiqAglQb3J0YWwuVjHKAglQb3J0YWxcVjHiAhVQb3J0YWxcVjFcR1BCTWV0YWRhdGHqAgpQb3J0YWw6OlYxYgZwcm90bzM", [file_portal_v1_common]);
+  fileDesc("ChJwb3J0YWwvdjEvZnMucHJvdG8SCXBvcnRhbC52MSKjAwoJRnNSZXF1ZXN0EgoKAmlkGAEgASgNEiEKBGxpc3QYAiABKAsyES5wb3J0YWwudjEuRnNMaXN0SAASIQoEc3RhdBgDIAEoCzIRLnBvcnRhbC52MS5Gc1N0YXRIABIjCgVta2RpchgEIAEoCzISLnBvcnRhbC52MS5Gc01rZGlySAASJQoGcmVuYW1lGAUgASgLMhMucG9ydGFsLnYxLkZzUmVuYW1lSAASJQoGZGVsZXRlGAYgASgLMhMucG9ydGFsLnYxLkZzRGVsZXRlSAASLAoLdXBsb2FkX29wZW4YByABKAsyFS5wb3J0YWwudjEuVXBsb2FkT3BlbkgAEjAKDXVwbG9hZF9jb21taXQYCCABKAsyFy5wb3J0YWwudjEuVXBsb2FkQ29tbWl0SAASMAoNZG93bmxvYWRfb3BlbhgJIAEoCzIXLnBvcnRhbC52MS5Eb3dubG9hZE9wZW5IABI0Cg90cmFuc2Zlcl9jYW5jZWwYCiABKAsyGS5wb3J0YWwudjEuVHJhbnNmZXJDYW5jZWxIAEIJCgdyZXF1ZXN0ItoCCgpGc1Jlc3BvbnNlEgoKAmlkGAEgASgNEiEKBWVycm9yGAIgASgLMhAucG9ydGFsLnYxLkVycm9ySAASHQoDYWNrGAMgASgLMg4ucG9ydGFsLnYxLkFja0gAEisKCWRpcmVjdG9yeRgEIAEoCzIWLnBvcnRhbC52MS5Gc0RpcmVjdG9yeUgAEiUKBWVudHJ5GAUgASgLMhQucG9ydGFsLnYxLkZpbGVFbnRyeUgAEjAKDXVwbG9hZF9vcGVuZWQYBiABKAsyFy5wb3J0YWwudjEuVXBsb2FkT3BlbmVkSAASNAoPZG93bmxvYWRfb3BlbmVkGAcgASgLMhkucG9ydGFsLnYxLkRvd25sb2FkT3BlbmVkSAASOAoRdHJhbnNmZXJfZmluaXNoZWQYCCABKAsyGy5wb3J0YWwudjEuVHJhbnNmZXJGaW5pc2hlZEgAQggKBnJlc3VsdCKlAQoJRmlsZUVudHJ5EgwKBG5hbWUYASABKAkSIQoEa2luZBgCIAEoDjITLnBvcnRhbC52MS5GaWxlS2luZBIMCgRzaXplGAMgASgEEhsKE21vZGlmaWVkX2F0X3VuaXhfbXMYBCABKAMSDAoEbW9kZRgFIAEoDRITCgtsaW5rX3RhcmdldBgGIAEoCRIZChFsaW5rX3RvX2RpcmVjdG9yeRgHIAEoCCIWCgZGc0xpc3QSDAoEcGF0aBgBIAEoCSJTCgtGc0RpcmVjdG9yeRIMCgRwYXRoGAEgASgJEiUKB2VudHJpZXMYAiADKAsyFC5wb3J0YWwudjEuRmlsZUVudHJ5Eg8KB3BhcnRpYWwYAyABKAgiFgoGRnNTdGF0EgwKBHBhdGgYASABKAkiFwoHRnNNa2RpchIMCgRwYXRoGAEgASgJIiQKCEZzUmVuYW1lEgwKBGZyb20YASABKAkSCgoCdG8YAiABKAkiGQoIRnNEZWxldGUSDQoFcGF0aHMYASADKAkiVwoKVXBsb2FkT3BlbhIMCgRwYXRoGAEgASgJEgwKBHNpemUYAiABKAQSEQoJb3ZlcndyaXRlGAMgASgIEhoKEnJlc3VtZV90cmFuc2Zlcl9pZBgEIAEoCSIzCgxVcGxvYWRPcGVuZWQSEwoLdHJhbnNmZXJfaWQYASABKAkSDgoGb2Zmc2V0GAIgASgEIjMKDFVwbG9hZENvbW1pdBITCgt0cmFuc2Zlcl9pZBgBIAEoCRIOCgZzaGEyNTYYAiABKAwiaQoMRG93bmxvYWRPcGVuEgwKBHBhdGgYASABKAkSDgoGb2Zmc2V0GAIgASgEEhUKDWV4cGVjdGVkX3NpemUYAyABKAQSJAocZXhwZWN0ZWRfbW9kaWZpZWRfYXRfdW5peF9tcxgEIAEoAyJhCg5Eb3dubG9hZE9wZW5lZBITCgt0cmFuc2Zlcl9pZBgBIAEoCRIMCgRzaXplGAIgASgEEhsKE21vZGlmaWVkX2F0X3VuaXhfbXMYAyABKAMSDwoHYXJjaGl2ZRgEIAEoCCIlCg5UcmFuc2ZlckNhbmNlbBITCgt0cmFuc2Zlcl9pZBgBIAEoCSJXChBUcmFuc2ZlckZpbmlzaGVkEhMKC3RyYW5zZmVyX2lkGAEgASgJEh8KBWVycm9yGAIgASgLMhAucG9ydGFsLnYxLkVycm9yEg0KBWJ5dGVzGAMgASgEKn4KCEZpbGVLaW5kEhkKFUZJTEVfS0lORF9VTlNQRUNJRklFRBAAEhIKDkZJTEVfS0lORF9GSUxFEAESFwoTRklMRV9LSU5EX0RJUkVDVE9SWRACEhUKEUZJTEVfS0lORF9TWU1MSU5LEAMSEwoPRklMRV9LSU5EX09USEVSEARClgEKDWNvbS5wb3J0YWwudjFCB0ZzUHJvdG9QAVo3cG9ydGFsLnZ1aWtpLmNvbS9ob3N0L2ludGVybmFsL3Byb3RvL3BvcnRhbC92MTtwb3J0YWx2MaICA1BYWKoCCVBvcnRhbC5WMcoCCVBvcnRhbFxWMeICFVBvcnRhbFxWMVxHUEJNZXRhZGF0YeoCClBvcnRhbDo6VjFiBnByb3RvMw", [file_portal_v1_common]);
 
 /**
  * @generated from message portal.v1.FsRequest
@@ -97,6 +97,8 @@ export const FsRequestSchema: GenMessage<FsRequest> = /*@__PURE__*/
  */
 export type FsResponse = Message<"portal.v1.FsResponse"> & {
   /**
+   * 对应请求的 id；Host 主动推送（transfer_finished）时为 0。
+   *
    * @generated from field: uint32 id = 1;
    */
   id: number;
@@ -140,6 +142,12 @@ export type FsResponse = Message<"portal.v1.FsResponse"> & {
      */
     value: DownloadOpened;
     case: "downloadOpened";
+  } | {
+    /**
+     * @generated from field: portal.v1.TransferFinished transfer_finished = 8;
+     */
+    value: TransferFinished;
+    case: "transferFinished";
   } | { case: undefined; value?: undefined };
 };
 
@@ -235,6 +243,13 @@ export type FsDirectory = Message<"portal.v1.FsDirectory"> & {
    * @generated from field: repeated portal.v1.FileEntry entries = 2;
    */
   entries: FileEntry[];
+
+  /**
+   * 为 true 时同一 id 还有后续分片，Controller 合并 entries，直到收到 partial 为 false 的一条。
+   *
+   * @generated from field: bool partial = 3;
+   */
+  partial: boolean;
 };
 
 /**
@@ -305,7 +320,7 @@ export const FsRenameSchema: GenMessage<FsRename> = /*@__PURE__*/
   messageDesc(file_portal_v1_fs, 7);
 
 /**
- * 递归删除。界面在发出前做二次确认。
+ * 递归删除。界面在发出前做二次确认。虚拟根与 Windows 盘符根不能删除。
  *
  * @generated from message portal.v1.FsDelete
  */
@@ -493,6 +508,39 @@ export type TransferCancel = Message<"portal.v1.TransferCancel"> & {
  */
 export const TransferCancelSchema: GenMessage<TransferCancel> = /*@__PURE__*/
   messageDesc(file_portal_v1_fs, 14);
+
+/**
+ * Host 主动推送（FsResponse.id 为 0）：下载发送结束，或上传写入出错。
+ *
+ * @generated from message portal.v1.TransferFinished
+ */
+export type TransferFinished = Message<"portal.v1.TransferFinished"> & {
+  /**
+   * @generated from field: string transfer_id = 1;
+   */
+  transferId: string;
+
+  /**
+   * 未设置表示成功。
+   *
+   * @generated from field: portal.v1.Error error = 2;
+   */
+  error?: Error | undefined;
+
+  /**
+   * 下载：从 offset 起实际发送的字节数；上传：已写入的字节数（续传的 offset）。
+   *
+   * @generated from field: uint64 bytes = 3;
+   */
+  bytes: bigint;
+};
+
+/**
+ * Describes the message portal.v1.TransferFinished.
+ * Use `create(TransferFinishedSchema)` to create a new message.
+ */
+export const TransferFinishedSchema: GenMessage<TransferFinished> = /*@__PURE__*/
+  messageDesc(file_portal_v1_fs, 15);
 
 /**
  * @generated from enum portal.v1.FileKind
