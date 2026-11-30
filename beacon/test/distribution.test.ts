@@ -1,6 +1,12 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { type Server, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -143,6 +149,17 @@ describe.skipIf(process.platform === "win32")("run.sh", () => {
     expect(again.code).toBe(0);
     expect(again.stdout).toBe("beacon=https://my.beacon\n");
     expect(requests.length).toBe(n);
+  });
+
+  it("下载新版本后删除其他版本的缓存，不动其他目录", async () => {
+    const root = join(tmp, "c3/portal");
+    for (const d of ["1.0.0", "1.2.2-rc.1", "notes"]) {
+      mkdirSync(join(root, d), { recursive: true });
+      writeFileSync(join(root, d, "portal"), "old");
+    }
+    const r = await run("c3", []);
+    expect(r.code).toBe(0);
+    expect(execFileSync("ls", [root]).toString()).toBe("1.2.3\nnotes\n");
   });
 
   it("校验和不符时报错且不留下缓存", async () => {

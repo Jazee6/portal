@@ -2,7 +2,7 @@
 #   irm <beacon>/run.ps1 | iex
 #   & ([scriptblock]::Create((irm <beacon>/run.ps1))) --no-desktop
 # 下载 gzip 压缩的二进制，对照 Release 的 checksums.txt 校验后解压到
-# %LOCALAPPDATA%\portal\<version>\portal.exe 并运行，参数透传。
+# %LOCALAPPDATA%\portal\<version>\portal.exe 并运行，参数透传；下载新版本后删除其他版本的缓存。
 # 整个脚本包在函数里，下载被截断时不会执行半截命令；出错时不调用 exit，避免关闭用户的 PowerShell 窗口。
 
 function Invoke-Portal {
@@ -36,7 +36,8 @@ function Invoke-Portal {
 	}
 
 	$name = "portal-windows-$arch.exe.gz"
-	$dir = Join-Path $env:LOCALAPPDATA "portal\$version"
+	$root = Join-Path $env:LOCALAPPDATA 'portal'
+	$dir = Join-Path $root $version
 	$bin = Join-Path $dir 'portal.exe'
 
 	if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) {
@@ -81,6 +82,10 @@ function Invoke-Portal {
 		} finally {
 			Remove-Item -LiteralPath $gz, $tmp, $sums -Force -ErrorAction SilentlyContinue
 		}
+		# 删除其他版本的缓存。只删名字像版本号的目录；仍在运行的旧版本文件被占用，删不掉就跳过。
+		Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue |
+			Where-Object { $_.Name -ne $version -and $_.Name -match '^\d+\.\d+\.\d+' } |
+			ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
 	}
 
 	# 没有自行指定时，连接提供这个脚本的 Beacon（自部署时无需再加 --beacon）；结束后恢复，不影响当前会话。

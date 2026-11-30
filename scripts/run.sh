@@ -3,7 +3,7 @@
 #   curl -fsSL <beacon>/run | sh
 #   curl -fsSL <beacon>/run | sh -s -- --no-desktop
 # 下载 gzip 压缩的二进制，对照 Release 的 checksums.txt 校验后解压到
-# ${XDG_CACHE_HOME:-~/.cache}/portal/<version>/portal 并 exec，参数透传。
+# ${XDG_CACHE_HOME:-~/.cache}/portal/<version>/portal 并 exec，参数透传；下载新版本后删除其他版本的缓存。
 # 整个脚本包在函数里，下载被截断时不会执行半截命令。
 set -eu
 
@@ -58,12 +58,25 @@ sha256() {
 	fi
 }
 
+# 删除其他版本的缓存。只删名字像版本号的目录；仍在运行的旧版本不受影响，文件删除后进程照常运行。
+clean_old() { # root
+	for old in "$1"/*; do
+		[ -d "$old" ] || continue
+		v=${old##*/}
+		[ "$v" != "$PORTAL_VERSION" ] || continue
+		case "$v" in
+		[0-9]*.[0-9]*.[0-9]*) rm -rf "$old" ;;
+		esac
+	done
+}
+
 main() {
 	[ -n "$PORTAL_VERSION" ] || fail "this Beacon has no Host release configured (HOST_VERSION)"
 	os=$(detect_os)
 	arch=$(detect_arch)
 	name="portal-$os-$arch.gz"
-	dir="${XDG_CACHE_HOME:-$HOME/.cache}/portal/$PORTAL_VERSION"
+	root="${XDG_CACHE_HOME:-$HOME/.cache}/portal"
+	dir="$root/$PORTAL_VERSION"
 	bin="$dir/portal"
 
 	if [ ! -x "$bin" ]; then
@@ -85,6 +98,7 @@ main() {
 		mv -f "$tmp" "$bin"
 		rm -f "$gz" "$sums"
 		trap - EXIT
+		clean_old "$root"
 	fi
 
 	# 没有自行指定时，连接提供这个脚本的 Beacon（自部署时无需再加 --beacon）。

@@ -22,6 +22,8 @@ curl -fsSL https://portal.vuiki.com/run | sh -s -- --no-desktop
 
 脚本把 Host 下载到缓存目录（`~/.cache/portal/`，Windows 为 `%LOCALAPPDATA%\portal\`），对照 Release 的 `checksums.txt` 校验后运行。这一步只能发现下载损坏，不能证明文件来源可信：校验清单和二进制来自同一个 Release。
 
+缓存目录只保留当前版本，下载新版本时删除旧版本。Host 本身不写配置、日志或凭据：链接、Join Code 和 Host token 只在内存里，退出后失效。不再使用时删除上面的缓存目录即可。注意 Shell 里执行的命令会照常记入你的 shell 历史，Files 中上传、删除的文件也是真实的改动。
+
 终端会显示一条链接、二维码和一个 Join Code（如 `42-718305`）。对方打开链接，或者在 Portal 首页输入 Join Code，就能直接进入。Join Code 只能使用一次，用过就会自动换新码。按 `r` 作废当前链接和 Join Code、换新的（已连接的人不受影响），按 `K` 踢出所有人，按 Ctrl+C 关闭。
 
 ## 常用参数
