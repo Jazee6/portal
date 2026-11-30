@@ -56,7 +56,6 @@
   "log.link": "链接：{{.Link}}",
   "log.capabilities": "开放：{{.List}}",
   "log.disabled": "{{.Capability}} 已禁用：{{.Reason}}",
-  "reason.desktopLater": "暂不可用",
   "reason.flag": "已由 {{.Flag}} 禁用",
   "reason.noShell": "没有找到可用的 shell",
   "closed.byHost": "Portal 已关闭。",
@@ -89,5 +88,7 @@
   "key.grantDriver": "交出输入权",
   "tag.driver": "Driver",
   "tag.requesting": "申请中",
-  "driver.locked": "输入权已由你收回并锁定"
+  "driver.locked": "输入权已由你收回并锁定",
+  "reason.screenPermission": "需要屏幕录制权限：在“系统设置 → 隐私与安全性 → 屏幕与系统录音”中允许当前终端，然后重启终端",
+  "reason.desktopUnsupported": "本平台暂不支持"
 }

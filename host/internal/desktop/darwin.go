@@ -1,0 +1,667 @@
+//go:build darwin
+
+package desktop
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"runtime"
+	"sync"
+	"time"
+	"unsafe"
+
+	"github.com/ebitengine/purego"
+	"github.com/ebitengine/purego/objc"
+)
+
+// macOS：ScreenCaptureKit 采集（420v 像素缓冲）→ VideoToolbox H.264 硬件编码，全部经 purego 调用，不依赖 cgo。
+
+const (
+	maxWidth  = 2560
+	maxHeight = 1600
+	bitRate   = 8_000_000
+	maxFPS    = 60
+
+	pixelFormat420v  = 0x34323076 // kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+	codecH264        = 0x61766331 // kCMVideoCodecType_H264 'avc1'
+	cmTimeValid      = 1
+	scOutputScreen   = 0 // SCStreamOutputTypeScreen
+	scStatusComplete = 0 // SCFrameStatusComplete
+)
+
+// cmTime 对应 CMTime。
+type cmTime struct {
+	Value     int64
+	Timescale int32
+	Flags     uint32
+	Epoch     int64
+}
+
+var (
+	macOnce sync.Once
+	macErr  error
+
+	// CoreGraphics
+	cgPreflightScreenCaptureAccess func() bool
+	cgRequestScreenCaptureAccess   func() bool
+	cgGetActiveDisplayList         func(max uint32, ids *uint32, count *uint32) int32
+	cgMainDisplayID                func() uint32
+	cgDisplayCopyDisplayMode       func(id uint32) uintptr
+	cgDisplayModeGetPixelWidth     func(mode uintptr) uintptr
+	cgDisplayModeGetPixelHeight    func(mode uintptr) uintptr
+	cgDisplayModeRelease           func(mode uintptr)
+
+	// CoreFoundation
+	cfRelease              func(uintptr)
+	cfArrayGetCount        func(uintptr) int
+	cfArrayGetValueAtIndex func(uintptr, int) uintptr
+	cfDictionaryGetValue   func(dict, key uintptr) uintptr
+	cfBooleanGetValue      func(uintptr) bool
+	kCFBooleanTrue         uintptr
+	kCFBooleanFalse        uintptr
+
+	// CoreMedia / CoreVideo
+	cmSampleBufferGetSampleAttachmentsArray            func(sb uintptr, create bool) uintptr
+	cmSampleBufferGetImageBuffer                       func(sb uintptr) uintptr
+	cmSampleBufferGetDataBuffer                        func(sb uintptr) uintptr
+	cmSampleBufferGetFormatDescription                 func(sb uintptr) uintptr
+	cmBlockBufferGetDataLength                         func(bb uintptr) uintptr
+	cmBlockBufferCopyDataBytes                         func(bb, offset, length uintptr, dst unsafe.Pointer) int32
+	cmVideoFormatDescriptionGetH264ParameterSetAtIndex func(fd, index uintptr, ptr *uintptr, size *uintptr, count *uintptr, nalHeaderLen *int32) int32
+	cvPixelBufferRetain                                func(uintptr) uintptr
+	cvPixelBufferRelease                               func(uintptr)
+	kCMSampleAttachmentKeyNotSync                      uintptr
+
+	// VideoToolbox
+	vtCompressionSessionCreate      func(alloc uintptr, w, h int32, codec uint32, spec, srcAttrs, dataAlloc, cb, refcon uintptr, out *uintptr) int32
+	vtSessionSetProperty            func(session, key, value uintptr) int32
+	vtCompressionSessionPrepare     func(session uintptr) int32
+	vtCompressionSessionEncodeFrame func(session, pixelBuffer uintptr, pts, duration cmTime, props, refcon uintptr, flags unsafe.Pointer) int32
+	vtCompressionSessionInvalidate  func(session uintptr)
+	vtKeys                          map[string]uintptr
+
+	// ScreenCaptureKit / libdispatch / objc
+	scFrameInfoStatus   uintptr
+	dispatchQueueCreate func(label string, attr uintptr) uintptr
+	autoreleasePoolPush func() uintptr
+	autoreleasePoolPop  func(uintptr)
+	msgSendCMTime       func(id objc.ID, sel objc.SEL, t cmTime)
+	outputClass         objc.Class
+	vtCallback          uintptr
+
+	streamsMu sync.Mutex
+	// byOutput 与 byRefcon 把回调映射回 Go 的 macStream。
+	byOutput  = map[objc.ID]*macStream{}
+	byRefcon  = map[uintptr]*macStream{}
+	refconSeq uintptr
+)
+
+func framework(name string) (uintptr, error) {
+	return purego.Dlopen("/System/Library/Frameworks/"+name+".framework/"+name, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+}
+
+// symbolValue 读取导出的全局常量（如 CFStringRef）。
+func symbolValue(lib uintptr, name string) (uintptr, error) {
+	p, err := purego.Dlsym(lib, name)
+	if err != nil {
+		return 0, err
+	}
+	return *(*uintptr)(cPtr(p)), nil
+}
+
+func loadMac() error {
+	macOnce.Do(func() { macErr = doLoadMac() })
+	return macErr
+}
+
+func doLoadMac() (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("desktop: %v", r)
+		}
+	}()
+	libs := map[string]uintptr{}
+	for _, n := range []string{"CoreFoundation", "CoreGraphics", "CoreMedia", "CoreVideo", "VideoToolbox", "ScreenCaptureKit"} {
+		h, err := framework(n)
+		if err != nil {
+			return fmt.Errorf("desktop: load %s: %w", n, err)
+		}
+		libs[n] = h
+	}
+	sys, err := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		return err
+	}
+	objcLib, err := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		return err
+	}
+	reg := func(fptr any, lib uintptr, name string) { purego.RegisterLibFunc(fptr, lib, name) }
+
+	cg := libs["CoreGraphics"]
+	reg(&cgPreflightScreenCaptureAccess, cg, "CGPreflightScreenCaptureAccess")
+	reg(&cgRequestScreenCaptureAccess, cg, "CGRequestScreenCaptureAccess")
+	reg(&cgGetActiveDisplayList, cg, "CGGetActiveDisplayList")
+	reg(&cgMainDisplayID, cg, "CGMainDisplayID")
+	reg(&cgDisplayCopyDisplayMode, cg, "CGDisplayCopyDisplayMode")
+	reg(&cgDisplayModeGetPixelWidth, cg, "CGDisplayModeGetPixelWidth")
+	reg(&cgDisplayModeGetPixelHeight, cg, "CGDisplayModeGetPixelHeight")
+	reg(&cgDisplayModeRelease, cg, "CGDisplayModeRelease")
+
+	cf := libs["CoreFoundation"]
+	reg(&cfRelease, cf, "CFRelease")
+	reg(&cfArrayGetCount, cf, "CFArrayGetCount")
+	reg(&cfArrayGetValueAtIndex, cf, "CFArrayGetValueAtIndex")
+	reg(&cfDictionaryGetValue, cf, "CFDictionaryGetValue")
+	reg(&cfBooleanGetValue, cf, "CFBooleanGetValue")
+	if kCFBooleanTrue, err = symbolValue(cf, "kCFBooleanTrue"); err != nil {
+		return err
+	}
+	if kCFBooleanFalse, err = symbolValue(cf, "kCFBooleanFalse"); err != nil {
+		return err
+	}
+
+	cm := libs["CoreMedia"]
+	reg(&cmSampleBufferGetSampleAttachmentsArray, cm, "CMSampleBufferGetSampleAttachmentsArray")
+	reg(&cmSampleBufferGetImageBuffer, cm, "CMSampleBufferGetImageBuffer")
+	reg(&cmSampleBufferGetDataBuffer, cm, "CMSampleBufferGetDataBuffer")
+	reg(&cmSampleBufferGetFormatDescription, cm, "CMSampleBufferGetFormatDescription")
+	reg(&cmBlockBufferGetDataLength, cm, "CMBlockBufferGetDataLength")
+	reg(&cmBlockBufferCopyDataBytes, cm, "CMBlockBufferCopyDataBytes")
+	reg(&cmVideoFormatDescriptionGetH264ParameterSetAtIndex, cm, "CMVideoFormatDescriptionGetH264ParameterSetAtIndex")
+	if kCMSampleAttachmentKeyNotSync, err = symbolValue(cm, "kCMSampleAttachmentKey_NotSync"); err != nil {
+		return err
+	}
+	cv := libs["CoreVideo"]
+	reg(&cvPixelBufferRetain, cv, "CVPixelBufferRetain")
+	reg(&cvPixelBufferRelease, cv, "CVPixelBufferRelease")
+
+	vt := libs["VideoToolbox"]
+	reg(&vtCompressionSessionCreate, vt, "VTCompressionSessionCreate")
+	reg(&vtSessionSetProperty, vt, "VTSessionSetProperty")
+	reg(&vtCompressionSessionPrepare, vt, "VTCompressionSessionPrepareToEncodeFrames")
+	reg(&vtCompressionSessionEncodeFrame, vt, "VTCompressionSessionEncodeFrame")
+	reg(&vtCompressionSessionInvalidate, vt, "VTCompressionSessionInvalidate")
+	vtKeys = map[string]uintptr{}
+	for _, k := range []string{
+		"kVTCompressionPropertyKey_RealTime", "kVTCompressionPropertyKey_ProfileLevel",
+		"kVTCompressionPropertyKey_AllowFrameReordering", "kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration",
+		"kVTCompressionPropertyKey_AverageBitRate", "kVTCompressionPropertyKey_ExpectedFrameRate",
+		"kVTEncodeFrameOptionKey_ForceKeyFrame", "kVTVideoEncoderSpecification_EnableLowLatencyRateControl",
+		"kVTProfileLevel_H264_Baseline_AutoLevel",
+	} {
+		v, err := symbolValue(vt, k)
+		if err != nil {
+			return err
+		}
+		vtKeys[k] = v
+	}
+	// Constrained Baseline 从 macOS 12 起才有。
+	if v, err := symbolValue(vt, "kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel"); err == nil {
+		vtKeys["profile"] = v
+	} else {
+		vtKeys["profile"] = vtKeys["kVTProfileLevel_H264_Baseline_AutoLevel"]
+	}
+
+	if scFrameInfoStatus, err = symbolValue(libs["ScreenCaptureKit"], "SCStreamFrameInfoStatus"); err != nil {
+		return err
+	}
+	reg(&dispatchQueueCreate, sys, "dispatch_queue_create")
+	reg(&autoreleasePoolPush, objcLib, "objc_autoreleasePoolPush")
+	reg(&autoreleasePoolPop, objcLib, "objc_autoreleasePoolPop")
+	reg(&msgSendCMTime, objcLib, "objc_msgSend")
+
+	// 没有任何已加载的镜像引用 SCStreamOutput 时运行时里查不到这个协议；ScreenCaptureKit 只按方法名回调，不要求声明。
+	var protos []*objc.Protocol
+	if p := objc.GetProtocol("SCStreamOutput"); p != nil {
+		protos = append(protos, p)
+	}
+	outputClass, err = objc.RegisterClass("PortalStreamOutput", objc.GetClass("NSObject"), protos, nil, []objc.MethodDef{{
+		Cmd: objc.RegisterName("stream:didOutputSampleBuffer:ofType:"),
+		Fn:  onCapturedFrame,
+	}})
+	if err != nil {
+		return err
+	}
+	vtCallback = purego.NewCallback(onEncodedFrame)
+	return nil
+}
+
+// withPool 在固定的系统线程上、在 autorelease pool 中运行 fn。
+func withPool(fn func()) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pool := autoreleasePoolPush()
+	defer autoreleasePoolPop(pool)
+	fn()
+}
+
+// cPtr 把 C 返回的地址转为 unsafe.Pointer（地址不由 Go 管理，不受 GC 移动影响）。
+func cPtr(p uintptr) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(&p)) }
+
+func sel(name string) objc.SEL { return objc.RegisterName(name) }
+
+func class(name string) objc.ID { return objc.ID(objc.GetClass(name)) }
+
+func nsNumberInt(v int) objc.ID { return class("NSNumber").Send(sel("numberWithLongLong:"), int64(v)) }
+
+// ===== Source =====
+
+type macSource struct{}
+
+// NewSource 返回本机的 Desktop 实现。没有屏幕录制权限时返回 ErrScreenPermission（并触发系统授权提示）。
+func NewSource() (Source, error) {
+	if err := loadMac(); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
+	}
+	if !cgPreflightScreenCaptureAccess() {
+		cgRequestScreenCaptureAccess()
+		return nil, ErrScreenPermission
+	}
+	return macSource{}, nil
+}
+
+func (macSource) Displays() ([]Display, error) {
+	var ids [16]uint32
+	var n uint32
+	if cgGetActiveDisplayList(uint32(len(ids)), &ids[0], &n) != 0 {
+		return nil, errors.New("desktop: CGGetActiveDisplayList failed")
+	}
+	main := cgMainDisplayID()
+	out := make([]Display, 0, n)
+	for i, id := range ids[:n] {
+		w, h := pixelSize(id)
+		out = append(out, Display{ID: fmt.Sprint(id), Name: fmt.Sprintf("Display %d", i+1), Width: w, Height: h, Primary: id == main})
+	}
+	return out, nil
+}
+
+func pixelSize(id uint32) (int, int) {
+	mode := cgDisplayCopyDisplayMode(id)
+	if mode == 0 {
+		return 0, 0
+	}
+	defer cgDisplayModeRelease(mode)
+	return int(cgDisplayModeGetPixelWidth(mode)), int(cgDisplayModeGetPixelHeight(mode))
+}
+
+// outputSize 把物理像素缩放到 maxWidth×maxHeight 以内，保持宽高比，取偶数。
+func outputSize(w, h int) (int, int) {
+	s := min(1, float64(maxWidth)/float64(w), float64(maxHeight)/float64(h))
+	return int(float64(w)*s) &^ 1, int(float64(h)*s) &^ 1
+}
+
+type macStream struct {
+	out    func(Sample)
+	refcon uintptr
+	start  time.Time
+
+	mu       sync.Mutex
+	session  uintptr
+	last     uintptr // 最近一帧的 CVPixelBuffer（已 retain），画面静止时用来补关键帧
+	forceKey bool
+	closed   bool
+
+	scStream objc.ID
+	output   objc.ID
+}
+
+func (macSource) Open(displayID string, out func(Sample)) (Stream, error) {
+	var id uint32
+	if _, err := fmt.Sscan(displayID, &id); err != nil {
+		return nil, fmt.Errorf("desktop: bad display %q", displayID)
+	}
+	w, h := outputSize(pixelSize(id))
+	if w == 0 || h == 0 {
+		return nil, fmt.Errorf("desktop: display %q not found", displayID)
+	}
+	display, err := findSCDisplay(id)
+	if err != nil {
+		return nil, err
+	}
+	s := &macStream{out: out, start: time.Now(), forceKey: true}
+	streamsMu.Lock()
+	refconSeq++
+	s.refcon = refconSeq
+	byRefcon[s.refcon] = s
+	streamsMu.Unlock()
+	if err := s.createEncoder(w, h); err != nil {
+		s.unregister()
+		return nil, err
+	}
+	if err := s.startCapture(display, w, h); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// findSCDisplay 经 SCShareableContent 取得 SCDisplay（已 retain）。
+func findSCDisplay(id uint32) (objc.ID, error) {
+	type result struct {
+		display objc.ID
+		err     error
+	}
+	done := make(chan result, 1)
+	block := objc.NewBlock(func(_ objc.Block, content objc.ID, nsErr objc.ID) {
+		if content == 0 {
+			done <- result{err: fmt.Errorf("desktop: SCShareableContent: %s", describe(nsErr))}
+			return
+		}
+		displays := content.Send(sel("displays"))
+		n := int(displays.Send(sel("count")))
+		for i := range n {
+			d := displays.Send(sel("objectAtIndex:"), uintptr(i))
+			if uint32(d.Send(sel("displayID"))) == id {
+				d.Send(sel("retain"))
+				done <- result{display: d}
+				return
+			}
+		}
+		done <- result{err: fmt.Errorf("desktop: display %d not shareable", id)}
+	})
+	defer block.Release()
+	withPool(func() {
+		class("SCShareableContent").Send(sel("getShareableContentWithCompletionHandler:"), block)
+	})
+	select {
+	case r := <-done:
+		return r.display, r.err
+	case <-time.After(10 * time.Second):
+		return 0, errors.New("desktop: SCShareableContent timed out")
+	}
+}
+
+func describe(nsErr objc.ID) string {
+	if nsErr == 0 {
+		return "unknown error"
+	}
+	desc := nsErr.Send(sel("localizedDescription"))
+	return goString(desc)
+}
+
+func goString(ns objc.ID) string {
+	if ns == 0 {
+		return ""
+	}
+	p := ns.Send(sel("UTF8String"))
+	if p == 0 {
+		return ""
+	}
+	var b []byte
+	for i := uintptr(0); ; i++ {
+		c := *(*byte)(cPtr(uintptr(p) + i))
+		if c == 0 {
+			break
+		}
+		b = append(b, c)
+	}
+	return string(b)
+}
+
+func (s *macStream) createEncoder(w, h int) error {
+	var err error
+	withPool(func() {
+		spec := class("NSDictionary").Send(sel("dictionaryWithObject:forKey:"), objc.ID(kCFBooleanTrue), objc.ID(vtKeys["kVTVideoEncoderSpecification_EnableLowLatencyRateControl"]))
+		var session uintptr
+		if st := vtCompressionSessionCreate(0, int32(w), int32(h), codecH264, uintptr(spec), 0, 0, vtCallback, s.refcon, &session); st != 0 {
+			err = fmt.Errorf("desktop: VTCompressionSessionCreate: %d", st)
+			return
+		}
+		set := func(key string, v uintptr) { vtSessionSetProperty(session, vtKeys[key], v) }
+		set("kVTCompressionPropertyKey_RealTime", kCFBooleanTrue)
+		set("kVTCompressionPropertyKey_ProfileLevel", vtKeys["profile"])
+		set("kVTCompressionPropertyKey_AllowFrameReordering", kCFBooleanFalse)
+		set("kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration", uintptr(nsNumberInt(10)))
+		set("kVTCompressionPropertyKey_AverageBitRate", uintptr(nsNumberInt(bitRate)))
+		set("kVTCompressionPropertyKey_ExpectedFrameRate", uintptr(nsNumberInt(maxFPS)))
+		vtCompressionSessionPrepare(session)
+		s.session = session
+	})
+	return err
+}
+
+func (s *macStream) startCapture(display objc.ID, w, h int) error {
+	var err error
+	withPool(func() {
+		defer display.Send(sel("release"))
+		filter := class("SCContentFilter").Send(sel("alloc")).Send(sel("initWithDisplay:excludingWindows:"), display, class("NSArray").Send(sel("array")))
+		defer filter.Send(sel("release"))
+		cfg := class("SCStreamConfiguration").Send(sel("alloc")).Send(sel("init"))
+		defer cfg.Send(sel("release"))
+		cfg.Send(sel("setWidth:"), uintptr(w))
+		cfg.Send(sel("setHeight:"), uintptr(h))
+		cfg.Send(sel("setPixelFormat:"), uint32(pixelFormat420v))
+		cfg.Send(sel("setShowsCursor:"), true)
+		cfg.Send(sel("setQueueDepth:"), uintptr(5))
+		msgSendCMTime(cfg, sel("setMinimumFrameInterval:"), cmTime{Value: 1, Timescale: maxFPS, Flags: cmTimeValid})
+
+		s.scStream = class("SCStream").Send(sel("alloc")).Send(sel("initWithFilter:configuration:delegate:"), filter, cfg, objc.ID(0))
+		s.output = objc.ID(outputClass).Send(sel("alloc")).Send(sel("init"))
+		streamsMu.Lock()
+		byOutput[s.output] = s
+		streamsMu.Unlock()
+		queue := dispatchQueueCreate("com.vuiki.portal.capture\x00", 0)
+		var nsErr objc.ID
+		ok := objc.Send[bool](s.scStream, sel("addStreamOutput:type:sampleHandlerQueue:error:"), s.output, uintptr(scOutputScreen), queue, unsafe.Pointer(&nsErr))
+		if !ok {
+			err = fmt.Errorf("desktop: addStreamOutput: %s", describe(nsErr))
+		}
+	})
+	if err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	block := objc.NewBlock(func(_ objc.Block, nsErr objc.ID) {
+		if nsErr != 0 {
+			done <- fmt.Errorf("desktop: startCapture: %s", describe(nsErr))
+			return
+		}
+		done <- nil
+	})
+	defer block.Release()
+	withPool(func() { s.scStream.Send(sel("startCaptureWithCompletionHandler:"), block) })
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(10 * time.Second):
+		return errors.New("desktop: startCapture timed out")
+	}
+}
+
+// onCapturedFrame 是 SCStreamOutput 的回调，在采集队列上调用。
+func onCapturedFrame(self objc.ID, _ objc.SEL, _ objc.ID, sampleBuffer uintptr, typ int) {
+	if typ != scOutputScreen {
+		return
+	}
+	streamsMu.Lock()
+	s := byOutput[self]
+	streamsMu.Unlock()
+	if s == nil || !frameComplete(sampleBuffer) {
+		return
+	}
+	pb := cmSampleBufferGetImageBuffer(sampleBuffer)
+	if pb == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	cvPixelBufferRetain(pb)
+	if s.last != 0 {
+		cvPixelBufferRelease(s.last)
+	}
+	s.last = pb
+	s.encodeLocked(pb)
+}
+
+// frameComplete 检查 SCStreamFrameInfoStatus：画面没有变化时 ScreenCaptureKit 也会回调（Idle），不需要编码。
+func frameComplete(sb uintptr) bool {
+	arr := cmSampleBufferGetSampleAttachmentsArray(sb, false)
+	if arr == 0 || cfArrayGetCount(arr) == 0 {
+		return false
+	}
+	num := objc.ID(cfDictionaryGetValue(cfArrayGetValueAtIndex(arr, 0), scFrameInfoStatus))
+	return num != 0 && int(num.Send(sel("integerValue"))) == scStatusComplete
+}
+
+func (s *macStream) encodeLocked(pb uintptr) {
+	pts := cmTime{Value: int64(time.Since(s.start)), Timescale: 1_000_000_000, Flags: cmTimeValid}
+	var props uintptr
+	if s.forceKey {
+		s.forceKey = false
+		props = uintptr(class("NSDictionary").Send(sel("dictionaryWithObject:forKey:"), objc.ID(kCFBooleanTrue), objc.ID(vtKeys["kVTEncodeFrameOptionKey_ForceKeyFrame"])))
+	}
+	vtCompressionSessionEncodeFrame(s.session, pb, pts, cmTime{}, props, 0, nil)
+}
+
+// onEncodedFrame 是 VTCompressionOutputCallback。
+func onEncodedFrame(refcon, _ uintptr, status int32, _ uint32, sb uintptr) {
+	if status != 0 || sb == 0 {
+		return
+	}
+	streamsMu.Lock()
+	s := byRefcon[refcon]
+	streamsMu.Unlock()
+	if s == nil {
+		return
+	}
+	if smp, ok := annexB(sb); ok {
+		s.out(smp)
+	}
+}
+
+// annexB 把 VideoToolbox 输出的 AVCC（4 字节长度前缀）转为 Annex B，关键帧前加 SPS / PPS。
+func annexB(sb uintptr) (Sample, bool) {
+	bb := cmSampleBufferGetDataBuffer(sb)
+	if bb == 0 {
+		return Sample{}, false
+	}
+	n := cmBlockBufferGetDataLength(bb)
+	if n == 0 {
+		return Sample{}, false
+	}
+	avcc := make([]byte, n)
+	if cmBlockBufferCopyDataBytes(bb, 0, n, unsafe.Pointer(&avcc[0])) != 0 {
+		return Sample{}, false
+	}
+	key := true
+	if arr := cmSampleBufferGetSampleAttachmentsArray(sb, false); arr != 0 && cfArrayGetCount(arr) > 0 {
+		if v := cfDictionaryGetValue(cfArrayGetValueAtIndex(arr, 0), kCMSampleAttachmentKeyNotSync); v != 0 && cfBooleanGetValue(v) {
+			key = false
+		}
+	}
+	startCode := []byte{0, 0, 0, 1}
+	out := make([]byte, 0, len(avcc)+256)
+	if key {
+		fd := cmSampleBufferGetFormatDescription(sb)
+		var ptr, size, count uintptr
+		var hdr int32
+		if cmVideoFormatDescriptionGetH264ParameterSetAtIndex(fd, 0, &ptr, &size, &count, &hdr) == 0 {
+			for i := uintptr(0); i < count; i++ {
+				if cmVideoFormatDescriptionGetH264ParameterSetAtIndex(fd, i, &ptr, &size, nil, nil) != 0 {
+					break
+				}
+				out = append(out, startCode...)
+				out = append(out, unsafe.Slice((*byte)(cPtr(ptr)), size)...)
+			}
+		}
+	}
+	nals, ok := splitAVCC(avcc)
+	if !ok {
+		return Sample{}, false
+	}
+	for _, nal := range nals {
+		out = append(out, startCode...)
+		out = append(out, nal...)
+	}
+	return Sample{Data: out, Keyframe: key}, true
+}
+
+// splitAVCC 按 4 字节大端长度前缀拆出 NALU。
+func splitAVCC(b []byte) ([][]byte, bool) {
+	var nals [][]byte
+	for len(b) > 0 {
+		if len(b) < 4 {
+			return nil, false
+		}
+		l := binary.BigEndian.Uint32(b)
+		b = b[4:]
+		if uint64(l) > uint64(len(b)) {
+			return nil, false
+		}
+		nals = append(nals, b[:l])
+		b = b[l:]
+	}
+	return nals, true
+}
+
+// keyframeWait 是请求关键帧后等待新画面的时间，超时则用最近一帧重新编码（画面静止时没有新帧）。
+const keyframeWait = 100 * time.Millisecond
+
+func (s *macStream) Keyframe() {
+	s.mu.Lock()
+	s.forceKey = true
+	s.mu.Unlock()
+	time.AfterFunc(keyframeWait, func() {
+		withPool(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.forceKey && s.last != 0 && !s.closed {
+				s.encodeLocked(s.last)
+			}
+		})
+	})
+}
+
+func (s *macStream) unregister() {
+	streamsMu.Lock()
+	delete(byRefcon, s.refcon)
+	if s.output != 0 {
+		delete(byOutput, s.output)
+	}
+	streamsMu.Unlock()
+}
+
+func (s *macStream) Close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	s.mu.Unlock()
+	if s.scStream != 0 {
+		done := make(chan struct{})
+		block := objc.NewBlock(func(_ objc.Block, _ objc.ID) { close(done) })
+		withPool(func() { s.scStream.Send(sel("stopCaptureWithCompletionHandler:"), block) })
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+		}
+		block.Release()
+	}
+	s.mu.Lock()
+	if s.session != 0 {
+		vtCompressionSessionInvalidate(s.session)
+		cfRelease(s.session)
+		s.session = 0
+	}
+	if s.last != 0 {
+		cvPixelBufferRelease(s.last)
+		s.last = 0
+	}
+	s.mu.Unlock()
+	s.unregister()
+	withPool(func() {
+		if s.scStream != 0 {
+			s.scStream.Send(sel("release"))
+		}
+		if s.output != 0 {
+			s.output.Send(sel("release"))
+		}
+	})
+}

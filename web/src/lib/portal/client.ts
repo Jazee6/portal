@@ -76,6 +76,16 @@ export type CloseReason =
 
 export type Route = "direct" | "relay";
 
+// 输入权（Driver）的状态，来自 Host 推送的 DriverChanged。
+export interface DriverState {
+  you: boolean;
+  hasDriver: boolean;
+  // 当前 Driver 的显示名。
+  name: string;
+  // Host 已收回并锁定输入权，申请只能由 Host 分配。
+  hostLocked: boolean;
+}
+
 export type State =
   | { phase: "idle" }
   | { phase: "connecting"; hostOnline: boolean }
@@ -87,6 +97,8 @@ export type State =
       hostVersion: string;
       rtc: "connecting" | "connected" | "reconnecting";
       route: Route | null;
+      // Desktop 未开放或尚未收到时为 null。
+      driver: DriverState | null;
     }
   | { phase: "closed"; reason: CloseReason; hostVersion?: string };
 
@@ -201,6 +213,9 @@ export class PortalClient {
   private remoteCandidates: RTCIceCandidateInit[] = [];
   private capabilities: Capability[] = [];
   private hostVersion = "";
+  // Host 发来的桌面视频轨（P2P 连通后才有）。
+  private video: MediaStream | null = null;
+  private videoListeners = new Set<() => void>();
 
   // 续连。
   private resumeDeadline = 0;
@@ -623,6 +638,7 @@ export class PortalClient {
       hostVersion: this.hostVersion,
       rtc: "connecting",
       route: null,
+      driver: null,
     });
     // IceServers 可能先于 Admitted 被处理（两者经不同路径到达）。
     if (this.iceServers && !this.pc) this.createPeer();
@@ -656,6 +672,10 @@ export class PortalClient {
           usernameFragment: c.usernameFragment ?? undefined,
         },
       });
+    };
+    pc.ontrack = (e) => {
+      if (this.pc !== pc || e.track.kind !== "video") return;
+      this.setVideo(e.streams[0] ?? new MediaStream([e.track]));
     };
     pc.ondatachannel = (e) => {
       if (this.pc !== pc || e.channel.label !== "control") return;
@@ -693,11 +713,20 @@ export class PortalClient {
       } catch {
         return;
       }
-      if (
-        m.message.case === "event" &&
-        m.message.value.event.case === "accessLevelChanged"
-      ) {
-        this.patchAdmitted({ access: m.message.value.event.value.accessLevel });
+      if (m.message.case === "event") {
+        const ev = m.message.value.event;
+        if (ev.case === "accessLevelChanged") {
+          this.patchAdmitted({ access: ev.value.accessLevel });
+        } else if (ev.case === "driverChanged") {
+          this.patchAdmitted({
+            driver: {
+              you: ev.value.you,
+              hasDriver: ev.value.hasDriver,
+              name: ev.value.driverDisplayName,
+              hostLocked: ev.value.hostLocked,
+            },
+          });
+        }
       }
       if (m.message.case === "response") {
         const r = m.message.value;
@@ -896,7 +925,23 @@ export class PortalClient {
     }
     this.earlySignals = [];
     this.remoteCandidates = [];
+    this.setVideo(null);
     pc?.close();
+  }
+
+  // ===== 桌面视频 =====
+
+  getVideo = (): MediaStream | null => this.video;
+
+  onVideo = (listener: () => void): (() => void) => {
+    this.videoListeners.add(listener);
+    return () => this.videoListeners.delete(listener);
+  };
+
+  private setVideo(s: MediaStream | null) {
+    if (this.video === s) return;
+    this.video = s;
+    for (const l of this.videoListeners) l();
   }
 }
 

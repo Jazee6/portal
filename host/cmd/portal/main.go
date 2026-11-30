@@ -15,6 +15,7 @@ import (
 	"golang.org/x/term"
 
 	"portal.vuiki.com/host/internal/beacon"
+	"portal.vuiki.com/host/internal/desktop"
 	"portal.vuiki.com/host/internal/files"
 	"portal.vuiki.com/host/internal/i18n"
 	"portal.vuiki.com/host/internal/portal"
@@ -88,21 +89,28 @@ func parseFlags() (*options, error) {
 }
 
 // capabilities 按 flag 与本机环境确定开放的 Capability，并给出被禁用的原因。
-// shellPath 是检测到的默认 shell，为空表示没有可用的 shell。
-func capabilities(o *options, shellPath string) (caps []portalv1.Capability, disabled []string) {
+// shellPath 是检测到的默认 shell，为空表示没有可用的 shell；Desktop 开放时返回本机的采集编码实现。
+func capabilities(o *options, shellPath string) (caps []portalv1.Capability, src desktop.Source, disabled []string) {
 	off := func(c portalv1.Capability, reason string) {
 		disabled = append(disabled, i18n.T("log.disabled", "Capability", tui.CapabilityName(c), "Reason", reason))
 	}
 	byFlag := func(f string) string { return i18n.T("reason.flag", "Flag", f) }
 
-	// Desktop 在 M2 实现。
 	switch {
 	case o.noDesktop:
 		off(portalv1.Capability_CAPABILITY_DESKTOP, byFlag("--no-desktop"))
 	case o.root != "":
 		off(portalv1.Capability_CAPABILITY_DESKTOP, byFlag("--root"))
 	default:
-		off(portalv1.Capability_CAPABILITY_DESKTOP, i18n.T("reason.desktopLater"))
+		s, err := desktop.NewSource()
+		switch {
+		case errors.Is(err, desktop.ErrScreenPermission):
+			off(portalv1.Capability_CAPABILITY_DESKTOP, i18n.T("reason.screenPermission"))
+		case err != nil:
+			off(portalv1.Capability_CAPABILITY_DESKTOP, i18n.T("reason.desktopUnsupported"))
+		default:
+			caps, src = append(caps, portalv1.Capability_CAPABILITY_DESKTOP), s
+		}
 	}
 	switch {
 	case o.noShell:
@@ -119,7 +127,7 @@ func capabilities(o *options, shellPath string) (caps []portalv1.Capability, dis
 	} else {
 		caps = append(caps, portalv1.Capability_CAPABILITY_FILES)
 	}
-	return caps, disabled
+	return caps, src, disabled
 }
 
 func fail(err error) int {
@@ -153,7 +161,7 @@ func run() int {
 		return fail(errors.New(i18n.T("err.root", "Dir", o.root)))
 	}
 	shellPath, _ := shell.Detect()
-	caps, disabled := capabilities(o, shellPath)
+	caps, desktopSrc, disabled := capabilities(o, shellPath)
 	access := portalv1.AccessLevel_ACCESS_LEVEL_FULL
 	if o.access == "view" {
 		access = portalv1.AccessLevel_ACCESS_LEVEL_VIEW
@@ -205,6 +213,7 @@ func run() int {
 		JoinCode:     !o.noJoinCode,
 		Shell:        shellPath,
 		FS:           fsys,
+		Desktop:      desktopSrc,
 	})
 
 	runCtx, cancel := context.WithCancel(ctx)

@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useRef } from "react";
 import { toast } from "sonner";
+import { DriverRequestToasts } from "@/components/desktop-view";
 import { LanguageMenu } from "@/components/language-menu";
 import { type Admitted, usePortal } from "@/components/portal-context";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -174,6 +175,7 @@ export function Workspace({ children }: { children: ReactNode }) {
           </div>
         )}
         <div className="flex flex-1 flex-col">{children}</div>
+        <DriverRequestToasts />
       </SidebarInset>
     </SidebarProvider>
   );

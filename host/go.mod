@@ -9,6 +9,7 @@ require (
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/aymanbagabas/go-pty v0.2.3
 	github.com/coder/websocket v1.8.15
+	github.com/ebitengine/purego v0.11.3
 	github.com/gtank/ristretto255 v0.2.0
 	github.com/pion/interceptor v0.1.51
 	github.com/pion/rtcp v1.2.20

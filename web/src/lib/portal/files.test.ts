@@ -60,6 +60,7 @@ class FakeClient {
     hostVersion: "",
     rtc: "connected",
     route: "direct",
+    driver: null,
   };
   listeners = new Set<() => void>();
   onOpen: (dc: FakeChannel) => void = () => {};

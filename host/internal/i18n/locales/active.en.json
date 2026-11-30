@@ -56,7 +56,6 @@
   "log.link": "Link: {{.Link}}",
   "log.capabilities": "Open: {{.List}}",
   "log.disabled": "{{.Capability}} disabled: {{.Reason}}",
-  "reason.desktopLater": "not available yet",
   "reason.flag": "disabled by {{.Flag}}",
   "reason.noShell": "no shell found",
   "closed.byHost": "Portal closed.",
@@ -89,5 +88,7 @@
   "key.grantDriver": "give input",
   "tag.driver": "Driver",
   "tag.requesting": "requesting",
-  "driver.locked": "You took back input control and locked it"
+  "driver.locked": "You took back input control and locked it",
+  "reason.screenPermission": "needs Screen Recording permission: allow this terminal in System Settings → Privacy & Security → Screen & System Audio Recording, then restart the terminal",
+  "reason.desktopUnsupported": "not supported on this platform yet"
 }
