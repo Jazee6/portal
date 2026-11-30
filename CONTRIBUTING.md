@@ -22,6 +22,11 @@ bun install
 | `bun run test` | 全部单测 |
 | `bun run build` | 构建网页与 Beacon、Host |
 
+## 发布
+
+1. 推送版本 tag：`git tag v0.1.0 && git push origin v0.1.0`。`.github/workflows/release.yml` 在各平台原生 runner 上构建六个目标，生成 `checksums.txt` 并创建 GitHub Release（tag 带 `-` 时标为 prerelease）。
+2. Release 完成后，把 `beacon/wrangler.jsonc` 的 `vars.HOST_VERSION` 改成新版本号（不带 `v`）并部署 Beacon，`/run`、`/run.ps1` 才会下载新版本。
+
 ## 约定
 
 - 协议只在 `proto/portal/v1` 中定义。改动后执行 `bun run gen`，生成代码（`proto/ts/`、`host/internal/proto/`）一并提交，CI 会检查两者一致。同一 protocol major 内只做向后兼容的字段增加。

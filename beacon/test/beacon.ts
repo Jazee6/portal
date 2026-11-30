@@ -9,11 +9,14 @@ import {
 } from "@portal/proto/beacon";
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SCRIPT = fileURLToPath(
-  new URL("../.wrangler/test-build/index.js", import.meta.url),
+const BUILD = fileURLToPath(
+  new URL("../.wrangler/test-build", import.meta.url),
 );
+const SCRIPT = join(BUILD, "index.js");
 
 export const ORIGIN = "https://beacon.test";
 export const CF = { country: "CN", region: "Shanghai", city: "Shanghai" };
@@ -22,13 +25,24 @@ export type TurnCall = { url: string; body: unknown };
 
 /** 在 workerd 中启动 Beacon。TURN API 由 outboundService 模拟，调用记录在 turnCalls 中。 */
 export function startBeacon(
-  opts: { turn?: boolean; graceSeconds?: number } = {},
+  opts: {
+    turn?: boolean;
+    graceSeconds?: number;
+    hostVersion?: string;
+    releaseUrl?: string;
+  } = {},
 ) {
   const turnCalls: TurnCall[] = [];
   // 用 v4 的扁平写法描述 Worker，再转换成 Miniflare 5 的配置结构。
   const options = convertV4MiniflareOptions({
-    scriptPath: SCRIPT,
-    modules: true,
+    // wrangler 把 scripts/ 下的 run 脚本打包成单独的文本模块，与入口一起显式列出。
+    modulesRoot: BUILD,
+    modules: [
+      { type: "ESModule", path: SCRIPT },
+      ...readdirSync(BUILD)
+        .filter((f) => /\.(sh|ps1)$/.test(f))
+        .map((f) => ({ type: "Text" as const, path: join(BUILD, f) })),
+    ],
     compatibilityDate: "2026-11-20",
     cf: CF,
     durableObjects: {
@@ -44,6 +58,8 @@ export function startBeacon(
     },
     bindings: {
       WEB_VERSION: "test",
+      HOST_VERSION: opts.hostVersion ?? "1.2.3",
+      RELEASE_URL: opts.releaseUrl ?? "https://github.com/acme/portal/releases",
       HOST_GRACE_SECONDS: String(opts.graceSeconds ?? 60),
       TURN_KEY_ID: opts.turn ? "key-id" : "",
       TURN_KEY_API_TOKEN: opts.turn ? "key-token" : "",

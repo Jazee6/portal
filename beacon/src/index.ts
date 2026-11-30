@@ -13,6 +13,14 @@ import {
 } from "@portal/proto/protocol";
 import { type Context, Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
+import {
+  PLATFORMS,
+  assetName,
+  isVersion,
+  releaseUrl,
+  renderScript,
+  runScripts,
+} from "./distribution";
 import { rejectWebSocket } from "./frames";
 import { hashToken, isPortalId, newHostToken, newPortalId } from "./ids";
 import { nameplateRegistry } from "./nameplate-registry";
@@ -54,6 +62,24 @@ app.get("/version.json", (c) =>
     ),
   ),
 );
+
+app.get("/run", (c) => renderScript(c, runScripts.sh));
+app.get("/run.ps1", (c) => renderScript(c, runScripts.ps1));
+
+// /dl 只做重定向，GitHub Releases 是唯一的二进制来源。
+app.get("/dl/:version/checksums.txt", (c) => {
+  const version = c.req.param("version");
+  if (!isVersion(version)) return c.text("not found", 404);
+  return c.redirect(releaseUrl(c.env, version, "checksums.txt"), 302);
+});
+
+app.get("/dl/:version/:os/:arch", (c) => {
+  const { version, os, arch } = c.req.param();
+  if (!isVersion(version) || !PLATFORMS[os]?.includes(arch)) {
+    return c.text("not found", 404);
+  }
+  return c.redirect(releaseUrl(c.env, version, assetName(os, arch)), 302);
+});
 
 app.post("/api/portals", async (c) => {
   const { success } = await c.env.CREATE_PORTAL_LIMITER.limit({

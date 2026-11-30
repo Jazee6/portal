@@ -1,0 +1,84 @@
+name: Release
+
+# 推送 v* tag（如 v0.1.0）时，在各平台原生 runner 上构建 Host，汇总 checksums.txt 并创建 GitHub Release。
+# 产物为裸二进制 portal-<os>-<arch>（Windows 带 .exe），文件名与 beacon/src/distribution.ts 一致。
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: darwin, arch: arm64, runner: macos-latest, native: true }
+          # M1 不依赖 cgo，darwin/amd64 在 arm64 runner 上直接交叉编译。
+          - { os: darwin, arch: amd64, runner: macos-latest, native: false }
+          - { os: linux, arch: amd64, runner: ubuntu-latest, native: true }
+          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm, native: true }
+          - { os: windows, arch: amd64, runner: windows-latest, native: true }
+          - { os: windows, arch: arm64, runner: windows-11-arm, native: true }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CGO_ENABLED: "0"
+      GOOS: ${{ matrix.os }}
+      GOARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: host/go.mod
+          cache-dependency-path: host/go.sum
+      - name: 版本号
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          # 与 Beacon 的 HOST_VERSION / /dl 校验一致。
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "tag $GITHUB_REF_NAME 不是 vX.Y.Z[-pre] 格式" >&2
+            exit 1
+          fi
+          name="portal-${{ matrix.os }}-${{ matrix.arch }}"
+          if [ "${{ matrix.os }}" = windows ]; then name="$name.exe"; fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "NAME=$name" >> "$GITHUB_ENV"
+      - name: 构建
+        run: go -C host build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "../dist/$NAME" ./cmd/portal
+      - name: 冒烟测试
+        if: matrix.native
+        run: ./dist/$NAME --version | grep -F "portal $VERSION ("
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}
+          path: dist/${{ env.NAME }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: checksums.txt
+        working-directory: dist
+        run: |
+          sha256sum portal-* > checksums.txt
+          cat checksums.txt
+          test "$(wc -l < checksums.txt)" -eq 6
+      - name: 创建 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes "${flags[@]}"

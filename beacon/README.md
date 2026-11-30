@@ -9,6 +9,8 @@ Beacon 不保存任何持久的业务数据：每个 Portal 一个 `PortalDO`，
 |---|---|
 | `GET /`、`GET /p/:portalId` | Controller 网页（静态资源，SPA） |
 | `GET /version.json` | 网页版本与协议版本范围 |
+| `GET /run`、`GET /run.ps1` | 免安装运行脚本（`scripts/run.sh`、`scripts/run.ps1`），代入 `HOST_VERSION` 与本站源站 |
+| `GET /dl/:version/:os/:arch`、`GET /dl/:version/checksums.txt` | 302 重定向到 `RELEASE_URL` 下对应的 Release 产物；`version` 为 `X.Y.Z[-pre]` 或 `latest` |
 | `POST /api/portals` | 创建 Portal，返回 `portalId`、`hostToken`（按 IP 限流） |
 | `POST /api/join/:nameplate` | 一次性解析 Join Code 编号，返回 `portalId`（按 IP 限流） |
 | `GET /api/portals/:id/ws?role=host\|controller` | WebSocket；Host 以 `Authorization: Bearer <hostToken>` 认证 |
@@ -33,7 +35,9 @@ Beacon 不保存任何持久的业务数据：每个 Portal 一个 `PortalDO`，
 3. 按需修改 `wrangler.jsonc`：
    - `name`：Worker 名称；
    - `ratelimits`：按 IP 的限流参数。`namespace_id` 在同一账号内须唯一，有冲突时改成其他整数；
-   - `vars.HOST_GRACE_SECONDS`：Host 断线后保留 Portal 的秒数（默认 60）。
+   - `vars.HOST_GRACE_SECONDS`：Host 断线后保留 Portal 的秒数（默认 60）；
+   - `vars.HOST_VERSION`：`/run`、`/run.ps1` 下载的 Host 版本（如 `0.1.0`）。不是有效版本号时脚本提示后退出；
+   - `vars.RELEASE_URL`：Host 二进制所在的 GitHub Releases（默认官方仓库），用自己的 fork 发布时改掉。
 4. 构建网页并部署：
 
    ```sh
@@ -41,7 +45,7 @@ Beacon 不保存任何持久的业务数据：每个 Portal 一个 `PortalDO`，
    bun run --filter @portal/beacon deploy
    ```
 
-5. Host 用 `--beacon https://<你的域名>` 或环境变量 `PORTAL_BEACON` 指向自部署实例。
+5. 用自部署实例的 `/run`（`curl -fsSL https://<你的域名>/run | sh`）启动的 Host 会自动连接该实例；已安装的 Host 用 `--beacon https://<你的域名>` 或环境变量 `PORTAL_BEACON` 指定。
 
 ## 开发与测试
 
