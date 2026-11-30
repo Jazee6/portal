@@ -1,0 +1,491 @@
+// 传输队列：上传与下载任务、并发控制、进度、断线后自动续传。队列属于 PortalClient，
+// 离开 Files 视图也继续进行。React 通过 useSyncExternalStore 订阅 snapshot。
+import type { TransferFinished } from "@portal/proto/fs";
+import { ErrorCode } from "@portal/proto/common";
+import { sha256 } from "@noble/hashes/sha2.js";
+import type { PortalClient } from "./client";
+import { RequestError } from "./client";
+import { FsClient, FsError, fsClient, parentPath } from "./files";
+import type { SaveTarget } from "./save";
+
+export type TransferStatus =
+  | "queued"
+  | "running"
+  // 中断后等待重试（续传）。
+  | "waiting"
+  | "done"
+  | "failed"
+  | "cancelled";
+
+export interface Transfer {
+  id: number;
+  kind: "upload" | "download";
+  name: string;
+  // Host 上的路径。
+  path: string;
+  // 总字节数；目录打包的 zip 为 null（未知）。
+  size: number | null;
+  bytes: number;
+  status: TransferStatus;
+  // failed 时的原因。
+  error?: ErrorCode;
+}
+
+interface Job {
+  t: Transfer;
+  cancelled: boolean;
+  // 连续没有进展的失败次数。
+  failures: number;
+  retryAt: number;
+  dc: RTCDataChannel | null;
+  transferId: string;
+}
+
+interface UploadJob extends Job {
+  kind: "upload";
+  file: File;
+  overwrite: boolean;
+  hash: Promise<Uint8Array> | null;
+}
+
+interface DownloadJob extends Job {
+  kind: "download";
+  target: SaveTarget;
+  archive: boolean;
+  // 首次打开得到的大小与修改时间，续传时交给 Host 核对。
+  expected: { size: bigint; modified: bigint } | null;
+  opened: boolean;
+}
+
+type AnyJob = UploadJob | DownloadJob;
+
+const CONCURRENCY = 3;
+const MAX_FAILURES = 5;
+const RETRY_DELAY_MS = 1000;
+// 发送缓冲的上下水位。
+const HIGH_WATER = 4 << 20;
+const LOW_WATER = 1 << 20;
+const READ_BLOCK = 1 << 20;
+const HASH_BLOCK = 4 << 20;
+
+export class Transfers {
+  private jobs: AnyJob[] = [];
+  private snapshot: Transfer[] = [];
+  private listeners = new Set<() => void>();
+  private completeListeners = new Set<(path: string) => void>();
+  private finishedWaiters = new Map<string, (f: TransferFinished) => void>();
+  private nextId = 1;
+  private notifyTimer: ReturnType<typeof setTimeout> | undefined;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(readonly fs: FsClient) {
+    fs.onFinished((f) => this.finishedWaiters.get(f.transferId)?.(f));
+    fs.onUsable(() => this.pump());
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot = (): Transfer[] => this.snapshot;
+
+  // 上传完成（参数为 Host 上的路径），界面据此刷新目录。
+  onComplete(listener: (path: string) => void): () => void {
+    this.completeListeners.add(listener);
+    return () => this.completeListeners.delete(listener);
+  }
+
+  // 状态变化立即通知，进度变化合并到 100 毫秒一次。
+  private changed(immediate = true) {
+    if (!immediate) {
+      this.notifyTimer ??= setTimeout(() => this.changed(), 100);
+      return;
+    }
+    clearTimeout(this.notifyTimer);
+    this.notifyTimer = undefined;
+    this.snapshot = this.jobs.map((j) => ({ ...j.t }));
+    for (const l of this.listeners) l();
+  }
+
+  private add<J extends AnyJob>(
+    job: Omit<J, "t" | keyof Job> & {
+      t: Omit<Transfer, "id" | "status" | "bytes">;
+    },
+  ) {
+    const j = {
+      cancelled: false,
+      failures: 0,
+      retryAt: 0,
+      dc: null,
+      transferId: "",
+      ...job,
+      t: { ...job.t, id: this.nextId++, status: "queued", bytes: 0 },
+    } as unknown as J;
+    this.jobs.push(j);
+    return j;
+  }
+
+  upload(files: { file: File; path: string }[], overwrite = false): void {
+    for (const { file, path } of files) {
+      this.add<UploadJob>({
+        kind: "upload",
+        file,
+        overwrite,
+        hash: null,
+        t: { kind: "upload", name: file.name, path, size: file.size },
+      });
+    }
+    this.changed();
+    this.pump();
+  }
+
+  download(
+    items: {
+      path: string;
+      name: string;
+      archive: boolean;
+      target: SaveTarget;
+    }[],
+  ): void {
+    for (const { path, name, archive, target } of items) {
+      this.add<DownloadJob>({
+        kind: "download",
+        target,
+        archive,
+        expected: null,
+        opened: false,
+        t: { kind: "download", name, path, size: null },
+      });
+    }
+    this.changed();
+    this.pump();
+  }
+
+  cancel(id: number): void {
+    const j = this.jobs.find((x) => x.t.id === id);
+    if (!j || !isActive(j.t.status)) return;
+    j.cancelled = true;
+    if (j.transferId) this.fs.cancel(j.transferId);
+    closeChannel(j.dc);
+    if (j.kind === "download") void j.target.abort();
+    j.t.status = "cancelled";
+    this.changed();
+    this.pump();
+  }
+
+  // 失败的任务重新开始；上传因目标已存在失败时改为覆盖。
+  retry(id: number, overwrite = false): void {
+    const j = this.jobs.find((x) => x.t.id === id);
+    if (!j || j.t.status !== "failed") return;
+    if (j.kind === "upload" && overwrite) j.overwrite = true;
+    j.failures = 0;
+    j.t.status = "queued";
+    j.t.error = undefined;
+    this.changed();
+    this.pump();
+  }
+
+  // 移除已结束的任务。
+  clear(): void {
+    this.jobs = this.jobs.filter((j) => isActive(j.t.status));
+    this.changed();
+  }
+
+  private pump() {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    if (!this.fs.isUsable()) return;
+    const now = Date.now();
+    let running = this.jobs.filter((j) => j.t.status === "running").length;
+    let nextRetry = Infinity;
+    for (const j of this.jobs) {
+      if (running >= CONCURRENCY) break;
+      if (j.t.status === "waiting" && j.retryAt > now) {
+        nextRetry = Math.min(nextRetry, j.retryAt);
+        continue;
+      }
+      if (j.t.status !== "queued" && j.t.status !== "waiting") continue;
+      running++;
+      void this.run(j);
+    }
+    if (nextRetry < Infinity) {
+      this.retryTimer = setTimeout(() => this.pump(), nextRetry - now);
+    }
+  }
+
+  private async run(j: AnyJob) {
+    j.t.status = "running";
+    this.changed();
+    const before = j.t.bytes;
+    try {
+      if (j.kind === "upload") await this.runUpload(j);
+      else await this.runDownload(j);
+      if (j.cancelled) return;
+      j.t.status = "done";
+      if (j.kind === "upload") {
+        for (const l of this.completeListeners) l(j.t.path);
+      }
+    } catch (e) {
+      if (j.cancelled) return;
+      closeChannel(j.dc);
+      if (j.t.bytes > before) j.failures = 0;
+      j.failures++;
+      if (this.retryable(j, e) && j.failures <= MAX_FAILURES) {
+        j.t.status = "waiting";
+        j.retryAt = Date.now() + RETRY_DELAY_MS;
+      } else {
+        j.t.status = "failed";
+        j.t.error = e instanceof FsError ? e.code : ErrorCode.INTERNAL;
+        j.transferId = "";
+        if (j.kind === "download") await j.target.abort();
+      }
+    } finally {
+      j.dc = null;
+      this.changed();
+      this.pump();
+    }
+  }
+
+  private retryable(j: AnyJob, e: unknown): boolean {
+    const interrupted =
+      e instanceof RequestError ||
+      (e instanceof FsError && e.code === ErrorCode.CANCELLED);
+    if (j.kind === "upload") return interrupted;
+    // 下载只有写入目标可以续传时才重试；文件已变化则从头开始。
+    if (!j.target.resumable || j.archive) return false;
+    if (e instanceof FsError && e.code === ErrorCode.FILE_CHANGED) {
+      j.expected = null;
+      j.t.bytes = 0;
+      j.t.size = null;
+      return true;
+    }
+    return interrupted;
+  }
+
+  private progress(j: Job, bytes: number) {
+    j.t.bytes = bytes;
+    this.changed(false);
+  }
+
+  // ===== 上传 =====
+
+  private async runUpload(j: UploadJob) {
+    j.hash ??= hashFile(j.file, () => j.cancelled);
+    // 哈希出错（文件读不出来）时尽早失败。
+    j.hash.catch(() => {});
+    let opened;
+    try {
+      opened = await this.fs.uploadOpen({
+        path: j.t.path,
+        size: BigInt(j.file.size),
+        overwrite: j.overwrite,
+        resumeTransferId: j.transferId || undefined,
+      });
+    } catch (e) {
+      // Host 那边的传输已作废（校验失败、超时）：重新开始。
+      if (
+        j.transferId &&
+        e instanceof FsError &&
+        e.code === ErrorCode.NOT_FOUND
+      ) {
+        j.transferId = "";
+        j.t.bytes = 0;
+        throw new RequestError("disconnected");
+      }
+      throw e;
+    }
+    j.transferId = opened.transferId;
+    let pos = Number(opened.offset);
+    this.progress(j, pos);
+    if (pos < j.file.size) {
+      const dc = await this.fs.openTransfer(j.transferId);
+      j.dc = dc;
+      if (j.cancelled) return closeChannel(dc);
+      const max = this.fs.maxMessageSize();
+      dc.bufferedAmountLowThreshold = LOW_WATER;
+      while (pos < j.file.size) {
+        const block = new Uint8Array(
+          await j.file.slice(pos, pos + READ_BLOCK).arrayBuffer(),
+        );
+        for (let o = 0; o < block.length; o += max) {
+          if (j.cancelled) return;
+          await drain(dc);
+          send(dc, block.subarray(o, o + max));
+        }
+        pos += block.length;
+        this.progress(j, pos);
+      }
+    }
+    let sum: Uint8Array;
+    try {
+      sum = await j.hash;
+    } catch {
+      j.hash = null;
+      throw new FsError(ErrorCode.IO, "cannot read file");
+    }
+    if (j.cancelled) return;
+    try {
+      await this.fs.uploadCommit(j.transferId, sum);
+    } catch (e) {
+      // 校验失败或目标冲突：Host 已删除 .portal-part 并作废该传输。
+      if (e instanceof FsError && e.code !== ErrorCode.CANCELLED)
+        j.transferId = "";
+      throw e;
+    }
+    this.progress(j, j.file.size);
+  }
+
+  // ===== 下载 =====
+
+  private async runDownload(j: DownloadJob) {
+    const offset = j.t.bytes;
+    const opened = await this.fs.downloadOpen({
+      path: j.t.path,
+      offset: BigInt(offset),
+      expectedSize: offset > 0 ? j.expected?.size : undefined,
+      expectedModifiedAtUnixMs: offset > 0 ? j.expected?.modified : undefined,
+    });
+    if (j.cancelled) return this.fs.cancel(opened.transferId);
+    j.transferId = opened.transferId;
+    j.archive = opened.archive;
+    if (!j.expected) {
+      j.expected = { size: opened.size, modified: opened.modifiedAtUnixMs };
+      j.t.size = opened.archive ? null : Number(opened.size);
+    }
+    this.changed();
+    let finished: TransferFinished | null = null;
+    let onFinished: (() => void) | null = null;
+    this.finishedWaiters.set(opened.transferId, (f) => {
+      finished = f;
+      onFinished?.();
+    });
+    try {
+      await j.target.open(offset, j.t.size);
+      j.opened = true;
+      const dc = await this.fs.openTransfer(opened.transferId);
+      j.dc = dc;
+      let received = 0;
+      let writing = Promise.resolve();
+      let failed: unknown = null;
+      await new Promise<void>((resolve, reject) => {
+        let closeTimer: ReturnType<typeof setTimeout> | undefined;
+        const check = () => {
+          const f = finished as TransferFinished | null;
+          if (!f || received < Number(f.bytes)) return;
+          clearTimeout(closeTimer);
+          if (f.error) reject(new FsError(f.error.code, f.error.message));
+          else resolve();
+        };
+        onFinished = check;
+        dc.addEventListener("message", (e) => {
+          if (!(e.data instanceof ArrayBuffer)) return;
+          const b = new Uint8Array(e.data);
+          received += b.length;
+          writing = writing.then(async () => {
+            if (failed || j.cancelled) return;
+            try {
+              await j.target.write(b);
+              this.progress(j, j.t.bytes + b.length);
+            } catch (err) {
+              failed = err;
+              reject(new FsError(ErrorCode.IO, String(err)));
+            }
+          });
+          check();
+        });
+        // TransferFinished 走 fs 通道，可能晚于 file 通道关闭到达：稍等再判断。
+        dc.addEventListener("close", () => {
+          closeTimer = setTimeout(
+            () => reject(new RequestError("disconnected")),
+            3000,
+          );
+          check();
+        });
+        check();
+      });
+      await writing;
+      if (failed) throw new FsError(ErrorCode.IO, String(failed));
+      if (j.cancelled) return;
+      await j.target.close();
+    } catch (e) {
+      // 已写入的部分先提交，续传时从这里接着写。
+      if (j.opened && j.target.resumable)
+        await j.target.close().catch(() => {});
+      throw e;
+    } finally {
+      this.finishedWaiters.delete(opened.transferId);
+    }
+  }
+}
+
+function isActive(s: TransferStatus): boolean {
+  return s === "queued" || s === "running" || s === "waiting";
+}
+
+function closeChannel(dc: RTCDataChannel | null) {
+  try {
+    dc?.close();
+  } catch {
+    // 已关闭。
+  }
+}
+
+function send(dc: RTCDataChannel, b: Uint8Array) {
+  try {
+    dc.send(b as Uint8Array<ArrayBuffer>);
+  } catch {
+    throw new RequestError("disconnected");
+  }
+}
+
+// 发送缓冲高于上水位时等它降到下水位。
+function drain(dc: RTCDataChannel): Promise<void> {
+  if (dc.readyState !== "open")
+    return Promise.reject(new RequestError("disconnected"));
+  if (dc.bufferedAmount <= HIGH_WATER) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const done = () => {
+      dc.removeEventListener("bufferedamountlow", low);
+      dc.removeEventListener("close", closed);
+    };
+    const low = () => {
+      done();
+      resolve();
+    };
+    const closed = () => {
+      done();
+      reject(new RequestError("disconnected"));
+    };
+    dc.addEventListener("bufferedamountlow", low);
+    dc.addEventListener("close", closed);
+  });
+}
+
+// 整个文件的 SHA-256，与发送位置无关（续传时 Host 的 offset 可能小于已发送的字节数）。
+export async function hashFile(
+  file: Blob,
+  cancelled: () => boolean = () => false,
+): Promise<Uint8Array> {
+  const h = sha256.create();
+  for (let pos = 0; pos < file.size; pos += HASH_BLOCK) {
+    if (cancelled()) throw new Error("cancelled");
+    h.update(
+      new Uint8Array(await file.slice(pos, pos + HASH_BLOCK).arrayBuffer()),
+    );
+  }
+  return h.digest();
+}
+
+const stores = new WeakMap<PortalClient, Transfers>();
+
+export function transfers(client: PortalClient): Transfers {
+  let s = stores.get(client);
+  if (!s) {
+    s = new Transfers(fsClient(client));
+    stores.set(client, s);
+  }
+  return s;
+}
+
+export { parentPath };

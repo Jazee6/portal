@@ -116,6 +116,7 @@ type ControlListener = (
 
 const RESUME_WINDOW_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 10_000;
+const MAX_MESSAGE = 64 << 10;
 
 // control 请求没有得到响应：超时，或连接在响应之前断开。
 export class RequestError extends Error {
@@ -757,6 +758,12 @@ export class PortalClient {
     const dc = this.pc.createDataChannel(label, { ordered: true });
     dc.binaryType = "arraybuffer";
     return dc;
+  }
+
+  // 每条 DataChannel 消息的上限：64 KiB 与协商得到的 max-message-size 中较小者。
+  maxMessageSize(): number {
+    const n = this.pc?.sctp?.maxMessageSize ?? 0;
+    return n > 0 ? Math.min(MAX_MESSAGE, n) : MAX_MESSAGE;
   }
 
   private async onRtcSignal(m: SignalMessage) {
