@@ -231,6 +231,35 @@ func TestExitAndEnd(t *testing.T) {
 	}
 }
 
+// shell 退出时留下的后台作业：普通作业随会话挂断，忽略 SIGHUP 的作业也不会阻塞会话移除。
+func TestExitWithBackgroundJobs(t *testing.T) {
+	m, ev := newManager(t)
+	info, _ := m.Create("c1", 80, 24)
+	sink := &fakeSink{}
+	at, _ := m.Attach("c1", info.ID, sink)
+	// "$! " 后接空格，避免 bash 的历史展开；引号拆开标记，命令回显里不会出现 "pids=" 与 " end"。
+	at.Write([]byte("sleep 300 & a=$! ; (trap '' HUP; exec sleep 300) & echo \"pi\"\"ds=$a,$! e\"\"nd\"\n"))
+	eventually(t, "后台作业", func() bool { return strings.Contains(sink.String(), " end") })
+	var hupPid, ignPid int
+	out := sink.String()
+	if _, err := fmt.Sscanf(out[strings.LastIndex(out, "pids=")+len("pids="):], "%d,%d", &hupPid, &ignPid); err != nil {
+		t.Fatalf("解析 pid：%q", out)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(ignPid, syscall.SIGKILL) })
+
+	start := time.Now()
+	at.Write([]byte("exit 0\n"))
+	eventually(t, "退出", func() bool { _, ok := ev.exit(info.ID); return ok })
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("退出后 %v 才移除会话", d)
+	}
+	eventually(t, "关闭 sink", sink.isClosed)
+	if m.Exists(info.ID) {
+		t.Fatal("会话应已移除")
+	}
+	eventually(t, "后台作业挂断", func() bool { return syscall.Kill(hupPid, 0) != nil })
+}
+
 func TestLargeReplayIsChunked(t *testing.T) {
 	m, _ := newManager(t)
 	info, _ := m.Create("c1", 80, 24)

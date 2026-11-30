@@ -251,14 +251,14 @@ func (m *Manager) End(id string) error {
 	return nil
 }
 
-// terminate 先礼貌地挂断，2 秒内没有退出再强制结束。
+// terminate 先礼貌地挂断，等待至多 2 秒后强制结束会话内余下的进程（包括忽略 SIGHUP 的后台作业）。
 func (s *session) terminate() {
 	hangup(s.cmd)
 	select {
 	case <-s.exited:
 	case <-time.After(2 * time.Second):
-		kill(s.cmd)
 	}
+	kill(s.cmd)
 }
 
 // Resize 记录 controllerID 的终端尺寸，并按所有接入者的最小值调整 PTY。
@@ -485,6 +485,8 @@ func (s *session) wait() {
 	} else if err != nil {
 		code = -1
 	}
+	// 终端随 shell 一起关闭：挂断留在会话里的后台作业，与关闭终端窗口的效果一致。
+	hangup(s.cmd)
 	// 放开 Host 持有的 slave 端，读取方读完剩余输出后即结束。
 	if releaseSlave(s.pty) {
 		select {
@@ -493,7 +495,12 @@ func (s *session) wait() {
 		}
 	}
 	_ = s.pty.Close()
-	<-s.readDone
+	// 忽略 SIGHUP 的后台作业仍持有 slave 时读取不会结束，不能让它拖住会话的移除；
+	// 读取方在这些进程退出后自行结束。
+	select {
+	case <-s.readDone:
+	case <-time.After(time.Second):
+	}
 
 	m := s.m
 	m.mu.Lock()
@@ -526,11 +533,12 @@ func (m *Manager) Close() {
 			select {
 			case <-s.exited:
 			case <-time.After(500 * time.Millisecond):
-				kill(s.cmd)
-				select {
-				case <-s.exited:
-				case <-time.After(2 * time.Second):
-				}
+			}
+			// 不留下任何进程，包括忽略 SIGHUP 的后台作业。
+			kill(s.cmd)
+			select {
+			case <-s.exited:
+			case <-time.After(2 * time.Second):
 			}
 		})
 	}
