@@ -13,9 +13,9 @@ export const PLATFORMS: Record<string, readonly string[]> = {
   windows: ["amd64", "arm64"],
 };
 
-/** Release 中的二进制文件名，与 .github/workflows/release.yml 一致。 */
+/** Release 中 gzip 压缩的二进制文件名，与 .github/workflows/release.yml 一致。 */
 export function assetName(os: string, arch: string): string {
-  return `portal-${os}-${arch}${os === "windows" ? ".exe" : ""}`;
+  return `portal-${os}-${arch}${os === "windows" ? ".exe" : ""}.gz`;
 }
 
 // 只接受形如 https://host[:port] 的源站，保证代入脚本的值不含引号等特殊字符。

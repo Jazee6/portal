@@ -5,6 +5,7 @@ import { type Server, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ORIGIN, startBeacon } from "./beacon";
 
@@ -33,11 +34,14 @@ describe("/run 与 /run.ps1", () => {
 
 describe("/dl", () => {
   it.each([
-    ["/dl/1.2.3/linux/amd64", "download/v1.2.3/portal-linux-amd64"],
-    ["/dl/1.2.3/darwin/arm64", "download/v1.2.3/portal-darwin-arm64"],
-    ["/dl/1.2.3/windows/arm64", "download/v1.2.3/portal-windows-arm64.exe"],
-    ["/dl/0.1.0-rc.1/linux/arm64", "download/v0.1.0-rc.1/portal-linux-arm64"],
-    ["/dl/latest/windows/amd64", "latest/download/portal-windows-amd64.exe"],
+    ["/dl/1.2.3/linux/amd64", "download/v1.2.3/portal-linux-amd64.gz"],
+    ["/dl/1.2.3/darwin/arm64", "download/v1.2.3/portal-darwin-arm64.gz"],
+    ["/dl/1.2.3/windows/arm64", "download/v1.2.3/portal-windows-arm64.exe.gz"],
+    [
+      "/dl/0.1.0-rc.1/linux/arm64",
+      "download/v0.1.0-rc.1/portal-linux-arm64.gz",
+    ],
+    ["/dl/latest/windows/amd64", "latest/download/portal-windows-amd64.exe.gz"],
     ["/dl/1.2.3/checksums.txt", "download/v1.2.3/checksums.txt"],
     ["/dl/latest/checksums.txt", "latest/download/checksums.txt"],
   ])("%s 重定向到 GitHub Releases", async (path, target) => {
@@ -63,7 +67,8 @@ describe("/dl", () => {
 // 用真实的 sh + curl 执行 /run：Beacon 通过 Miniflare 的 HTTP 服务访问，Release 由本地服务器模拟。
 describe.skipIf(process.platform === "win32")("run.sh", () => {
   const fake = '#!/bin/sh\nprintf "%s\\n" "beacon=$PORTAL_BEACON" "$@"\n';
-  const sha = createHash("sha256").update(fake).digest("hex");
+  const fakeGz = gzipSync(fake);
+  const sha = createHash("sha256").update(fakeGz).digest("hex");
   const requests: string[] = [];
   let badChecksum = false;
   let release: Server;
@@ -76,12 +81,12 @@ describe.skipIf(process.platform === "win32")("run.sh", () => {
       requests.push(req.url ?? "");
       if (req.url === "/download/v1.2.3/checksums.txt") {
         const names = ["darwin", "linux"].flatMap((os) =>
-          ["amd64", "arm64"].map((arch) => `portal-${os}-${arch}`),
+          ["amd64", "arm64"].map((arch) => `portal-${os}-${arch}.gz`),
         );
         const hash = badChecksum ? "0".repeat(64) : sha;
         res.end(names.map((n) => `${hash}  ${n}\n`).join(""));
       } else if (req.url?.startsWith("/download/v1.2.3/portal-")) {
-        res.end(fake);
+        res.end(fakeGz);
       } else {
         res.statusCode = 404;
         res.end();

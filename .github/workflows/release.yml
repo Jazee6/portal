@@ -1,7 +1,7 @@
 name: Release
 
 # 推送 v* tag（如 v0.1.0）时，在各平台原生 runner 上构建 Host，汇总 checksums.txt 并创建 GitHub Release。
-# 产物为裸二进制 portal-<os>-<arch>（Windows 带 .exe），文件名与 beacon/src/distribution.ts 一致。
+# 产物为 gzip 压缩的单个二进制 portal-<os>-<arch>[.exe].gz，文件名与 beacon/src/distribution.ts 一致。
 on:
   push:
     tags: ["v*"]
@@ -46,12 +46,16 @@ jobs:
           name="portal-${{ matrix.os }}-${{ matrix.arch }}"
           if [ "${{ matrix.os }}" = windows ]; then name="$name.exe"; fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          echo "NAME=$name" >> "$GITHUB_ENV"
+          echo "BIN=$name" >> "$GITHUB_ENV"
+          echo "NAME=$name.gz" >> "$GITHUB_ENV"
       - name: 构建
-        run: go -C host build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "../dist/$NAME" ./cmd/portal
+        run: go -C host build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o "../dist/$BIN" ./cmd/portal
       - name: 冒烟测试
         if: matrix.native
-        run: ./dist/$NAME --version | grep -F "portal $VERSION ("
+        run: ./dist/$BIN --version | grep -F "portal $VERSION ("
+      - name: 压缩
+        # -n 不写入文件名和时间戳，同样的二进制得到同样的 .gz。
+        run: gzip -9 -n "dist/$BIN"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.NAME }}

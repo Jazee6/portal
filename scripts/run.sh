@@ -2,7 +2,8 @@
 # Portal 免安装运行脚本（macOS / Linux），由 Beacon 的 /run 提供，代入版本号与源站：
 #   curl -fsSL <beacon>/run | sh
 #   curl -fsSL <beacon>/run | sh -s -- --no-desktop
-# 下载到 ${XDG_CACHE_HOME:-~/.cache}/portal/<version>/portal，对照 Release 的 checksums.txt 校验后 exec，参数透传。
+# 下载 gzip 压缩的二进制，对照 Release 的 checksums.txt 校验后解压到
+# ${XDG_CACHE_HOME:-~/.cache}/portal/<version>/portal 并 exec，参数透传。
 # 整个脚本包在函数里，下载被截断时不会执行半截命令。
 set -eu
 
@@ -61,25 +62,28 @@ main() {
 	[ -n "$PORTAL_VERSION" ] || fail "this Beacon has no Host release configured (HOST_VERSION)"
 	os=$(detect_os)
 	arch=$(detect_arch)
-	name="portal-$os-$arch"
+	name="portal-$os-$arch.gz"
 	dir="${XDG_CACHE_HOME:-$HOME/.cache}/portal/$PORTAL_VERSION"
 	bin="$dir/portal"
 
 	if [ ! -x "$bin" ]; then
+		command -v gzip >/dev/null 2>&1 || fail "gzip is required"
 		mkdir -p "$dir"
+		gz=$(mktemp "$dir/.portal-gz.XXXXXX")
 		tmp=$(mktemp "$dir/.portal.XXXXXX")
 		sums=$(mktemp "$dir/.checksums.XXXXXX")
-		trap 'rm -f "$tmp" "$sums"' EXIT
+		trap 'rm -f "$gz" "$tmp" "$sums"' EXIT
 		echo "portal: downloading $PORTAL_VERSION ($os/$arch)..." >&2
 		download "$PORTAL_ORIGIN/dl/$PORTAL_VERSION/checksums.txt" "$sums"
 		want=$(awk -v n="$name" '$2 == n || $2 == "*" n { print $1 }' "$sums")
 		[ -n "$want" ] || fail "$name not found in checksums.txt"
-		download "$PORTAL_ORIGIN/dl/$PORTAL_VERSION/$os/$arch" "$tmp"
-		got=$(sha256 "$tmp")
+		download "$PORTAL_ORIGIN/dl/$PORTAL_VERSION/$os/$arch" "$gz"
+		got=$(sha256 "$gz")
 		[ "$got" = "$want" ] || fail "checksum mismatch for $name (expected $want, got $got)"
+		gzip -dc "$gz" >"$tmp" || fail "failed to decompress $name"
 		chmod +x "$tmp"
 		mv -f "$tmp" "$bin"
-		rm -f "$sums"
+		rm -f "$gz" "$sums"
 		trap - EXIT
 	fi
 
