@@ -257,9 +257,14 @@ func TestShellEndsWithPortal(t *testing.T) {
 		t.Fatalf("解析 pid：%q", out)
 	}
 	_ = h.stop()
+	// 被杀的子进程由 init 回收之前仍是僵尸进程，kill(pid, 0) 会成功，需等待片刻。
+	deadline := time.Now().Add(10 * time.Second)
 	for _, pid := range []int{shellPid, childPid} {
-		if syscall.Kill(pid, 0) == nil {
-			t.Fatalf("Portal 关闭后进程 %d 仍在运行", pid)
+		for syscall.Kill(pid, 0) == nil {
+			if time.Now().After(deadline) {
+				t.Fatalf("Portal 关闭后进程 %d 仍在运行", pid)
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
 	}
 }

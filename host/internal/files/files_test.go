@@ -138,6 +138,9 @@ func TestOps(t *testing.T) {
 					rel, _ := filepath.Rel(root, full)
 					return "/" + filepath.ToSlash(rel)
 				}
+				if runtime.GOOS == "windows" {
+					return "/" + filepath.ToSlash(full) // 盘符路径：/C:/...
+				}
 				return filepath.ToSlash(full)
 			}
 			f := openFS(t, root)
