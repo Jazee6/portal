@@ -51,6 +51,8 @@ type Config struct {
 	Desktop desktop.Source
 	// Input 是本机的输入注入实现；为 nil 时 Driver 只能观看。
 	Input desktop.Input
+	// Clipboard 是本机的系统剪贴板；为 nil 时不同步剪贴板。
+	Clipboard desktop.Clipboard
 
 	// 以下可选，零值取默认。
 	ApprovalTimeout time.Duration // 60 秒
@@ -85,6 +87,7 @@ type Portal struct {
 	desktop *desktop.Hub
 	driver  driverState
 	input   inputState
+	clip    clipState
 }
 
 type resumeEntry struct {
@@ -171,6 +174,7 @@ func (p *Portal) Run(ctx context.Context) error {
 	p.ctx = runCtx
 	defer close(p.updates)
 	p.startInput(runCtx)
+	p.startClipboard(runCtx)
 	p.publish(nil)
 	events := p.cfg.Beacon.Events()
 	for {
@@ -349,6 +353,7 @@ func (p *Portal) remove(id string) *controller {
 	if p.desktop != nil {
 		p.unwatch(c)
 	}
+	p.dropClip(c)
 	if c.peer != nil {
 		c.peer.Close()
 	}
@@ -427,6 +432,7 @@ func (p *Portal) toggleAccess(id string) {
 		// Shell 与 Files 只对 Full 开放：关闭它已接入的 shell:*、fs 与 file:* 通道。
 		p.shells.DetachController(id)
 		p.files.DetachController(id)
+		p.dropClip(c)
 		p.driver.requests = slices.DeleteFunc(p.driver.requests, func(x string) bool { return x == id })
 		if p.isDriver(c) {
 			p.setDriver(nil)

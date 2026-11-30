@@ -207,7 +207,7 @@ func (in *channelInput) set(h func([]byte)) {
 	}
 }
 
-// onDataChannel 处理 Controller 创建的通道：fs、shell:<id>、file:<id>、pointer、input。
+// onDataChannel 处理 Controller 创建的通道：fs、shell:<id>、file:<id>、pointer、input、clipboard。
 func (p *Portal) onDataChannel(c *controller, dc *webrtc.DataChannel, in *channelInput) {
 	label := dc.Label()
 	var cap portalv1.Capability
@@ -216,7 +216,7 @@ func (p *Portal) onDataChannel(c *controller, dc *webrtc.DataChannel, in *channe
 		cap = portalv1.Capability_CAPABILITY_FILES
 	case strings.HasPrefix(label, "shell:"):
 		cap = portalv1.Capability_CAPABILITY_SHELL
-	case label == "pointer", label == "input":
+	case label == "pointer", label == "input", label == "clipboard":
 		cap = portalv1.Capability_CAPABILITY_DESKTOP
 	}
 	if cap == portalv1.Capability_CAPABILITY_UNSPECIFIED || p.capabilityError(c, cap) != 0 {
@@ -228,7 +228,11 @@ func (p *Portal) onDataChannel(c *controller, dc *webrtc.DataChannel, in *channe
 		p.openShellChannel(c, dc, in, strings.TrimPrefix(label, "shell:"))
 		return
 	case portalv1.Capability_CAPABILITY_DESKTOP:
-		p.openInputChannel(c, dc, in)
+		if label == "clipboard" {
+			p.openClipboardChannel(c, dc, in)
+		} else {
+			p.openInputChannel(c, dc, in)
+		}
 		return
 	}
 	p.openFilesChannel(c, dc, in)

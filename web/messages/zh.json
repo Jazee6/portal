@@ -163,5 +163,12 @@
   "desktop_no_display_description": "Host 当前没有可以共享的显示器。",
   "desktop_unsupported": "浏览器无法播放远程桌面",
   "desktop_unsupported_description": "当前浏览器不支持 H.264 视频，请换用最新的 Chrome、Edge、Safari 或 Firefox。",
-  "desktop_input_unavailable": "Host 未授权输入"
+  "desktop_input_unavailable": "Host 未授权输入",
+  "desktop_clipboard": "剪贴板",
+  "desktop_clipboard_updated": "远端剪贴板已更新",
+  "desktop_clipboard_copy": "复制远端剪贴板到本机",
+  "desktop_clipboard_send": "发送本机剪贴板到远端",
+  "desktop_clipboard_copied": "已复制到本机剪贴板",
+  "desktop_clipboard_sent": "已发送到远端剪贴板",
+  "desktop_clipboard_failed": "剪贴板同步失败，请检查浏览器的剪贴板权限。"
 }

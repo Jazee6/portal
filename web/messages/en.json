@@ -163,5 +163,12 @@
   "desktop_no_display_description": "The Host has no display to share right now.",
   "desktop_unsupported": "This browser can't play the remote desktop",
   "desktop_unsupported_description": "It doesn't support H.264 video. Try the latest Chrome, Edge, Safari or Firefox.",
-  "desktop_input_unavailable": "Host hasn't allowed input"
+  "desktop_input_unavailable": "Host hasn't allowed input",
+  "desktop_clipboard": "Clipboard",
+  "desktop_clipboard_updated": "Remote clipboard updated",
+  "desktop_clipboard_copy": "Copy remote clipboard here",
+  "desktop_clipboard_send": "Send local clipboard to remote",
+  "desktop_clipboard_copied": "Copied to your clipboard",
+  "desktop_clipboard_sent": "Sent to the remote clipboard",
+  "desktop_clipboard_failed": "Clipboard sync failed. Check the browser's clipboard permission."
 }

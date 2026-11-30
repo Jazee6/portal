@@ -1,6 +1,11 @@
 import { AccessLevel } from "@portal/proto/common";
 import type { Display } from "@portal/proto/control";
-import { MaximizeIcon, MinimizeIcon, MonitorIcon } from "lucide-react";
+import {
+  ClipboardIcon,
+  MaximizeIcon,
+  MinimizeIcon,
+  MonitorIcon,
+} from "lucide-react";
 import {
   type RefObject,
   useEffect,
@@ -15,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
@@ -33,6 +39,12 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import {
+  clipFromDataTransfer,
+  desktopClipboard,
+  isMac,
+  isPasteShortcut,
+} from "@/lib/portal/clipboard";
 import { desktop } from "@/lib/portal/desktop";
 import {
   desktopInput,
@@ -71,6 +83,14 @@ export function DesktopView() {
 
   // 视图打开期间才观看。
   useEffect(() => store.start(), [store]);
+
+  // 页面重新获得焦点时同步剪贴板（见 lib/portal/clipboard.ts）。
+  const clipboard = desktopClipboard(client);
+  useEffect(() => {
+    const onFocus = () => void clipboard.onFocus(inputOn);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [clipboard, inputOn]);
 
   useEffect(() => {
     const v = videoRef.current;
@@ -153,6 +173,7 @@ export function DesktopView() {
           </DropdownMenu>
         )}
         <div className="ml-auto flex items-center gap-2">
+          <ClipboardControls canSend={inputOn} />
           <DriverControls requested={snap.requested} />
           <Tooltip>
             <TooltipTrigger
@@ -218,8 +239,25 @@ function InputSurface({
 }) {
   const { client } = usePortal();
   const input = desktopInput(client);
+  const clipboard = desktopClipboard(client);
+  const clip = useSyncExternalStore(clipboard.subscribe, clipboard.getSnapshot);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
+  // 按下粘贴快捷键后，先把本地剪贴板发给 Host，Host 写入后再转发按键；期间的按键依次排队。
+  const held = useRef<{ keys: (() => void)[]; timer: number } | null>(null);
+  const [mac] = useState(isMac);
+
+  const runKey = (f: () => void) => {
+    if (held.current) held.current.keys.push(f);
+    else f();
+  };
+  const releaseHeld = () => {
+    const h = held.current;
+    if (!h) return;
+    held.current = null;
+    clearTimeout(h.timer);
+    for (const f of h.keys) f();
+  };
 
   const point = (e: { clientX: number; clientY: number }, clamp = false) => {
     const v = videoRef.current;
@@ -296,13 +334,36 @@ function InputSurface({
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // 输入法组合中的按键交给输入法。
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    const { code, repeat } = e;
+    if (clip.available && !held.current && isPasteShortcut(e, mac)) {
+      // 不阻止默认行为，textarea 才会收到 paste 事件；paste 没有到达时照常转发。
+      held.current = {
+        keys: [() => input.key(code, true, repeat)],
+        timer: window.setTimeout(releaseHeld, 300),
+      };
+      return;
+    }
     e.preventDefault();
-    input.key(e.code, true, e.repeat);
+    runKey(() => input.key(code, true, repeat));
   };
   const onKeyUp = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
     e.preventDefault();
-    input.key(e.code, false);
+    const { code } = e;
+    runKey(() => input.key(code, false));
+  };
+  const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    e.preventDefault();
+    const h = held.current;
+    if (!h) return;
+    clearTimeout(h.timer);
+    // 本地内容需要同步时先发给 Host（见 localAction）；不需要发送或发送失败（不再是 Driver、超时）时直接转发按键，Host 粘贴它原有的内容。
+    void clipFromDataTransfer(e.clipboardData)
+      .then((c) => clipboard.onPaste(c))
+      .catch(() => false)
+      .finally(() => {
+        if (held.current === h) releaseHeld();
+      });
   };
 
   return (
@@ -327,6 +388,7 @@ function InputSurface({
         className="pointer-events-none absolute top-0 left-0 size-px resize-none opacity-0"
         onKeyDown={onKeyDown}
         onKeyUp={onKeyUp}
+        onPaste={onPaste}
         onCompositionEnd={(e) => {
           input.text(e.data);
           e.currentTarget.value = "";
@@ -335,9 +397,82 @@ function InputSurface({
           if (!(e.nativeEvent as InputEvent).isComposing)
             e.currentTarget.value = "";
         }}
-        onBlur={() => input.releaseAll()}
+        onBlur={() => {
+          if (held.current) {
+            clearTimeout(held.current.timer);
+            held.current = null;
+          }
+          input.releaseAll();
+        }}
       />
     </div>
+  );
+}
+
+async function clipboardAction(f: () => Promise<boolean>, done: string) {
+  if (await f()) toast.success(done);
+  else toast.error(m.desktop_clipboard_failed());
+}
+
+// 剪贴板：Host 支持时显示。远端内容没能自动写入本机时按钮上有标记。
+function ClipboardControls({ canSend }: { canSend: boolean }) {
+  const { client } = usePortal();
+  const clipboard = desktopClipboard(client);
+  const snap = useSyncExternalStore(clipboard.subscribe, clipboard.getSnapshot);
+  if (!snap.available) return null;
+
+  const label = snap.pending
+    ? m.desktop_clipboard_updated()
+    : m.desktop_clipboard();
+  return (
+    <DropdownMenu>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="relative"
+                  aria-label={label}
+                />
+              }
+            />
+          }
+        >
+          <ClipboardIcon />
+          {snap.pending && (
+            <span className="absolute top-1.5 right-1.5 size-2 rounded-full bg-primary" />
+          )}
+        </TooltipTrigger>
+        <TooltipContent>{label}</TooltipContent>
+      </Tooltip>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem
+          disabled={!snap.hasRemote}
+          onClick={() =>
+            clipboardAction(
+              () => clipboard.copyToLocal(),
+              m.desktop_clipboard_copied(),
+            )
+          }
+        >
+          {m.desktop_clipboard_copy()}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={!canSend}
+          onClick={() =>
+            clipboardAction(
+              () => clipboard.sendLocal(),
+              m.desktop_clipboard_sent(),
+            )
+          }
+        >
+          {m.desktop_clipboard_send()}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

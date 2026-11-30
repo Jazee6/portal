@@ -163,9 +163,11 @@ func run() int {
 	shellPath, _ := shell.Detect()
 	caps, desktopSrc, disabled := capabilities(o, shellPath)
 	var input desktop.Input
+	var clipboard desktop.Clipboard
 	if desktopSrc != nil {
 		// 没有辅助功能权限时触发系统授权提示；Desktop 仍可观看，授权后输入自动生效。
 		input, _ = desktop.NewInput()
+		clipboard, _ = desktop.NewClipboard()
 	}
 	access := portalv1.AccessLevel_ACCESS_LEVEL_FULL
 	if o.access == "view" {
@@ -220,6 +222,7 @@ func run() int {
 		FS:           fsys,
 		Desktop:      desktopSrc,
 		Input:        input,
+		Clipboard:    clipboard,
 	})
 
 	runCtx, cancel := context.WithCancel(ctx)

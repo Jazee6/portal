@@ -1,0 +1,38 @@
+syntax = "proto3";
+
+package portal.v1;
+
+import "portal/v1/common.proto";
+
+// `clipboard` DataChannel（可靠、有序）：由 Controller 创建，只对 Full 开放（Desktop 未开放或 Host 不支持剪贴板时被关闭）。
+// 两个方向都发送 ClipboardFrame。一次内容由一个 begin 加若干 data 组成：data 按顺序拼接为
+// 文本（UTF-8）‖ PNG，总长 text_size + png_size，不超过 16 MiB；单个 data 不超过 16 KiB。
+// ack 可以夹在另一方向内容的 data 之间，接收方按帧类型处理。
+//
+// Host → Controller：通道打开后先推送一次当前内容（initial = true，可以为空，Controller 据此知道剪贴板可用），
+// 此后系统剪贴板每次变化都推送（只有文件等其他格式时不推送）。某个 Controller 写入引起的变化不推回给它。
+// Controller → Host：只在发送方是 Driver 时写入系统剪贴板，写完后回 ack；否则回 PERMISSION_DENIED。
+// 声明的大小超限或数据与声明不符时，Host 回 INVALID_ARGUMENT 并关闭通道。
+message ClipboardFrame {
+  oneof frame {
+    ClipboardBegin begin = 1;
+    bytes data = 2;
+    ClipboardAck ack = 3;
+  }
+}
+
+message ClipboardBegin {
+  // 发送方分配，ack 原样带回。
+  uint32 id = 1;
+  uint32 text_size = 2;
+  uint32 png_size = 3;
+  // Host 在通道打开后推送的当前内容，不是新的变化。
+  bool initial = 4;
+}
+
+// Host 对 Controller 写入的回应。
+message ClipboardAck {
+  uint32 id = 1;
+  // UNSPECIFIED 表示已写入。
+  ErrorCode error = 2;
+}
