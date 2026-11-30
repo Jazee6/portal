@@ -140,18 +140,9 @@ func TestLinkEntryAndWebRTC(t *testing.T) {
 	h.wait("P2P 已连接", func(v View) bool { return len(v.Controllers) == 1 && v.Controllers[0].Connected })
 
 	// Shell 未开放：control 请求返回 CAPABILITY_DISABLED。
-	b, _ := proto.Marshal(&portalv1.ControlRequest{Id: 7, Request: &portalv1.ControlRequest_ListShellSessions{ListShellSessions: &portalv1.ListShellSessions{}}})
-	if err := c.controlDC.Send(b); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case m := <-c.control:
-		r := m.GetResponse()
-		if r.GetId() != 7 || r.GetError().GetCode() != portalv1.ErrorCode_ERROR_CODE_CAPABILITY_DISABLED {
-			t.Fatalf("control 响应：%v", m)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("control 没有响应")
+	r := c.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_ListShellSessions{ListShellSessions: &portalv1.ListShellSessions{}}})
+	if r.GetError().GetCode() != portalv1.ErrorCode_ERROR_CODE_CAPABILITY_DISABLED {
+		t.Fatalf("control 响应：%v", r)
 	}
 
 	// 已建立 P2P 的 Controller 与 Beacon 断开后仍保留。
