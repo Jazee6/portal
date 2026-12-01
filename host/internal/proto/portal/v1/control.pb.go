@@ -21,18 +21,20 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// 画质档位，所有显示器共用。
+// 画质档位，所有显示器共用。档位给出分辨率和码率上限，实际码率和帧率跟随 Driver 的带宽估计。
 type Quality int32
 
 const (
-	// 未指定按清晰处理。
+	// 未指定按自动处理。
 	Quality_QUALITY_UNSPECIFIED Quality = 0
 	// 不缩放（超出 H.264 Level 5.2 帧大小时才缩小），码率按像素数增加，最高 20 Mbps。
 	Quality_QUALITY_NATIVE Quality = 1
-	// 缩放到 2560×1600 以内，8 Mbps。默认。
+	// 缩放到 2560×1600 以内，8 Mbps。
 	Quality_QUALITY_CLEAR Quality = 2
 	// 缩放到 1920×1080 以内，4 Mbps。
 	Quality_QUALITY_SMOOTH Quality = 3
+	// 按带宽估计在清晰与流畅的分辨率之间切换。默认。
+	Quality_QUALITY_AUTO Quality = 4
 )
 
 // Enum value maps for Quality.
@@ -42,12 +44,14 @@ var (
 		1: "QUALITY_NATIVE",
 		2: "QUALITY_CLEAR",
 		3: "QUALITY_SMOOTH",
+		4: "QUALITY_AUTO",
 	}
 	Quality_value = map[string]int32{
 		"QUALITY_UNSPECIFIED": 0,
 		"QUALITY_NATIVE":      1,
 		"QUALITY_CLEAR":       2,
 		"QUALITY_SMOOTH":      3,
+		"QUALITY_AUTO":        4,
 	}
 )
 
@@ -1691,12 +1695,13 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"SetQuality\x12,\n" +
 	"\aquality\x18\x01 \x01(\x0e2\x12.portal.v1.QualityR\aquality\">\n" +
 	"\x0eQualityChanged\x12,\n" +
-	"\aquality\x18\x01 \x01(\x0e2\x12.portal.v1.QualityR\aquality*]\n" +
+	"\aquality\x18\x01 \x01(\x0e2\x12.portal.v1.QualityR\aquality*o\n" +
 	"\aQuality\x12\x17\n" +
 	"\x13QUALITY_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eQUALITY_NATIVE\x10\x01\x12\x11\n" +
 	"\rQUALITY_CLEAR\x10\x02\x12\x12\n" +
-	"\x0eQUALITY_SMOOTH\x10\x03B\x9b\x01\n" +
+	"\x0eQUALITY_SMOOTH\x10\x03\x12\x10\n" +
+	"\fQUALITY_AUTO\x10\x04B\x9b\x01\n" +
 	"\rcom.portal.v1B\fControlProtoP\x01Z7portal.vuiki.com/host/internal/proto/portal/v1;portalv1\xa2\x02\x03PXX\xaa\x02\tPortal.V1\xca\x02\tPortal\\V1\xe2\x02\x15Portal\\V1\\GPBMetadata\xea\x02\n" +
 	"Portal::V1b\x06proto3"
 

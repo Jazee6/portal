@@ -155,16 +155,18 @@ message DriverRequested {
   string display_name = 2;
 }
 
-// 画质档位，所有显示器共用。
+// 画质档位，所有显示器共用。档位给出分辨率和码率上限，实际码率和帧率跟随 Driver 的带宽估计。
 enum Quality {
-  // 未指定按清晰处理。
+  // 未指定按自动处理。
   QUALITY_UNSPECIFIED = 0;
   // 不缩放（超出 H.264 Level 5.2 帧大小时才缩小），码率按像素数增加，最高 20 Mbps。
   QUALITY_NATIVE = 1;
-  // 缩放到 2560×1600 以内，8 Mbps。默认。
+  // 缩放到 2560×1600 以内，8 Mbps。
   QUALITY_CLEAR = 2;
   // 缩放到 1920×1080 以内，4 Mbps。
   QUALITY_SMOOTH = 3;
+  // 按带宽估计在清晰与流畅的分辨率之间切换。默认。
+  QUALITY_AUTO = 4;
 }
 
 // 修改画质（仅 Driver）。正在观看的显示器重新开始采集，结果以 QualityChanged 告知所有 Controller。

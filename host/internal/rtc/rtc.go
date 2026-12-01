@@ -3,10 +3,13 @@
 package rtc
 
 import (
+	"cmp"
 	"errors"
 	"sync"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/cc"
+	"github.com/pion/interceptor/pkg/gcc"
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 	"google.golang.org/protobuf/proto"
@@ -53,12 +56,19 @@ type Handlers struct {
 	ControlOpen func()
 	// Keyframe 在 Controller 请求关键帧（RTCP PLI / FIR）时调用，可为 nil。
 	Keyframe func()
+	// Bandwidth 报告视频的发送端带宽估计（GCC，bit/s），按变化顺序调用，可为 nil。
+	Bandwidth func(bps int)
 }
 
 // Options 是 PeerConnection 的可选项。
 type Options struct {
 	// Video 为 true 时 offer 中带一个 sendonly 的视频段，码流写入 Peer.Video()（见 protocol.md §7）。
 	Video bool
+	// StartBitRate、MaxBitRate 是带宽估计的初始值与上限（bit/s），零值取 4 Mbps 与 20 Mbps。
+	StartBitRate, MaxBitRate int
+
+	// settings 只在测试中使用（vnet）。
+	settings *webrtc.SettingEngine
 }
 
 // videoFeedback 是视频轨支持的 RTCP 反馈。
@@ -73,8 +83,12 @@ var H264 = webrtc.RTPCodecCapability{
 	RTCPFeedback: videoFeedback,
 }
 
-// NewAPI 返回只协商 H.264 视频的 Pion API（含 NACK、RTCP 报告等默认 interceptor）。
-func NewAPI() (*webrtc.API, error) {
+// NewAPI 返回只协商 H.264 视频的 Pion API（含 NACK、RTCP 报告等默认 interceptor），不做带宽估计。
+func NewAPI() (*webrtc.API, error) { return newAPI(nil, nil) }
+
+// newAPI 在 bwe 非 nil 时加上 GCC 发送端带宽估计与 TWCC 序号；估计器在创建 PeerConnection 时交给 bwe，
+// 所以这样的 API 只用来创建一个 PeerConnection。
+func newAPI(bwe *gccOptions, settings *webrtc.SettingEngine) (*webrtc.API, error) {
 	m := &webrtc.MediaEngine{}
 	codecs := []webrtc.RTPCodecParameters{
 		{RTPCodecCapability: H264, PayloadType: 106},
@@ -90,10 +104,39 @@ func NewAPI() (*webrtc.API, error) {
 		}
 	}
 	reg := &interceptor.Registry{}
+	if bwe != nil {
+		// 顺序同 Pion 的 bandwidth-estimation 示例：拥塞控制在 TWCC 序号之前注册，写出时先加序号再记入估计器。
+		f, err := cc.NewInterceptor(func() (cc.BandwidthEstimator, error) {
+			return gcc.NewSendSideBWE(
+				gcc.SendSideBWEInitialBitrate(bwe.start),
+				gcc.SendSideBWEMinBitrate(100_000),
+				gcc.SendSideBWEMaxBitrate(bwe.max),
+				// 不做 pacing：编码器自己控码率；按估计排队会让屏幕内容的大关键帧凭空多出延迟。
+				gcc.SendSideBWEPacer(gcc.NewNoOpPacer()),
+			)
+		})
+		if err != nil {
+			return nil, err
+		}
+		f.OnNewPeerConnection(func(_ string, e cc.BandwidthEstimator) { bwe.got = e })
+		reg.Add(f)
+		if err := webrtc.ConfigureTWCCHeaderExtensionSender(m, reg); err != nil {
+			return nil, err
+		}
+	}
 	if err := webrtc.RegisterDefaultInterceptors(m, reg); err != nil {
 		return nil, err
 	}
-	return webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(reg)), nil
+	opts := []func(*webrtc.API){webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(reg)}
+	if settings != nil {
+		opts = append(opts, webrtc.WithSettingEngine(*settings))
+	}
+	return webrtc.NewAPI(opts...), nil
+}
+
+type gccOptions struct {
+	start, max int
+	got        cc.BandwidthEstimator
 }
 
 // Peer 是与一个 Controller 的 PeerConnection。
@@ -103,6 +146,9 @@ type Peer struct {
 	video   *webrtc.RTPSender
 	track   *webrtc.TrackLocalStaticSample
 	h       Handlers
+
+	// bweDone 在 Close 时关闭，结束 watchBandwidth 的 goroutine。
+	bweDone chan struct{}
 
 	mu         sync.Mutex
 	remoteSet  bool
@@ -122,10 +168,18 @@ func ICEServers(ice *portalv1.IceServers) []webrtc.ICEServer {
 	return out
 }
 
-// NewPeer 创建 PeerConnection 与 control 通道，并发出 offer。
+// NewPeer 创建 PeerConnection 与 control 通道，并发出 offer。api 为 nil 时为这个 Peer 单独建一个 API，
+// 带视频时同时做带宽估计（见 Handlers.Bandwidth）。
 func NewPeer(api *webrtc.API, servers []webrtc.ICEServer, opts Options, h Handlers) (*Peer, error) {
+	var bwe *gccOptions
 	if api == nil {
-		api = webrtc.NewAPI()
+		if opts.Video {
+			bwe = &gccOptions{start: cmp.Or(opts.StartBitRate, 4_000_000), max: cmp.Or(opts.MaxBitRate, 20_000_000)}
+		}
+		var err error
+		if api, err = newAPI(bwe, opts.settings); err != nil {
+			return nil, err
+		}
 	}
 	pc, err := api.NewPeerConnection(webrtc.Configuration{ICEServers: servers})
 	if err != nil {
@@ -195,6 +249,9 @@ func NewPeer(api *webrtc.API, servers []webrtc.ICEServer, opts Options, h Handle
 	if err != nil {
 		_ = pc.Close()
 		return nil, err
+	}
+	if bwe != nil && bwe.got != nil && h.Bandwidth != nil {
+		p.watchBandwidth(bwe.got)
 	}
 	h.Signal(&portalv1.SignalMessage{Message: &portalv1.SignalMessage_Description{Description: &portalv1.SessionDescription{
 		Type: portalv1.SdpType_SDP_TYPE_OFFER, Sdp: offer.SDP,
@@ -304,6 +361,34 @@ func (p *Peer) readRTCP() {
 	}
 }
 
+// watchBandwidth 把估计的变化交给 Handlers.Bandwidth。Pion 在各自的 goroutine 上回调，顺序不定，
+// 所以回调只做通知，由一个 goroutine 读取最新值，保证按顺序上报。
+func (p *Peer) watchBandwidth(e cc.BandwidthEstimator) {
+	changed := make(chan struct{}, 1)
+	e.OnTargetBitrateChange(func(int) {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	})
+	done := make(chan struct{})
+	p.bweDone = done
+	go func() {
+		last := 0
+		for {
+			select {
+			case <-done:
+				return
+			case <-changed:
+			}
+			if b := e.GetTargetBitrate(); b != last {
+				last = b
+				p.h.Bandwidth(b)
+			}
+		}
+	}()
+}
+
 // videoRejected 报告 answer 中的视频段是否被拒绝（端口为 0 或没有可用的编码）。
 func videoRejected(answer webrtc.SessionDescription) bool {
 	parsed, err := answer.Unmarshal()
@@ -339,5 +424,8 @@ func (p *Peer) Close() {
 	}
 	p.closed = true
 	p.mu.Unlock()
+	if p.bweDone != nil {
+		close(p.bweDone)
+	}
 	_ = p.pc.Close()
 }

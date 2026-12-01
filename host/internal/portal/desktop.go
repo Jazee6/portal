@@ -76,9 +76,23 @@ func (p *Portal) driverMessage(c *controller) *portalv1.ControlHostMessage {
 	return controlEvent(&portalv1.ControlEvent{Event: &portalv1.ControlEvent_DriverChanged{DriverChanged: m}})
 }
 
+// syncLead 让码率跟随 Driver 的带宽估计（Driver 或它的视频轨变化后调用，见 syncInput）。
+func (p *Portal) syncLead() {
+	if !p.desktopEnabled() {
+		return
+	}
+	var lead desktop.Writer
+	if d := p.driverController(); d != nil && d.peer != nil && d.peer.Video() != nil {
+		lead = d.peer.Video()
+	}
+	p.desktop.SetLead(lead)
+}
+
 func qualityFromProto(q portalv1.Quality) (desktop.Quality, bool) {
 	switch q {
-	case portalv1.Quality_QUALITY_UNSPECIFIED, portalv1.Quality_QUALITY_CLEAR:
+	case portalv1.Quality_QUALITY_UNSPECIFIED, portalv1.Quality_QUALITY_AUTO:
+		return desktop.QualityAuto, true
+	case portalv1.Quality_QUALITY_CLEAR:
 		return desktop.QualityClear, true
 	case portalv1.Quality_QUALITY_NATIVE:
 		return desktop.QualityNative, true
@@ -89,8 +103,10 @@ func qualityFromProto(q portalv1.Quality) (desktop.Quality, bool) {
 }
 
 func (p *Portal) qualityMessage() *portalv1.ControlHostMessage {
-	q := portalv1.Quality_QUALITY_CLEAR
+	q := portalv1.Quality_QUALITY_AUTO
 	switch p.desktop.Quality() {
+	case desktop.QualityClear:
+		q = portalv1.Quality_QUALITY_CLEAR
 	case desktop.QualityNative:
 		q = portalv1.Quality_QUALITY_NATIVE
 	case desktop.QualitySmooth:

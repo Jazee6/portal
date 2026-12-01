@@ -20,7 +20,9 @@ type flakySource struct {
 	last    atomic.Pointer[flakyStream]
 }
 
-func (f *flakySource) Displays() ([]Display, error) { return []Display{{ID: "1"}}, nil }
+func (f *flakySource) Displays() ([]Display, error) {
+	return []Display{{ID: "1", Width: 2560, Height: 1600}}, nil
+}
 
 func (f *flakySource) Open(_ string, q Quality, out func(Sample)) (Stream, error) {
 	f.entered.Add(1)
@@ -40,10 +42,16 @@ type flakyStream struct {
 	out     func(Sample)
 	quality Quality
 	closed  atomic.Bool
+	rate    atomic.Int64
+	fps     atomic.Int32
 }
 
 func (s *flakyStream) Keyframe() { s.out(Sample{Data: []byte{1}, Keyframe: true}) }
-func (s *flakyStream) Close()    { s.closed.Store(true) }
+func (s *flakyStream) SetRate(bitRate, fps int) {
+	s.rate.Store(int64(bitRate))
+	s.fps.Store(int32(fps))
+}
+func (s *flakyStream) Close() { s.closed.Store(true) }
 
 type countWriter struct {
 	mu sync.Mutex

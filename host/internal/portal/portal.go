@@ -59,7 +59,7 @@ type Config struct {
 	JoinTimeout     time.Duration // 等待 Join 之后第一个有效 Hello 的时间，30 秒
 	ICEWait         time.Duration // 等待 Beacon 下发 ICE 服务器的时间，5 秒
 	DriverGrace     time.Duration // Driver 断开后保留输入权的时间，10 秒
-	WebRTC          *webrtc.API   // 默认 rtc.NewAPI()
+	WebRTC          *webrtc.API   // 默认每个 Controller 单独建一个，并做带宽估计（测试用来换成不带估计的 API）
 }
 
 // MaxJoinFailures 是连续失败多少次后暂停 Join Code。
@@ -110,9 +110,6 @@ func New(cfg Config) *Portal {
 	}
 	if cfg.DriverGrace == 0 {
 		cfg.DriverGrace = defaultDriverGrace
-	}
-	if cfg.WebRTC == nil {
-		cfg.WebRTC, _ = rtc.NewAPI()
 	}
 	if cfg.Access == portalv1.AccessLevel_ACCESS_LEVEL_UNSPECIFIED {
 		cfg.Access = portalv1.AccessLevel_ACCESS_LEVEL_FULL

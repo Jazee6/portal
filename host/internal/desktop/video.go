@@ -6,12 +6,15 @@ import (
 	"slices"
 )
 
-// Quality 是画质档位，所有显示器共用。零值是默认的清晰。
+// Quality 是画质档位，所有显示器共用。零值是默认的自动。
+// 档位给出分辨率和码率上限，实际码率和帧率跟随 Driver 的带宽估计（见 rate.go）。
 type Quality int
 
 const (
+	// QualityAuto 按带宽估计在清晰与流畅的分辨率之间切换。
+	QualityAuto Quality = iota
 	// QualityClear 缩放到 2560×1600 以内，8 Mbps。
-	QualityClear Quality = iota
+	QualityClear
 	// QualityNative 不缩放（超出 H.264 Level 5.2 的帧大小时才缩小），码率按像素数从 8 Mbps 增加，最高 20 Mbps。
 	QualityNative
 	// QualitySmooth 缩放到 1920×1080 以内，4 Mbps，弱网更稳。
@@ -32,7 +35,13 @@ const (
 	nativeMaxRate = 20_000_000
 )
 
-// encodeSize 返回物理像素 w×h 在画质 q 下的编码尺寸（偶数，保持宽高比）与码率。
+// StartBitRate 和 MaxBitRate 是带宽估计的初始值与上限。
+const (
+	StartBitRate = clearBitRate
+	MaxBitRate   = nativeMaxRate
+)
+
+// encodeSize 返回物理像素 w×h 在画质 q 下的编码尺寸（偶数，保持宽高比）与码率上限。自动档按清晰处理。
 func encodeSize(q Quality, w, h int) (ow, oh, bitRate int) {
 	if w <= 0 || h <= 0 {
 		return 0, 0, 0

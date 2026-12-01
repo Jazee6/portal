@@ -52,6 +52,8 @@ func (f *fakeSource) Open(id string, _ desktop.Quality, out func(desktop.Sample)
 	return s, nil
 }
 
+func (s *fakeStream) SetRate(int, int) {}
+
 func (s *fakeStream) Keyframe() {
 	s.f.keyframes.Add(1)
 	s.key.Store(true)
@@ -315,11 +317,11 @@ func (s *sim) qualityChanged() portalv1.Quality {
 func TestSetQuality(t *testing.T) {
 	h, src := startDesktop(t, nil)
 	a := h.connected("Alice")
-	if q := a.qualityChanged(); q != portalv1.Quality_QUALITY_CLEAR {
+	if q := a.qualityChanged(); q != portalv1.Quality_QUALITY_AUTO {
 		t.Fatalf("初始画质：%v", q)
 	}
 	b := h.connected("Bob")
-	if q := b.qualityChanged(); q != portalv1.Quality_QUALITY_CLEAR {
+	if q := b.qualityChanged(); q != portalv1.Quality_QUALITY_AUTO {
 		t.Fatalf("Bob 看到的初始画质：%v", q)
 	}
 	if r := watch(t, a, "1"); r.GetAck() == nil {

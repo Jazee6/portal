@@ -257,6 +257,17 @@ func openEncoder(info encoderInfo, w, h, bitRate int, out func(Sample)) (e *mfEn
 	return e, nil
 }
 
+// SetBitRate 修改平均码率（CBR 下编码器在码流中途生效）。没有 ICodecAPI 时不生效，只能靠降帧率。
+func (e *mfEncoder) SetBitRate(r int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return
+	}
+	e.bitRate = r
+	e.setCodec(&codecMeanBitRate, vtUI4, uint64(r))
+}
+
 func (e *mfEncoder) setCodec(api *windows.GUID, vt uint16, v uint64) {
 	if e.codec == 0 {
 		return

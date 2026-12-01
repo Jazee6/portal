@@ -10,6 +10,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"portal.vuiki.com/host/internal/crypto"
+	"portal.vuiki.com/host/internal/desktop"
 	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
 	"portal.vuiki.com/host/internal/rtc"
 )
@@ -271,7 +272,7 @@ func (p *Portal) startPeer(c *controller) {
 		ice = p.ice
 	}
 	mine := func() bool { return p.controllers[c.id] == c }
-	peer, err := rtc.NewPeer(p.cfg.WebRTC, rtc.ICEServers(ice), rtc.Options{Video: p.desktopEnabled()}, rtc.Handlers{
+	peer, err := rtc.NewPeer(p.cfg.WebRTC, rtc.ICEServers(ice), rtc.Options{Video: p.desktopEnabled(), StartBitRate: desktop.StartBitRate, MaxBitRate: desktop.MaxBitRate}, rtc.Handlers{
 		Signal: func(m *portalv1.SignalMessage) {
 			p.post(func() {
 				if mine() {
@@ -308,6 +309,13 @@ func (p *Portal) startPeer(c *controller) {
 			p.post(func() {
 				if mine() && c.watching != "" {
 					p.desktop.Keyframe(c.watching)
+				}
+			})
+		},
+		Bandwidth: func(bps int) {
+			p.post(func() {
+				if mine() && c.peer != nil && c.peer.Video() != nil && p.desktopEnabled() {
+					p.desktop.SetEstimate(c.peer.Video(), bps)
 				}
 			})
 		},

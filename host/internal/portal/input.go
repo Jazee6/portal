@@ -93,6 +93,7 @@ func (p *Portal) enqueueInput(f func(desktop.Input)) {
 
 // syncInput 在 Driver、Access Level、成员或观看的显示器变化后调用。换了 Controller（或不再有）时先释放所有按键。
 func (p *Portal) syncInput() {
+	p.syncLead()
 	if p.input.queue == nil {
 		return
 	}

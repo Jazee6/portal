@@ -39,6 +39,8 @@ type Source interface {
 type Stream interface {
 	// Keyframe 请求尽快输出关键帧（画面静止时也要输出）。
 	Keyframe()
+	// SetRate 修改编码码率（bit/s）与帧率上限，不中断码流。调用方可能持有锁，实现不能阻塞。
+	SetRate(bitRate, fps int)
 	Close()
 }
 
@@ -68,6 +70,9 @@ type Hub struct {
 	streams map[string]*stream
 	quality Quality
 	closed  bool
+	// lead 是码率跟随的观看者（Driver），estimates 是各观看者的带宽估计。
+	lead      Writer
+	estimates map[Writer]int
 }
 
 type stream struct {
@@ -87,6 +92,9 @@ type stream struct {
 	keyPending bool
 	// epoch 在画质变化时递增：旧画质的 Stream 打开完成后直接关闭，它的输出也被丢弃。
 	epoch int
+	// width、height 是显示器的物理像素尺寸，用来算码率上限。
+	width, height int
+	rate          rateState
 }
 
 type viewer struct {
@@ -97,7 +105,7 @@ type viewer struct {
 
 // NewHub 创建 Hub。
 func NewHub(src Source) *Hub {
-	return &Hub{src: src, streams: map[string]*stream{}}
+	return &Hub{src: src, streams: map[string]*stream{}, estimates: map[Writer]int{}}
 }
 
 // Displays 返回显示器列表。
@@ -112,36 +120,40 @@ func (h *Hub) Attach(displayID string, w Writer) error {
 	}
 	st, ok := h.streams[displayID]
 	if !ok {
-		if err := h.checkDisplay(displayID); err != nil {
+		d, err := h.findDisplay(displayID)
+		if err != nil {
 			return err
 		}
-		st = &stream{viewers: map[Writer]*viewer{}}
+		st = &stream{viewers: map[Writer]*viewer{}, width: d.Width, height: d.Height}
 		h.streams[displayID] = st
 		go h.open(displayID, st)
 	}
 	st.viewers[w] = &viewer{waitKey: true}
 	st.gen++
 	h.keyframe(st)
+	if w == h.lead {
+		h.retarget(displayID, st)
+	}
 	return nil
 }
 
-func (h *Hub) checkDisplay(displayID string) error {
+func (h *Hub) findDisplay(displayID string) (Display, error) {
 	ds, err := h.src.Displays()
 	if err != nil {
-		return err
+		return Display{}, err
 	}
 	for _, d := range ds {
 		if d.ID == displayID {
-			return nil
+			return d, nil
 		}
 	}
-	return fmt.Errorf("desktop: display %q not found", displayID)
+	return Display{}, fmt.Errorf("desktop: display %q not found", displayID)
 }
 
 // open 在后台按当前画质打开采集。失败时（如屏幕录制权限被撤销）只要还有观看者就按退避重试，否则移除，下次 Attach 重新打开。
 func (h *Hub) open(displayID string, st *stream) {
 	h.mu.Lock()
-	epoch, q := st.epoch, h.quality
+	epoch, q := st.epoch, h.encodeQuality(st)
 	h.mu.Unlock()
 	s, err := h.src.Open(displayID, q, func(smp Sample) { h.write(st, epoch, smp) })
 	h.mu.Lock()
@@ -182,6 +194,9 @@ func (h *Hub) open(displayID string, st *stream) {
 		return
 	}
 	st.s = s
+	// 新的编码器按档位码率创建，交一次当前的码率与帧率。
+	st.rate.fresh = true
+	h.retarget(displayID, st)
 	if st.keyWanted {
 		st.keyWanted = false
 		h.keyframe(st)
@@ -198,6 +213,12 @@ func (h *Hub) Detach(displayID string, w Writer) {
 	}
 	delete(st.viewers, w)
 	st.gen++
+	if !h.attached(w) {
+		delete(h.estimates, w)
+	}
+	if w == h.lead {
+		h.retarget(displayID, st)
+	}
 	if len(st.viewers) > 0 {
 		return
 	}
@@ -269,6 +290,7 @@ func (h *Hub) write(st *stream, epoch int, smp Sample) {
 		return
 	}
 	now := time.Now()
+	st.rate.sent(now, len(smp.Data))
 	outs := make([]out, 0, len(st.viewers))
 	for w, v := range st.viewers {
 		if v.waitKey && !smp.Keyframe {
@@ -303,23 +325,150 @@ func (h *Hub) SetQuality(q Quality) {
 	}
 	h.quality = q
 	for id, st := range h.streams {
-		st.epoch++
-		for _, v := range st.viewers {
-			v.waitKey = true
-		}
-		st.keyWanted = true
-		old := st.s
-		if old == nil {
-			// 正在打开或等待重试：完成后按新画质处理（见 open）。
-			continue
-		}
-		st.s = nil
-		// 先关旧的再打开：Desktop Duplication 等接口不一定允许同一显示器同时采集两次。
-		go func() {
-			old.Close()
-			h.open(id, st)
-		}()
+		st.rate.low, st.rate.since, st.rate.upAt, st.rate.upWait = false, time.Time{}, time.Time{}, 0
+		h.reopen(id, st)
 	}
+}
+
+// reopen 关掉显示器的采集，按当前画质重新打开。期间画面停住，观看者从新码流的关键帧开始接收。
+func (h *Hub) reopen(id string, st *stream) {
+	st.epoch++
+	for _, v := range st.viewers {
+		v.waitKey = true
+	}
+	st.keyWanted = true
+	old := st.s
+	if old == nil {
+		// 正在打开或等待重试：完成后按新画质处理（见 open）。
+		return
+	}
+	st.s = nil
+	// 先关旧的再打开：Desktop Duplication 等接口不一定允许同一显示器同时采集两次。
+	go func() {
+		old.Close()
+		h.open(id, st)
+	}()
+}
+
+// encodeQuality 返回显示器实际编码用的档位：自动档按当前状态取清晰或流畅。
+func (h *Hub) encodeQuality(st *stream) Quality {
+	if h.quality != QualityAuto {
+		return h.quality
+	}
+	if st.rate.low {
+		return QualitySmooth
+	}
+	return QualityClear
+}
+
+// SetLead 设置码率跟随的观看者（Driver 的视频轨，nil 表示没有）。其他观看者共享同一码流，不影响码率。
+func (h *Hub) SetLead(w Writer) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if w == h.lead {
+		return
+	}
+	h.lead = w
+	for id, st := range h.streams {
+		st.rate.target = 0 // 换了人，之前的估计不再适用
+		h.retarget(id, st)
+	}
+}
+
+// SetEstimate 记录观看者 w 的带宽估计（bit/s）。w 是 lead 时，它正在看的显示器跟着调整码率。
+func (h *Hub) SetEstimate(w Writer, bps int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.attached(w) {
+		return
+	}
+	h.estimates[w] = bps
+	if w != h.lead {
+		return
+	}
+	for id, st := range h.streams {
+		if st.viewers[w] != nil {
+			h.retarget(id, st)
+		}
+	}
+}
+
+func (h *Hub) attached(w Writer) bool {
+	for _, st := range h.streams {
+		if st.viewers[w] != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// retarget 按 lead 的估计重新计算显示器的码率与帧率，必要时切换自动档的分辨率。
+func (h *Hub) retarget(id string, st *stream) {
+	if h.closed || st.dead {
+		return
+	}
+	now := time.Now()
+	est := 0
+	if h.lead != nil && st.viewers[h.lead] != nil {
+		est = h.estimates[h.lead]
+	}
+	st.rate.follow(now, est)
+	if h.autoSwitch(id, st, now) {
+		return
+	}
+	_, _, limit := encodeSize(h.encodeQuality(st), st.width, st.height)
+	rate := limit
+	if st.rate.target > 0 {
+		rate = min(st.rate.target, limit)
+	}
+	fps := frameRate(rate)
+	if st.s != nil && (st.rate.fresh || rate != st.rate.bitRate || fps != st.rate.fps) {
+		st.rate.bitRate, st.rate.fps, st.rate.fresh = rate, fps, false
+		st.s.SetRate(rate, fps)
+	}
+}
+
+// autoSwitch 在自动档的切换条件持续成立足够久后切换分辨率并重新打开采集，返回是否切换了。
+func (h *Hub) autoSwitch(id string, st *stream, now time.Time) bool {
+	r := &st.rate
+	want := h.quality == QualityAuto && r.target > 0 &&
+		((!r.low && r.target < autoDown) || (r.low && r.target >= autoUp))
+	if !want {
+		r.since = time.Time{}
+		return false
+	}
+	wait := autoDownAfter
+	if r.low {
+		wait = max(r.upWait, autoUpAfter)
+	}
+	if r.since.IsZero() {
+		r.since = now
+		// 估计不再变化时没有新的回调，到时间再检查一次。
+		time.AfterFunc(wait, func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if h.streams[id] == st {
+				h.retarget(id, st)
+			}
+		})
+		return false
+	}
+	if now.Sub(r.since) < wait {
+		return false
+	}
+	r.since = time.Time{}
+	if r.low {
+		r.low, r.upAt = false, now
+	} else {
+		r.low = true
+		if !r.upAt.IsZero() && now.Sub(r.upAt) < autoFlap {
+			r.upWait = min(max(r.upWait, autoUpAfter)*2, autoUpMax)
+		} else {
+			r.upWait = 0
+		}
+	}
+	h.reopen(id, st)
+	return true
 }
 
 // Close 停止所有采集。

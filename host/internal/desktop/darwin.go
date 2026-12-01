@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -286,11 +287,20 @@ type macStream struct {
 	refcon uintptr
 	start  time.Time
 
+	// wantRate、wantFPS 是 SetRate 要求的码率与帧率，由编码路径取用。
+	wantRate atomic.Int64
+	wantFPS  atomic.Int32
+
 	mu       sync.Mutex
 	session  uintptr
 	last     uintptr // 最近一帧的 CVPixelBuffer（已 retain），画面静止时用来补关键帧
 	forceKey bool
 	closed   bool
+	// rate 是编码器当前的码率；lastEncode 是上次提交编码的时间。
+	rate       int
+	lastEncode time.Time
+	// dirty：last 还没编码（帧率限制时延后）；trailing：已安排延后编码。
+	dirty, trailing bool
 
 	scStream objc.ID
 	output   objc.ID
@@ -311,6 +321,7 @@ func (macSource) Open(displayID string, q Quality, out func(Sample)) (Stream, er
 		return nil, err
 	}
 	s := &macStream{out: out, start: time.Now(), forceKey: true}
+	s.wantFPS.Store(maxFPS)
 	streamsMu.Lock()
 	refconSeq++
 	s.refcon = refconSeq
@@ -408,6 +419,7 @@ func (s *macStream) createEncoder(w, h, bitRate int) error {
 		set("kVTCompressionPropertyKey_ExpectedFrameRate", uintptr(nsNumberInt(maxFPS)))
 		vtCompressionSessionPrepare(session)
 		s.session = session
+		s.rate = bitRate
 	})
 	return err
 }
@@ -485,6 +497,25 @@ func onCapturedFrame(self objc.ID, _ objc.SEL, _ objc.ID, sampleBuffer uintptr, 
 		cvPixelBufferRelease(s.last)
 	}
 	s.last = pb
+	s.dirty = true
+	// 帧率限制：间隔不够时延后编码最新的一帧，画面停下时最后一帧也会发出去。
+	gap := time.Second / time.Duration(max(s.wantFPS.Load(), 1))
+	if wait := gap - time.Since(s.lastEncode); wait > 0 {
+		if !s.trailing {
+			s.trailing = true
+			time.AfterFunc(wait, func() {
+				withPool(func() {
+					s.mu.Lock()
+					defer s.mu.Unlock()
+					s.trailing = false
+					if s.dirty && s.last != 0 && !s.closed {
+						s.encodeLocked(s.last)
+					}
+				})
+			})
+		}
+		return
+	}
 	s.encodeLocked(pb)
 }
 
@@ -498,7 +529,18 @@ func frameComplete(sb uintptr) bool {
 	return num != 0 && int(num.Send(sel("integerValue"))) == scStatusComplete
 }
 
+// SetRate 只记下要求，下一帧编码前生效。
+func (s *macStream) SetRate(bitRate, fps int) {
+	s.wantRate.Store(int64(bitRate))
+	s.wantFPS.Store(int32(fps))
+}
+
 func (s *macStream) encodeLocked(pb uintptr) {
+	if r := int(s.wantRate.Load()); r > 0 && r != s.rate {
+		s.rate = r
+		vtSessionSetProperty(s.session, vtKeys["kVTCompressionPropertyKey_AverageBitRate"], uintptr(nsNumberInt(r)))
+	}
+	s.lastEncode, s.dirty = time.Now(), false
 	pts := cmTime{Value: int64(time.Since(s.start)), Timescale: 1_000_000_000, Flags: cmTimeValid}
 	var props uintptr
 	if s.forceKey {

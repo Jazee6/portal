@@ -217,10 +217,13 @@ type winStream struct {
 	quality Quality
 	out     func(Sample)
 	key     atomic.Bool
-	start   chan struct{}
-	quit    chan struct{}
-	done    chan struct{}
-	once    sync.Once
+	// wantRate、wantFPS 是 SetRate 要求的码率与帧率，由采集循环取用。
+	wantRate atomic.Int64
+	wantFPS  atomic.Int32
+	start    chan struct{}
+	quit     chan struct{}
+	done     chan struct{}
+	once     sync.Once
 
 	mu   sync.Mutex
 	diag captureDiag
@@ -233,6 +236,7 @@ type captureDiag struct {
 	Encoder           string
 	Acquired, Emitted int
 	Rebuilds          int
+	BitRate, FPS      int // 当前的码率与帧率上限
 	LastErr           string
 	Format            uint32  // Desktop Duplication 的像素格式：87 = BGRA，10 = FP16（HDR）
 	HDR               bool    // 是否走了 HDR 色调映射
@@ -251,6 +255,7 @@ func (d *durations) add(v time.Duration) {
 
 func (winSource) Open(displayID string, q Quality, out func(Sample)) (Stream, error) {
 	s := &winStream{display: displayID, quality: q, out: out, start: make(chan struct{}), quit: make(chan struct{}), done: make(chan struct{})}
+	s.wantFPS.Store(maxFPS)
 	ready := make(chan error, 1)
 	go s.run(ready)
 	select {
@@ -268,6 +273,12 @@ func (winSource) Open(displayID string, q Quality, out func(Sample)) (Stream, er
 }
 
 func (s *winStream) Keyframe() { s.key.Store(true) }
+
+// SetRate 只记下要求，由采集循环在下一轮生效。
+func (s *winStream) SetRate(bitRate, fps int) {
+	s.wantRate.Store(int64(bitRate))
+	s.wantFPS.Store(int32(fps))
+}
 
 func (s *winStream) Close() {
 	s.once.Do(func() { close(s.quit) })
@@ -319,14 +330,23 @@ func (s *winStream) run(ready chan<- error) {
 	case <-s.quit:
 		return
 	}
-	frameGap := time.Second / maxFPS
 	var lastEmit time.Time
 	pending, key := false, true
+	rate := c.enc.bitRate
 	for {
 		select {
 		case <-s.quit:
 			return
 		default:
+		}
+		fps := int(max(s.wantFPS.Load(), 1))
+		frameGap := time.Second / time.Duration(fps)
+		if r := int(s.wantRate.Load()); r > 0 && r != rate {
+			c.enc.SetBitRate(r)
+			rate = r
+			s.mu.Lock()
+			s.diag.BitRate, s.diag.FPS = rate, fps
+			s.mu.Unlock()
 		}
 		wait := acquireIdle
 		if (pending || key) && c.haveImage {
@@ -339,6 +359,7 @@ func (s *winStream) run(ready chan<- error) {
 				return
 			}
 			key = true
+			rate = c.enc.bitRate // 新的编码器按档位码率创建
 			continue
 		}
 		if changed {
@@ -381,6 +402,7 @@ func (s *winStream) noteSetup(c *capture) {
 	s.diag.Output = fmt.Sprintf("%dx%d", c.ow, c.oh)
 	s.diag.GPU = c.gpu
 	s.diag.Encoder = c.enc.info.Name
+	s.diag.BitRate, s.diag.FPS = c.enc.bitRate, int(s.wantFPS.Load())
 	s.diag.Format, s.diag.HDR, s.diag.White, s.diag.HDRNote = c.format, c.hdrOn, c.hdr.white, c.hdrNote
 }
 
