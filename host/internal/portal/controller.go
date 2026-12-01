@@ -300,6 +300,7 @@ func (p *Portal) startPeer(c *controller) {
 			p.post(func() {
 				if mine() && c.peer != nil && p.desktopEnabled() {
 					_ = c.peer.SendControl(p.driverMessage(c))
+					_ = c.peer.SendControl(p.qualityMessage())
 				}
 			})
 		},

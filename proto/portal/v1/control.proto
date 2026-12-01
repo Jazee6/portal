@@ -19,6 +19,7 @@ message ControlRequest {
     WatchDisplay watch_display = 7;
     RequestDriver request_driver = 8;
     ReleaseDriver release_driver = 9;
+    SetQuality set_quality = 10;
   }
 }
 
@@ -49,6 +50,7 @@ message ControlEvent {
     DisplayList displays_changed = 4;
     DriverChanged driver_changed = 5;
     DriverRequested driver_requested = 6;
+    QualityChanged quality_changed = 7;
   }
 }
 
@@ -151,4 +153,26 @@ message DriverChanged {
 message DriverRequested {
   string controller_id = 1;
   string display_name = 2;
+}
+
+// 画质档位，所有显示器共用。
+enum Quality {
+  // 未指定按清晰处理。
+  QUALITY_UNSPECIFIED = 0;
+  // 不缩放（超出 H.264 Level 5.2 帧大小时才缩小），码率按像素数增加，最高 20 Mbps。
+  QUALITY_NATIVE = 1;
+  // 缩放到 2560×1600 以内，8 Mbps。默认。
+  QUALITY_CLEAR = 2;
+  // 缩放到 1920×1080 以内，4 Mbps。
+  QUALITY_SMOOTH = 3;
+}
+
+// 修改画质（仅 Driver）。正在观看的显示器重新开始采集，结果以 QualityChanged 告知所有 Controller。
+message SetQuality {
+  Quality quality = 1;
+}
+
+// 当前画质。Controller 打开 control 通道后 Host 先推送一次，之后每次变化时推送。
+message QualityChanged {
+  Quality quality = 1;
 }

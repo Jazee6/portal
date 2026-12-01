@@ -2,8 +2,8 @@
 // @generated from file portal/v1/control.proto (package portal.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
-import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
+import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
+import { enumDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 import type { AccessLevel, Ack, Error } from "./common_pb.js";
 import { file_portal_v1_common } from "./common_pb.js";
 import type { Message } from "@bufbuild/protobuf";
@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file portal/v1/control.proto.
  */
 export const file_portal_v1_control: GenFile = /*@__PURE__*/
-  fileDesc("Chdwb3J0YWwvdjEvY29udHJvbC5wcm90bxIJcG9ydGFsLnYxIucDCg5Db250cm9sUmVxdWVzdBIKCgJpZBgBIAEoDRI7ChNsaXN0X3NoZWxsX3Nlc3Npb25zGAIgASgLMhwucG9ydGFsLnYxLkxpc3RTaGVsbFNlc3Npb25zSAASPQoUY3JlYXRlX3NoZWxsX3Nlc3Npb24YAyABKAsyHS5wb3J0YWwudjEuQ3JlYXRlU2hlbGxTZXNzaW9uSAASNwoRZW5kX3NoZWxsX3Nlc3Npb24YBCABKAsyGi5wb3J0YWwudjEuRW5kU2hlbGxTZXNzaW9uSAASPQoUcmVzaXplX3NoZWxsX3Nlc3Npb24YBSABKAsyHS5wb3J0YWwudjEuUmVzaXplU2hlbGxTZXNzaW9uSAASMAoNbGlzdF9kaXNwbGF5cxgGIAEoCzIXLnBvcnRhbC52MS5MaXN0RGlzcGxheXNIABIwCg13YXRjaF9kaXNwbGF5GAcgASgLMhcucG9ydGFsLnYxLldhdGNoRGlzcGxheUgAEjIKDnJlcXVlc3RfZHJpdmVyGAggASgLMhgucG9ydGFsLnYxLlJlcXVlc3REcml2ZXJIABIyCg5yZWxlYXNlX2RyaXZlchgJIAEoCzIYLnBvcnRhbC52MS5SZWxlYXNlRHJpdmVySABCCQoHcmVxdWVzdCJ5ChJDb250cm9sSG9zdE1lc3NhZ2USLgoIcmVzcG9uc2UYASABKAsyGi5wb3J0YWwudjEuQ29udHJvbFJlc3BvbnNlSAASKAoFZXZlbnQYAiABKAsyFy5wb3J0YWwudjEuQ29udHJvbEV2ZW50SABCCQoHbWVzc2FnZSL+AQoPQ29udHJvbFJlc3BvbnNlEgoKAmlkGAEgASgNEiEKBWVycm9yGAIgASgLMhAucG9ydGFsLnYxLkVycm9ySAASHQoDYWNrGAMgASgLMg4ucG9ydGFsLnYxLkFja0gAEjUKDnNoZWxsX3Nlc3Npb25zGAQgASgLMhsucG9ydGFsLnYxLlNoZWxsU2Vzc2lvbkxpc3RIABIwCg1zaGVsbF9zZXNzaW9uGAUgASgLMhcucG9ydGFsLnYxLlNoZWxsU2Vzc2lvbkgAEioKCGRpc3BsYXlzGAYgASgLMhYucG9ydGFsLnYxLkRpc3BsYXlMaXN0SABCCAoGcmVzdWx0IvQCCgxDb250cm9sRXZlbnQSPQoUYWNjZXNzX2xldmVsX2NoYW5nZWQYASABKAsyHS5wb3J0YWwudjEuQWNjZXNzTGV2ZWxDaGFuZ2VkSAASPQoWc2hlbGxfc2Vzc2lvbnNfY2hhbmdlZBgCIAEoCzIbLnBvcnRhbC52MS5TaGVsbFNlc3Npb25MaXN0SAASPQoUc2hlbGxfc2Vzc2lvbl9leGl0ZWQYAyABKAsyHS5wb3J0YWwudjEuU2hlbGxTZXNzaW9uRXhpdGVkSAASMgoQZGlzcGxheXNfY2hhbmdlZBgEIAEoCzIWLnBvcnRhbC52MS5EaXNwbGF5TGlzdEgAEjIKDmRyaXZlcl9jaGFuZ2VkGAUgASgLMhgucG9ydGFsLnYxLkRyaXZlckNoYW5nZWRIABI2ChBkcml2ZXJfcmVxdWVzdGVkGAYgASgLMhoucG9ydGFsLnYxLkRyaXZlclJlcXVlc3RlZEgAQgcKBWV2ZW50IkIKEkFjY2Vzc0xldmVsQ2hhbmdlZBIsCgxhY2Nlc3NfbGV2ZWwYASABKA4yFi5wb3J0YWwudjEuQWNjZXNzTGV2ZWwicwoMU2hlbGxTZXNzaW9uEgoKAmlkGAEgASgJEg0KBXNoZWxsGAIgASgJEhoKEmNyZWF0ZWRfYXRfdW5peF9tcxgDIAEoAxIMCgRjb2xzGAQgASgNEgwKBHJvd3MYBSABKA0SEAoIYXR0YWNoZWQYBiABKA0iPQoQU2hlbGxTZXNzaW9uTGlzdBIpCghzZXNzaW9ucxgBIAMoCzIXLnBvcnRhbC52MS5TaGVsbFNlc3Npb24iEwoRTGlzdFNoZWxsU2Vzc2lvbnMiMAoSQ3JlYXRlU2hlbGxTZXNzaW9uEgwKBGNvbHMYASABKA0SDAoEcm93cxgCIAEoDSIlCg9FbmRTaGVsbFNlc3Npb24SEgoKc2Vzc2lvbl9pZBgBIAEoCSJEChJSZXNpemVTaGVsbFNlc3Npb24SEgoKc2Vzc2lvbl9pZBgBIAEoCRIMCgRjb2xzGAIgASgNEgwKBHJvd3MYAyABKA0iOwoSU2hlbGxTZXNzaW9uRXhpdGVkEhIKCnNlc3Npb25faWQYASABKAkSEQoJZXhpdF9jb2RlGAIgASgFIlMKB0Rpc3BsYXkSCgoCaWQYASABKAkSDAoEbmFtZRgCIAEoCRINCgV3aWR0aBgDIAEoDRIOCgZoZWlnaHQYBCABKA0SDwoHcHJpbWFyeRgFIAEoCCIzCgtEaXNwbGF5TGlzdBIkCghkaXNwbGF5cxgBIAMoCzISLnBvcnRhbC52MS5EaXNwbGF5Ig4KDExpc3REaXNwbGF5cyIiCgxXYXRjaERpc3BsYXkSEgoKZGlzcGxheV9pZBgBIAEoCSIPCg1SZXF1ZXN0RHJpdmVyIikKDVJlbGVhc2VEcml2ZXISGAoQdG9fY29udHJvbGxlcl9pZBgBIAEoCSJ9Cg1Ecml2ZXJDaGFuZ2VkEgsKA3lvdRgBIAEoCBIbChNkcml2ZXJfZGlzcGxheV9uYW1lGAIgASgJEhIKCmhhc19kcml2ZXIYAyABKAgSEwoLaG9zdF9sb2NrZWQYBCABKAgSGQoRaW5wdXRfdW5hdmFpbGFibGUYBSABKAgiPgoPRHJpdmVyUmVxdWVzdGVkEhUKDWNvbnRyb2xsZXJfaWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJQpsBCg1jb20ucG9ydGFsLnYxQgxDb250cm9sUHJvdG9QAVo3cG9ydGFsLnZ1aWtpLmNvbS9ob3N0L2ludGVybmFsL3Byb3RvL3BvcnRhbC92MTtwb3J0YWx2MaICA1BYWKoCCVBvcnRhbC5WMcoCCVBvcnRhbFxWMeICFVBvcnRhbFxWMVxHUEJNZXRhZGF0YeoCClBvcnRhbDo6VjFiBnByb3RvMw", [file_portal_v1_common]);
+  fileDesc("Chdwb3J0YWwvdjEvY29udHJvbC5wcm90bxIJcG9ydGFsLnYxIpUECg5Db250cm9sUmVxdWVzdBIKCgJpZBgBIAEoDRI7ChNsaXN0X3NoZWxsX3Nlc3Npb25zGAIgASgLMhwucG9ydGFsLnYxLkxpc3RTaGVsbFNlc3Npb25zSAASPQoUY3JlYXRlX3NoZWxsX3Nlc3Npb24YAyABKAsyHS5wb3J0YWwudjEuQ3JlYXRlU2hlbGxTZXNzaW9uSAASNwoRZW5kX3NoZWxsX3Nlc3Npb24YBCABKAsyGi5wb3J0YWwudjEuRW5kU2hlbGxTZXNzaW9uSAASPQoUcmVzaXplX3NoZWxsX3Nlc3Npb24YBSABKAsyHS5wb3J0YWwudjEuUmVzaXplU2hlbGxTZXNzaW9uSAASMAoNbGlzdF9kaXNwbGF5cxgGIAEoCzIXLnBvcnRhbC52MS5MaXN0RGlzcGxheXNIABIwCg13YXRjaF9kaXNwbGF5GAcgASgLMhcucG9ydGFsLnYxLldhdGNoRGlzcGxheUgAEjIKDnJlcXVlc3RfZHJpdmVyGAggASgLMhgucG9ydGFsLnYxLlJlcXVlc3REcml2ZXJIABIyCg5yZWxlYXNlX2RyaXZlchgJIAEoCzIYLnBvcnRhbC52MS5SZWxlYXNlRHJpdmVySAASLAoLc2V0X3F1YWxpdHkYCiABKAsyFS5wb3J0YWwudjEuU2V0UXVhbGl0eUgAQgkKB3JlcXVlc3QieQoSQ29udHJvbEhvc3RNZXNzYWdlEi4KCHJlc3BvbnNlGAEgASgLMhoucG9ydGFsLnYxLkNvbnRyb2xSZXNwb25zZUgAEigKBWV2ZW50GAIgASgLMhcucG9ydGFsLnYxLkNvbnRyb2xFdmVudEgAQgkKB21lc3NhZ2Ui/gEKD0NvbnRyb2xSZXNwb25zZRIKCgJpZBgBIAEoDRIhCgVlcnJvchgCIAEoCzIQLnBvcnRhbC52MS5FcnJvckgAEh0KA2FjaxgDIAEoCzIOLnBvcnRhbC52MS5BY2tIABI1Cg5zaGVsbF9zZXNzaW9ucxgEIAEoCzIbLnBvcnRhbC52MS5TaGVsbFNlc3Npb25MaXN0SAASMAoNc2hlbGxfc2Vzc2lvbhgFIAEoCzIXLnBvcnRhbC52MS5TaGVsbFNlc3Npb25IABIqCghkaXNwbGF5cxgGIAEoCzIWLnBvcnRhbC52MS5EaXNwbGF5TGlzdEgAQggKBnJlc3VsdCKqAwoMQ29udHJvbEV2ZW50Ej0KFGFjY2Vzc19sZXZlbF9jaGFuZ2VkGAEgASgLMh0ucG9ydGFsLnYxLkFjY2Vzc0xldmVsQ2hhbmdlZEgAEj0KFnNoZWxsX3Nlc3Npb25zX2NoYW5nZWQYAiABKAsyGy5wb3J0YWwudjEuU2hlbGxTZXNzaW9uTGlzdEgAEj0KFHNoZWxsX3Nlc3Npb25fZXhpdGVkGAMgASgLMh0ucG9ydGFsLnYxLlNoZWxsU2Vzc2lvbkV4aXRlZEgAEjIKEGRpc3BsYXlzX2NoYW5nZWQYBCABKAsyFi5wb3J0YWwudjEuRGlzcGxheUxpc3RIABIyCg5kcml2ZXJfY2hhbmdlZBgFIAEoCzIYLnBvcnRhbC52MS5Ecml2ZXJDaGFuZ2VkSAASNgoQZHJpdmVyX3JlcXVlc3RlZBgGIAEoCzIaLnBvcnRhbC52MS5Ecml2ZXJSZXF1ZXN0ZWRIABI0Cg9xdWFsaXR5X2NoYW5nZWQYByABKAsyGS5wb3J0YWwudjEuUXVhbGl0eUNoYW5nZWRIAEIHCgVldmVudCJCChJBY2Nlc3NMZXZlbENoYW5nZWQSLAoMYWNjZXNzX2xldmVsGAEgASgOMhYucG9ydGFsLnYxLkFjY2Vzc0xldmVsInMKDFNoZWxsU2Vzc2lvbhIKCgJpZBgBIAEoCRINCgVzaGVsbBgCIAEoCRIaChJjcmVhdGVkX2F0X3VuaXhfbXMYAyABKAMSDAoEY29scxgEIAEoDRIMCgRyb3dzGAUgASgNEhAKCGF0dGFjaGVkGAYgASgNIj0KEFNoZWxsU2Vzc2lvbkxpc3QSKQoIc2Vzc2lvbnMYASADKAsyFy5wb3J0YWwudjEuU2hlbGxTZXNzaW9uIhMKEUxpc3RTaGVsbFNlc3Npb25zIjAKEkNyZWF0ZVNoZWxsU2Vzc2lvbhIMCgRjb2xzGAEgASgNEgwKBHJvd3MYAiABKA0iJQoPRW5kU2hlbGxTZXNzaW9uEhIKCnNlc3Npb25faWQYASABKAkiRAoSUmVzaXplU2hlbGxTZXNzaW9uEhIKCnNlc3Npb25faWQYASABKAkSDAoEY29scxgCIAEoDRIMCgRyb3dzGAMgASgNIjsKElNoZWxsU2Vzc2lvbkV4aXRlZBISCgpzZXNzaW9uX2lkGAEgASgJEhEKCWV4aXRfY29kZRgCIAEoBSJTCgdEaXNwbGF5EgoKAmlkGAEgASgJEgwKBG5hbWUYAiABKAkSDQoFd2lkdGgYAyABKA0SDgoGaGVpZ2h0GAQgASgNEg8KB3ByaW1hcnkYBSABKAgiMwoLRGlzcGxheUxpc3QSJAoIZGlzcGxheXMYASADKAsyEi5wb3J0YWwudjEuRGlzcGxheSIOCgxMaXN0RGlzcGxheXMiIgoMV2F0Y2hEaXNwbGF5EhIKCmRpc3BsYXlfaWQYASABKAkiDwoNUmVxdWVzdERyaXZlciIpCg1SZWxlYXNlRHJpdmVyEhgKEHRvX2NvbnRyb2xsZXJfaWQYASABKAkifQoNRHJpdmVyQ2hhbmdlZBILCgN5b3UYASABKAgSGwoTZHJpdmVyX2Rpc3BsYXlfbmFtZRgCIAEoCRISCgpoYXNfZHJpdmVyGAMgASgIEhMKC2hvc3RfbG9ja2VkGAQgASgIEhkKEWlucHV0X3VuYXZhaWxhYmxlGAUgASgIIj4KD0RyaXZlclJlcXVlc3RlZBIVCg1jb250cm9sbGVyX2lkGAEgASgJEhQKDGRpc3BsYXlfbmFtZRgCIAEoCSIxCgpTZXRRdWFsaXR5EiMKB3F1YWxpdHkYASABKA4yEi5wb3J0YWwudjEuUXVhbGl0eSI1Cg5RdWFsaXR5Q2hhbmdlZBIjCgdxdWFsaXR5GAEgASgOMhIucG9ydGFsLnYxLlF1YWxpdHkqXQoHUXVhbGl0eRIXChNRVUFMSVRZX1VOU1BFQ0lGSUVEEAASEgoOUVVBTElUWV9OQVRJVkUQARIRCg1RVUFMSVRZX0NMRUFSEAISEgoOUVVBTElUWV9TTU9PVEgQA0KbAQoNY29tLnBvcnRhbC52MUIMQ29udHJvbFByb3RvUAFaN3BvcnRhbC52dWlraS5jb20vaG9zdC9pbnRlcm5hbC9wcm90by9wb3J0YWwvdjE7cG9ydGFsdjGiAgNQWFiqAglQb3J0YWwuVjHKAglQb3J0YWxcVjHiAhVQb3J0YWxcVjFcR1BCTWV0YWRhdGHqAgpQb3J0YWw6OlYxYgZwcm90bzM", [file_portal_v1_common]);
 
 /**
  * @generated from message portal.v1.ControlRequest
@@ -76,6 +76,12 @@ export type ControlRequest = Message<"portal.v1.ControlRequest"> & {
      */
     value: ReleaseDriver;
     case: "releaseDriver";
+  } | {
+    /**
+     * @generated from field: portal.v1.SetQuality set_quality = 10;
+     */
+    value: SetQuality;
+    case: "setQuality";
   } | { case: undefined; value?: undefined };
 };
 
@@ -212,6 +218,12 @@ export type ControlEvent = Message<"portal.v1.ControlEvent"> & {
      */
     value: DriverRequested;
     case: "driverRequested";
+  } | {
+    /**
+     * @generated from field: portal.v1.QualityChanged quality_changed = 7;
+     */
+    value: QualityChanged;
+    case: "qualityChanged";
   } | { case: undefined; value?: undefined };
 };
 
@@ -602,4 +614,83 @@ export type DriverRequested = Message<"portal.v1.DriverRequested"> & {
  */
 export const DriverRequestedSchema: GenMessage<DriverRequested> = /*@__PURE__*/
   messageDesc(file_portal_v1_control, 19);
+
+/**
+ * 修改画质（仅 Driver）。正在观看的显示器重新开始采集，结果以 QualityChanged 告知所有 Controller。
+ *
+ * @generated from message portal.v1.SetQuality
+ */
+export type SetQuality = Message<"portal.v1.SetQuality"> & {
+  /**
+   * @generated from field: portal.v1.Quality quality = 1;
+   */
+  quality: Quality;
+};
+
+/**
+ * Describes the message portal.v1.SetQuality.
+ * Use `create(SetQualitySchema)` to create a new message.
+ */
+export const SetQualitySchema: GenMessage<SetQuality> = /*@__PURE__*/
+  messageDesc(file_portal_v1_control, 20);
+
+/**
+ * 当前画质。Controller 打开 control 通道后 Host 先推送一次，之后每次变化时推送。
+ *
+ * @generated from message portal.v1.QualityChanged
+ */
+export type QualityChanged = Message<"portal.v1.QualityChanged"> & {
+  /**
+   * @generated from field: portal.v1.Quality quality = 1;
+   */
+  quality: Quality;
+};
+
+/**
+ * Describes the message portal.v1.QualityChanged.
+ * Use `create(QualityChangedSchema)` to create a new message.
+ */
+export const QualityChangedSchema: GenMessage<QualityChanged> = /*@__PURE__*/
+  messageDesc(file_portal_v1_control, 21);
+
+/**
+ * 画质档位，所有显示器共用。
+ *
+ * @generated from enum portal.v1.Quality
+ */
+export enum Quality {
+  /**
+   * 未指定按清晰处理。
+   *
+   * @generated from enum value: QUALITY_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * 不缩放（超出 H.264 Level 5.2 帧大小时才缩小），码率按像素数增加，最高 20 Mbps。
+   *
+   * @generated from enum value: QUALITY_NATIVE = 1;
+   */
+  NATIVE = 1,
+
+  /**
+   * 缩放到 2560×1600 以内，8 Mbps。默认。
+   *
+   * @generated from enum value: QUALITY_CLEAR = 2;
+   */
+  CLEAR = 2,
+
+  /**
+   * 缩放到 1920×1080 以内，4 Mbps。
+   *
+   * @generated from enum value: QUALITY_SMOOTH = 3;
+   */
+  SMOOTH = 3,
+}
+
+/**
+ * Describes the enum portal.v1.Quality.
+ */
+export const QualitySchema: GenEnum<Quality> = /*@__PURE__*/
+  enumDesc(file_portal_v1_control, 0);
 

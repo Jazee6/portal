@@ -21,6 +21,63 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// 画质档位，所有显示器共用。
+type Quality int32
+
+const (
+	// 未指定按清晰处理。
+	Quality_QUALITY_UNSPECIFIED Quality = 0
+	// 不缩放（超出 H.264 Level 5.2 帧大小时才缩小），码率按像素数增加，最高 20 Mbps。
+	Quality_QUALITY_NATIVE Quality = 1
+	// 缩放到 2560×1600 以内，8 Mbps。默认。
+	Quality_QUALITY_CLEAR Quality = 2
+	// 缩放到 1920×1080 以内，4 Mbps。
+	Quality_QUALITY_SMOOTH Quality = 3
+)
+
+// Enum value maps for Quality.
+var (
+	Quality_name = map[int32]string{
+		0: "QUALITY_UNSPECIFIED",
+		1: "QUALITY_NATIVE",
+		2: "QUALITY_CLEAR",
+		3: "QUALITY_SMOOTH",
+	}
+	Quality_value = map[string]int32{
+		"QUALITY_UNSPECIFIED": 0,
+		"QUALITY_NATIVE":      1,
+		"QUALITY_CLEAR":       2,
+		"QUALITY_SMOOTH":      3,
+	}
+)
+
+func (x Quality) Enum() *Quality {
+	p := new(Quality)
+	*p = x
+	return p
+}
+
+func (x Quality) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Quality) Descriptor() protoreflect.EnumDescriptor {
+	return file_portal_v1_control_proto_enumTypes[0].Descriptor()
+}
+
+func (Quality) Type() protoreflect.EnumType {
+	return &file_portal_v1_control_proto_enumTypes[0]
+}
+
+func (x Quality) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Quality.Descriptor instead.
+func (Quality) EnumDescriptor() ([]byte, []int) {
+	return file_portal_v1_control_proto_rawDescGZIP(), []int{0}
+}
+
 type ControlRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 由 Controller 分配，响应中原样带回。
@@ -35,6 +92,7 @@ type ControlRequest struct {
 	//	*ControlRequest_WatchDisplay
 	//	*ControlRequest_RequestDriver
 	//	*ControlRequest_ReleaseDriver
+	//	*ControlRequest_SetQuality
 	Request       isControlRequest_Request `protobuf_oneof:"request"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -156,6 +214,15 @@ func (x *ControlRequest) GetReleaseDriver() *ReleaseDriver {
 	return nil
 }
 
+func (x *ControlRequest) GetSetQuality() *SetQuality {
+	if x != nil {
+		if x, ok := x.Request.(*ControlRequest_SetQuality); ok {
+			return x.SetQuality
+		}
+	}
+	return nil
+}
+
 type isControlRequest_Request interface {
 	isControlRequest_Request()
 }
@@ -192,6 +259,10 @@ type ControlRequest_ReleaseDriver struct {
 	ReleaseDriver *ReleaseDriver `protobuf:"bytes,9,opt,name=release_driver,json=releaseDriver,proto3,oneof"`
 }
 
+type ControlRequest_SetQuality struct {
+	SetQuality *SetQuality `protobuf:"bytes,10,opt,name=set_quality,json=setQuality,proto3,oneof"`
+}
+
 func (*ControlRequest_ListShellSessions) isControlRequest_Request() {}
 
 func (*ControlRequest_CreateShellSession) isControlRequest_Request() {}
@@ -207,6 +278,8 @@ func (*ControlRequest_WatchDisplay) isControlRequest_Request() {}
 func (*ControlRequest_RequestDriver) isControlRequest_Request() {}
 
 func (*ControlRequest_ReleaseDriver) isControlRequest_Request() {}
+
+func (*ControlRequest_SetQuality) isControlRequest_Request() {}
 
 type ControlHostMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -439,6 +512,7 @@ type ControlEvent struct {
 	//	*ControlEvent_DisplaysChanged
 	//	*ControlEvent_DriverChanged
 	//	*ControlEvent_DriverRequested
+	//	*ControlEvent_QualityChanged
 	Event         isControlEvent_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -535,6 +609,15 @@ func (x *ControlEvent) GetDriverRequested() *DriverRequested {
 	return nil
 }
 
+func (x *ControlEvent) GetQualityChanged() *QualityChanged {
+	if x != nil {
+		if x, ok := x.Event.(*ControlEvent_QualityChanged); ok {
+			return x.QualityChanged
+		}
+	}
+	return nil
+}
+
 type isControlEvent_Event interface {
 	isControlEvent_Event()
 }
@@ -563,6 +646,10 @@ type ControlEvent_DriverRequested struct {
 	DriverRequested *DriverRequested `protobuf:"bytes,6,opt,name=driver_requested,json=driverRequested,proto3,oneof"`
 }
 
+type ControlEvent_QualityChanged struct {
+	QualityChanged *QualityChanged `protobuf:"bytes,7,opt,name=quality_changed,json=qualityChanged,proto3,oneof"`
+}
+
 func (*ControlEvent_AccessLevelChanged) isControlEvent_Event() {}
 
 func (*ControlEvent_ShellSessionsChanged) isControlEvent_Event() {}
@@ -574,6 +661,8 @@ func (*ControlEvent_DisplaysChanged) isControlEvent_Event() {}
 func (*ControlEvent_DriverChanged) isControlEvent_Event() {}
 
 func (*ControlEvent_DriverRequested) isControlEvent_Event() {}
+
+func (*ControlEvent_QualityChanged) isControlEvent_Event() {}
 
 type AccessLevelChanged struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1415,11 +1504,101 @@ func (x *DriverRequested) GetDisplayName() string {
 	return ""
 }
 
+// 修改画质（仅 Driver）。正在观看的显示器重新开始采集，结果以 QualityChanged 告知所有 Controller。
+type SetQuality struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Quality       Quality                `protobuf:"varint,1,opt,name=quality,proto3,enum=portal.v1.Quality" json:"quality,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetQuality) Reset() {
+	*x = SetQuality{}
+	mi := &file_portal_v1_control_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetQuality) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetQuality) ProtoMessage() {}
+
+func (x *SetQuality) ProtoReflect() protoreflect.Message {
+	mi := &file_portal_v1_control_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetQuality.ProtoReflect.Descriptor instead.
+func (*SetQuality) Descriptor() ([]byte, []int) {
+	return file_portal_v1_control_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *SetQuality) GetQuality() Quality {
+	if x != nil {
+		return x.Quality
+	}
+	return Quality_QUALITY_UNSPECIFIED
+}
+
+// 当前画质。Controller 打开 control 通道后 Host 先推送一次，之后每次变化时推送。
+type QualityChanged struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Quality       Quality                `protobuf:"varint,1,opt,name=quality,proto3,enum=portal.v1.Quality" json:"quality,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QualityChanged) Reset() {
+	*x = QualityChanged{}
+	mi := &file_portal_v1_control_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QualityChanged) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QualityChanged) ProtoMessage() {}
+
+func (x *QualityChanged) ProtoReflect() protoreflect.Message {
+	mi := &file_portal_v1_control_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QualityChanged.ProtoReflect.Descriptor instead.
+func (*QualityChanged) Descriptor() ([]byte, []int) {
+	return file_portal_v1_control_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *QualityChanged) GetQuality() Quality {
+	if x != nil {
+		return x.Quality
+	}
+	return Quality_QUALITY_UNSPECIFIED
+}
+
 var File_portal_v1_control_proto protoreflect.FileDescriptor
 
 const file_portal_v1_control_proto_rawDesc = "" +
 	"\n" +
-	"\x17portal/v1/control.proto\x12\tportal.v1\x1a\x16portal/v1/common.proto\"\xf1\x04\n" +
+	"\x17portal/v1/control.proto\x12\tportal.v1\x1a\x16portal/v1/common.proto\"\xab\x05\n" +
 	"\x0eControlRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\rR\x02id\x12N\n" +
 	"\x13list_shell_sessions\x18\x02 \x01(\v2\x1c.portal.v1.ListShellSessionsH\x00R\x11listShellSessions\x12Q\n" +
@@ -1429,7 +1608,10 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"\rlist_displays\x18\x06 \x01(\v2\x17.portal.v1.ListDisplaysH\x00R\flistDisplays\x12>\n" +
 	"\rwatch_display\x18\a \x01(\v2\x17.portal.v1.WatchDisplayH\x00R\fwatchDisplay\x12A\n" +
 	"\x0erequest_driver\x18\b \x01(\v2\x18.portal.v1.RequestDriverH\x00R\rrequestDriver\x12A\n" +
-	"\x0erelease_driver\x18\t \x01(\v2\x18.portal.v1.ReleaseDriverH\x00R\rreleaseDriverB\t\n" +
+	"\x0erelease_driver\x18\t \x01(\v2\x18.portal.v1.ReleaseDriverH\x00R\rreleaseDriver\x128\n" +
+	"\vset_quality\x18\n" +
+	" \x01(\v2\x15.portal.v1.SetQualityH\x00R\n" +
+	"setQualityB\t\n" +
 	"\arequest\"\x8a\x01\n" +
 	"\x12ControlHostMessage\x128\n" +
 	"\bresponse\x18\x01 \x01(\v2\x1a.portal.v1.ControlResponseH\x00R\bresponse\x12/\n" +
@@ -1442,14 +1624,15 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"\x0eshell_sessions\x18\x04 \x01(\v2\x1b.portal.v1.ShellSessionListH\x00R\rshellSessions\x12>\n" +
 	"\rshell_session\x18\x05 \x01(\v2\x17.portal.v1.ShellSessionH\x00R\fshellSession\x124\n" +
 	"\bdisplays\x18\x06 \x01(\v2\x16.portal.v1.DisplayListH\x00R\bdisplaysB\b\n" +
-	"\x06result\"\xe3\x03\n" +
+	"\x06result\"\xa9\x04\n" +
 	"\fControlEvent\x12Q\n" +
 	"\x14access_level_changed\x18\x01 \x01(\v2\x1d.portal.v1.AccessLevelChangedH\x00R\x12accessLevelChanged\x12S\n" +
 	"\x16shell_sessions_changed\x18\x02 \x01(\v2\x1b.portal.v1.ShellSessionListH\x00R\x14shellSessionsChanged\x12Q\n" +
 	"\x14shell_session_exited\x18\x03 \x01(\v2\x1d.portal.v1.ShellSessionExitedH\x00R\x12shellSessionExited\x12C\n" +
 	"\x10displays_changed\x18\x04 \x01(\v2\x16.portal.v1.DisplayListH\x00R\x0fdisplaysChanged\x12A\n" +
 	"\x0edriver_changed\x18\x05 \x01(\v2\x18.portal.v1.DriverChangedH\x00R\rdriverChanged\x12G\n" +
-	"\x10driver_requested\x18\x06 \x01(\v2\x1a.portal.v1.DriverRequestedH\x00R\x0fdriverRequestedB\a\n" +
+	"\x10driver_requested\x18\x06 \x01(\v2\x1a.portal.v1.DriverRequestedH\x00R\x0fdriverRequested\x12D\n" +
+	"\x0fquality_changed\x18\a \x01(\v2\x19.portal.v1.QualityChangedH\x00R\x0equalityChangedB\a\n" +
 	"\x05event\"O\n" +
 	"\x12AccessLevelChanged\x129\n" +
 	"\faccess_level\x18\x01 \x01(\x0e2\x16.portal.v1.AccessLevelR\vaccessLevel\"\xa5\x01\n" +
@@ -1503,7 +1686,17 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"\x11input_unavailable\x18\x05 \x01(\bR\x10inputUnavailable\"Y\n" +
 	"\x0fDriverRequested\x12#\n" +
 	"\rcontroller_id\x18\x01 \x01(\tR\fcontrollerId\x12!\n" +
-	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayNameB\x9b\x01\n" +
+	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\":\n" +
+	"\n" +
+	"SetQuality\x12,\n" +
+	"\aquality\x18\x01 \x01(\x0e2\x12.portal.v1.QualityR\aquality\">\n" +
+	"\x0eQualityChanged\x12,\n" +
+	"\aquality\x18\x01 \x01(\x0e2\x12.portal.v1.QualityR\aquality*]\n" +
+	"\aQuality\x12\x17\n" +
+	"\x13QUALITY_UNSPECIFIED\x10\x00\x12\x12\n" +
+	"\x0eQUALITY_NATIVE\x10\x01\x12\x11\n" +
+	"\rQUALITY_CLEAR\x10\x02\x12\x12\n" +
+	"\x0eQUALITY_SMOOTH\x10\x03B\x9b\x01\n" +
 	"\rcom.portal.v1B\fControlProtoP\x01Z7portal.vuiki.com/host/internal/proto/portal/v1;portalv1\xa2\x02\x03PXX\xaa\x02\tPortal.V1\xca\x02\tPortal\\V1\xe2\x02\x15Portal\\V1\\GPBMetadata\xea\x02\n" +
 	"Portal::V1b\x06proto3"
 
@@ -1519,62 +1712,70 @@ func file_portal_v1_control_proto_rawDescGZIP() []byte {
 	return file_portal_v1_control_proto_rawDescData
 }
 
-var file_portal_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
+var file_portal_v1_control_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_portal_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 22)
 var file_portal_v1_control_proto_goTypes = []any{
-	(*ControlRequest)(nil),     // 0: portal.v1.ControlRequest
-	(*ControlHostMessage)(nil), // 1: portal.v1.ControlHostMessage
-	(*ControlResponse)(nil),    // 2: portal.v1.ControlResponse
-	(*ControlEvent)(nil),       // 3: portal.v1.ControlEvent
-	(*AccessLevelChanged)(nil), // 4: portal.v1.AccessLevelChanged
-	(*ShellSession)(nil),       // 5: portal.v1.ShellSession
-	(*ShellSessionList)(nil),   // 6: portal.v1.ShellSessionList
-	(*ListShellSessions)(nil),  // 7: portal.v1.ListShellSessions
-	(*CreateShellSession)(nil), // 8: portal.v1.CreateShellSession
-	(*EndShellSession)(nil),    // 9: portal.v1.EndShellSession
-	(*ResizeShellSession)(nil), // 10: portal.v1.ResizeShellSession
-	(*ShellSessionExited)(nil), // 11: portal.v1.ShellSessionExited
-	(*Display)(nil),            // 12: portal.v1.Display
-	(*DisplayList)(nil),        // 13: portal.v1.DisplayList
-	(*ListDisplays)(nil),       // 14: portal.v1.ListDisplays
-	(*WatchDisplay)(nil),       // 15: portal.v1.WatchDisplay
-	(*RequestDriver)(nil),      // 16: portal.v1.RequestDriver
-	(*ReleaseDriver)(nil),      // 17: portal.v1.ReleaseDriver
-	(*DriverChanged)(nil),      // 18: portal.v1.DriverChanged
-	(*DriverRequested)(nil),    // 19: portal.v1.DriverRequested
-	(*Error)(nil),              // 20: portal.v1.Error
-	(*Ack)(nil),                // 21: portal.v1.Ack
-	(AccessLevel)(0),           // 22: portal.v1.AccessLevel
+	(Quality)(0),               // 0: portal.v1.Quality
+	(*ControlRequest)(nil),     // 1: portal.v1.ControlRequest
+	(*ControlHostMessage)(nil), // 2: portal.v1.ControlHostMessage
+	(*ControlResponse)(nil),    // 3: portal.v1.ControlResponse
+	(*ControlEvent)(nil),       // 4: portal.v1.ControlEvent
+	(*AccessLevelChanged)(nil), // 5: portal.v1.AccessLevelChanged
+	(*ShellSession)(nil),       // 6: portal.v1.ShellSession
+	(*ShellSessionList)(nil),   // 7: portal.v1.ShellSessionList
+	(*ListShellSessions)(nil),  // 8: portal.v1.ListShellSessions
+	(*CreateShellSession)(nil), // 9: portal.v1.CreateShellSession
+	(*EndShellSession)(nil),    // 10: portal.v1.EndShellSession
+	(*ResizeShellSession)(nil), // 11: portal.v1.ResizeShellSession
+	(*ShellSessionExited)(nil), // 12: portal.v1.ShellSessionExited
+	(*Display)(nil),            // 13: portal.v1.Display
+	(*DisplayList)(nil),        // 14: portal.v1.DisplayList
+	(*ListDisplays)(nil),       // 15: portal.v1.ListDisplays
+	(*WatchDisplay)(nil),       // 16: portal.v1.WatchDisplay
+	(*RequestDriver)(nil),      // 17: portal.v1.RequestDriver
+	(*ReleaseDriver)(nil),      // 18: portal.v1.ReleaseDriver
+	(*DriverChanged)(nil),      // 19: portal.v1.DriverChanged
+	(*DriverRequested)(nil),    // 20: portal.v1.DriverRequested
+	(*SetQuality)(nil),         // 21: portal.v1.SetQuality
+	(*QualityChanged)(nil),     // 22: portal.v1.QualityChanged
+	(*Error)(nil),              // 23: portal.v1.Error
+	(*Ack)(nil),                // 24: portal.v1.Ack
+	(AccessLevel)(0),           // 25: portal.v1.AccessLevel
 }
 var file_portal_v1_control_proto_depIdxs = []int32{
-	7,  // 0: portal.v1.ControlRequest.list_shell_sessions:type_name -> portal.v1.ListShellSessions
-	8,  // 1: portal.v1.ControlRequest.create_shell_session:type_name -> portal.v1.CreateShellSession
-	9,  // 2: portal.v1.ControlRequest.end_shell_session:type_name -> portal.v1.EndShellSession
-	10, // 3: portal.v1.ControlRequest.resize_shell_session:type_name -> portal.v1.ResizeShellSession
-	14, // 4: portal.v1.ControlRequest.list_displays:type_name -> portal.v1.ListDisplays
-	15, // 5: portal.v1.ControlRequest.watch_display:type_name -> portal.v1.WatchDisplay
-	16, // 6: portal.v1.ControlRequest.request_driver:type_name -> portal.v1.RequestDriver
-	17, // 7: portal.v1.ControlRequest.release_driver:type_name -> portal.v1.ReleaseDriver
-	2,  // 8: portal.v1.ControlHostMessage.response:type_name -> portal.v1.ControlResponse
-	3,  // 9: portal.v1.ControlHostMessage.event:type_name -> portal.v1.ControlEvent
-	20, // 10: portal.v1.ControlResponse.error:type_name -> portal.v1.Error
-	21, // 11: portal.v1.ControlResponse.ack:type_name -> portal.v1.Ack
-	6,  // 12: portal.v1.ControlResponse.shell_sessions:type_name -> portal.v1.ShellSessionList
-	5,  // 13: portal.v1.ControlResponse.shell_session:type_name -> portal.v1.ShellSession
-	13, // 14: portal.v1.ControlResponse.displays:type_name -> portal.v1.DisplayList
-	4,  // 15: portal.v1.ControlEvent.access_level_changed:type_name -> portal.v1.AccessLevelChanged
-	6,  // 16: portal.v1.ControlEvent.shell_sessions_changed:type_name -> portal.v1.ShellSessionList
-	11, // 17: portal.v1.ControlEvent.shell_session_exited:type_name -> portal.v1.ShellSessionExited
-	13, // 18: portal.v1.ControlEvent.displays_changed:type_name -> portal.v1.DisplayList
-	18, // 19: portal.v1.ControlEvent.driver_changed:type_name -> portal.v1.DriverChanged
-	19, // 20: portal.v1.ControlEvent.driver_requested:type_name -> portal.v1.DriverRequested
-	22, // 21: portal.v1.AccessLevelChanged.access_level:type_name -> portal.v1.AccessLevel
-	5,  // 22: portal.v1.ShellSessionList.sessions:type_name -> portal.v1.ShellSession
-	12, // 23: portal.v1.DisplayList.displays:type_name -> portal.v1.Display
-	24, // [24:24] is the sub-list for method output_type
-	24, // [24:24] is the sub-list for method input_type
-	24, // [24:24] is the sub-list for extension type_name
-	24, // [24:24] is the sub-list for extension extendee
-	0,  // [0:24] is the sub-list for field type_name
+	8,  // 0: portal.v1.ControlRequest.list_shell_sessions:type_name -> portal.v1.ListShellSessions
+	9,  // 1: portal.v1.ControlRequest.create_shell_session:type_name -> portal.v1.CreateShellSession
+	10, // 2: portal.v1.ControlRequest.end_shell_session:type_name -> portal.v1.EndShellSession
+	11, // 3: portal.v1.ControlRequest.resize_shell_session:type_name -> portal.v1.ResizeShellSession
+	15, // 4: portal.v1.ControlRequest.list_displays:type_name -> portal.v1.ListDisplays
+	16, // 5: portal.v1.ControlRequest.watch_display:type_name -> portal.v1.WatchDisplay
+	17, // 6: portal.v1.ControlRequest.request_driver:type_name -> portal.v1.RequestDriver
+	18, // 7: portal.v1.ControlRequest.release_driver:type_name -> portal.v1.ReleaseDriver
+	21, // 8: portal.v1.ControlRequest.set_quality:type_name -> portal.v1.SetQuality
+	3,  // 9: portal.v1.ControlHostMessage.response:type_name -> portal.v1.ControlResponse
+	4,  // 10: portal.v1.ControlHostMessage.event:type_name -> portal.v1.ControlEvent
+	23, // 11: portal.v1.ControlResponse.error:type_name -> portal.v1.Error
+	24, // 12: portal.v1.ControlResponse.ack:type_name -> portal.v1.Ack
+	7,  // 13: portal.v1.ControlResponse.shell_sessions:type_name -> portal.v1.ShellSessionList
+	6,  // 14: portal.v1.ControlResponse.shell_session:type_name -> portal.v1.ShellSession
+	14, // 15: portal.v1.ControlResponse.displays:type_name -> portal.v1.DisplayList
+	5,  // 16: portal.v1.ControlEvent.access_level_changed:type_name -> portal.v1.AccessLevelChanged
+	7,  // 17: portal.v1.ControlEvent.shell_sessions_changed:type_name -> portal.v1.ShellSessionList
+	12, // 18: portal.v1.ControlEvent.shell_session_exited:type_name -> portal.v1.ShellSessionExited
+	14, // 19: portal.v1.ControlEvent.displays_changed:type_name -> portal.v1.DisplayList
+	19, // 20: portal.v1.ControlEvent.driver_changed:type_name -> portal.v1.DriverChanged
+	20, // 21: portal.v1.ControlEvent.driver_requested:type_name -> portal.v1.DriverRequested
+	22, // 22: portal.v1.ControlEvent.quality_changed:type_name -> portal.v1.QualityChanged
+	25, // 23: portal.v1.AccessLevelChanged.access_level:type_name -> portal.v1.AccessLevel
+	6,  // 24: portal.v1.ShellSessionList.sessions:type_name -> portal.v1.ShellSession
+	13, // 25: portal.v1.DisplayList.displays:type_name -> portal.v1.Display
+	0,  // 26: portal.v1.SetQuality.quality:type_name -> portal.v1.Quality
+	0,  // 27: portal.v1.QualityChanged.quality:type_name -> portal.v1.Quality
+	28, // [28:28] is the sub-list for method output_type
+	28, // [28:28] is the sub-list for method input_type
+	28, // [28:28] is the sub-list for extension type_name
+	28, // [28:28] is the sub-list for extension extendee
+	0,  // [0:28] is the sub-list for field type_name
 }
 
 func init() { file_portal_v1_control_proto_init() }
@@ -1592,6 +1793,7 @@ func file_portal_v1_control_proto_init() {
 		(*ControlRequest_WatchDisplay)(nil),
 		(*ControlRequest_RequestDriver)(nil),
 		(*ControlRequest_ReleaseDriver)(nil),
+		(*ControlRequest_SetQuality)(nil),
 	}
 	file_portal_v1_control_proto_msgTypes[1].OneofWrappers = []any{
 		(*ControlHostMessage_Response)(nil),
@@ -1611,19 +1813,21 @@ func file_portal_v1_control_proto_init() {
 		(*ControlEvent_DisplaysChanged)(nil),
 		(*ControlEvent_DriverChanged)(nil),
 		(*ControlEvent_DriverRequested)(nil),
+		(*ControlEvent_QualityChanged)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_portal_v1_control_proto_rawDesc), len(file_portal_v1_control_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   20,
+			NumEnums:      1,
+			NumMessages:   22,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_portal_v1_control_proto_goTypes,
 		DependencyIndexes: file_portal_v1_control_proto_depIdxs,
+		EnumInfos:         file_portal_v1_control_proto_enumTypes,
 		MessageInfos:      file_portal_v1_control_proto_msgTypes,
 	}.Build()
 	File_portal_v1_control_proto = out.File

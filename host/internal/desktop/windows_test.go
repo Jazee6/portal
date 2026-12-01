@@ -100,7 +100,7 @@ func TestWinEncoders(t *testing.T) {
 		var mu sync.Mutex
 		var samples []Sample
 		var outAt []time.Time
-		e, err := openEncoder(info, w, h, func(s Sample) {
+		e, err := openEncoder(info, w, h, clearBitRate, func(s Sample) {
 			mu.Lock()
 			samples = append(samples, s)
 			outAt = append(outAt, time.Now())
@@ -208,7 +208,7 @@ func captureOne(t *testing.T, src Source, d Display, cpu bool, base string) capt
 	}
 	defer func() { snapshotHook = nil }()
 	t0 := time.Now()
-	st, err := src.Open(d.ID, func(s Sample) {
+	st, err := src.Open(d.ID, QualityClear, func(s Sample) {
 		mu.Lock()
 		samples = append(samples, s)
 		times = append(times, time.Now())

@@ -41,12 +41,29 @@ func TestParseSPS(t *testing.T) {
 	}
 }
 
-func TestOutputSize(t *testing.T) {
-	for _, c := range []struct{ w, h, ow, oh int }{
-		{1920, 1080, 1920, 1080}, {3024, 1964, 2462, 1600}, {5120, 2880, 2560, 1440}, {1366, 768, 1366, 768},
+func TestEncodeSize(t *testing.T) {
+	for _, c := range []struct {
+		q            Quality
+		w, h, ow, oh int
+		rate         int
+	}{
+		{QualityClear, 1920, 1080, 1920, 1080, 8_000_000},
+		{QualityClear, 3024, 1964, 2462, 1600, 8_000_000},
+		{QualityClear, 5120, 2880, 2560, 1440, 8_000_000},
+		{QualityClear, 1366, 768, 1366, 768, 8_000_000},
+		{QualitySmooth, 3840, 2160, 1920, 1080, 4_000_000},
+		{QualitySmooth, 2560, 1600, 1728, 1080, 4_000_000},
+		{QualityNative, 1920, 1080, 1920, 1080, 8_000_000},
+		{QualityNative, 3840, 2160, 3840, 2160, 16_200_000},
+		{QualityNative, 5120, 2880, 4096, 2304, 18_432_000},
+		{QualityNative, 6016, 3384, 4096, 2304, 18_432_000},
 	} {
-		if w, h := outputSize(c.w, c.h); w != c.ow || h != c.oh {
-			t.Errorf("outputSize(%d,%d) = %d,%d, want %d,%d", c.w, c.h, w, h, c.ow, c.oh)
+		w, h, rate := encodeSize(c.q, c.w, c.h)
+		if w != c.ow || h != c.oh || rate != c.rate {
+			t.Errorf("encodeSize(%d, %d,%d) = %d,%d,%d; want %d,%d,%d", c.q, c.w, c.h, w, h, rate, c.ow, c.oh, c.rate)
+		}
+		if (w+15)/16*((h+15)/16) > h264MaxMBs || w > h264MaxWidth {
+			t.Errorf("encodeSize(%d, %d,%d) 超出 H.264 帧大小上限", c.q, c.w, c.h)
 		}
 	}
 }

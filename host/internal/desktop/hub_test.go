@@ -12,15 +12,18 @@ import (
 
 // flakySource 前 fails 次打开失败，之后每次 Keyframe 输出一帧关键帧。
 type flakySource struct {
-	fails atomic.Int32
-	opens atomic.Int32
-	block chan struct{}
-	last  atomic.Pointer[flakyStream]
+	// entered 在进入 Open 时递增（在等待 block 之前）。
+	entered atomic.Int32
+	fails   atomic.Int32
+	opens   atomic.Int32
+	block   chan struct{}
+	last    atomic.Pointer[flakyStream]
 }
 
 func (f *flakySource) Displays() ([]Display, error) { return []Display{{ID: "1"}}, nil }
 
-func (f *flakySource) Open(_ string, out func(Sample)) (Stream, error) {
+func (f *flakySource) Open(_ string, q Quality, out func(Sample)) (Stream, error) {
+	f.entered.Add(1)
 	if f.block != nil {
 		<-f.block
 	}
@@ -28,14 +31,15 @@ func (f *flakySource) Open(_ string, out func(Sample)) (Stream, error) {
 	if f.fails.Add(-1) >= 0 {
 		return nil, errors.New("boom")
 	}
-	s := &flakyStream{out: out}
+	s := &flakyStream{out: out, quality: q}
 	f.last.Store(s)
 	return s, nil
 }
 
 type flakyStream struct {
-	out    func(Sample)
-	closed atomic.Bool
+	out     func(Sample)
+	quality Quality
+	closed  atomic.Bool
 }
 
 func (s *flakyStream) Keyframe() { s.out(Sample{Data: []byte{1}, Keyframe: true}) }
@@ -132,4 +136,79 @@ func TestHubCloseWhileOpening(t *testing.T) {
 	h.Close()
 	close(src.block)
 	eventually(t, "打开完成后关闭", func() bool { s := src.last.Load(); return s != nil && s.closed.Load() })
+}
+
+// 改画质时关掉旧采集、按新画质重新打开；旧采集之后的输出不再写给观看者，观看者从新码流的关键帧开始接收。
+func TestHubSetQuality(t *testing.T) {
+	src := &flakySource{}
+	h := NewHub(src)
+	defer h.Close()
+	w := &countWriter{}
+	if err := h.Attach("1", w); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "收到第一帧", func() bool { return w.count() > 0 })
+	old := src.last.Load()
+	h.SetQuality(QualityNative)
+	if h.Quality() != QualityNative {
+		t.Fatal("画质没有更新")
+	}
+	eventually(t, "按新画质重新打开", func() bool {
+		s := src.last.Load()
+		return s != old && s.quality == QualityNative && w.count() > 1
+	})
+	if !old.closed.Load() {
+		t.Fatal("旧采集没有关闭")
+	}
+	n := w.count()
+	old.out(Sample{Data: []byte{2}, Keyframe: true})
+	if w.count() != n {
+		t.Fatal("旧采集的输出仍写给了观看者")
+	}
+	h.SetQuality(QualityNative)
+	if src.opens.Load() != 2 {
+		t.Fatalf("画质不变时不应重新打开，打开了 %d 次", src.opens.Load())
+	}
+}
+
+// 打开期间改画质：打开完成后关掉，再按新画质打开。
+func TestHubSetQualityWhileOpening(t *testing.T) {
+	src := &flakySource{block: make(chan struct{})}
+	h := NewHub(src)
+	defer h.Close()
+	w := &countWriter{}
+	if err := h.Attach("1", w); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "后台开始按旧画质打开", func() bool { return src.entered.Load() == 1 })
+	h.SetQuality(QualitySmooth)
+	close(src.block)
+	eventually(t, "按新画质打开并出帧", func() bool {
+		s := src.last.Load()
+		return s != nil && s.quality == QualitySmooth && w.count() > 0
+	})
+	if src.opens.Load() != 2 {
+		t.Fatalf("应打开 2 次，实际 %d", src.opens.Load())
+	}
+}
+
+// 合并延后的关键帧请求在重新打开期间到期时，等打开完成后再请求，不能调用已关闭的旧采集。
+func TestHubKeyframeDuringReopen(t *testing.T) {
+	src := &flakySource{}
+	h := NewHub(src)
+	defer h.Close()
+	w := &countWriter{}
+	if err := h.Attach("1", w); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "收到第一帧", func() bool { return w.count() > 0 })
+	src.block = make(chan struct{})
+	h.Keyframe("1") // 落在 keyframeGap 之内，延后执行
+	h.SetQuality(QualitySmooth)
+	time.Sleep(keyframeGap + 50*time.Millisecond)
+	close(src.block)
+	eventually(t, "新采集出帧", func() bool {
+		s := src.last.Load()
+		return s.quality == QualitySmooth && w.count() > 1
+	})
 }

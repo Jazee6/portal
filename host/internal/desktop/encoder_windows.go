@@ -155,6 +155,7 @@ type mfEncoder struct {
 	info     encoderInfo
 	async    bool
 	w, h     int
+	bitRate  int
 	mft      com
 	codec    com // ICodecAPI，可能没有
 	events   com // IMFMediaEventGenerator（异步 MFT）
@@ -176,7 +177,7 @@ type mfEncoder struct {
 }
 
 // newEncoder 依次尝试各个编码器，返回第一个能按要求配置的。prefer 非空时只用名字包含它的编码器（诊断用）。
-func newEncoder(w, h int, prefer string, out func(Sample)) (*mfEncoder, error) {
+func newEncoder(w, h, bitRate int, prefer string, out func(Sample)) (*mfEncoder, error) {
 	list := enumEncoders()
 	var errs []string
 	var enc *mfEncoder
@@ -185,7 +186,7 @@ func newEncoder(w, h int, prefer string, out func(Sample)) (*mfEncoder, error) {
 			info.act.release()
 			continue
 		}
-		e, err := openEncoder(info, w, h, out)
+		e, err := openEncoder(info, w, h, bitRate, out)
 		if err != nil {
 			// openEncoder 失败时已经释放了 info.act。
 			errs = append(errs, fmt.Sprintf("%s: %v", info.Name, err))
@@ -202,8 +203,8 @@ func newEncoder(w, h int, prefer string, out func(Sample)) (*mfEncoder, error) {
 	return enc, nil
 }
 
-func openEncoder(info encoderInfo, w, h int, out func(Sample)) (e *mfEncoder, err error) {
-	e = &mfEncoder{info: info, w: w, h: h, out: out, start: time.Now(), done: make(chan struct{})}
+func openEncoder(info encoderInfo, w, h, bitRate int, out func(Sample)) (e *mfEncoder, err error) {
+	e = &mfEncoder{info: info, w: w, h: h, bitRate: bitRate, out: out, start: time.Now(), done: make(chan struct{})}
 	defer func() {
 		if err != nil {
 			e.release()
@@ -224,7 +225,7 @@ func openEncoder(info encoderInfo, w, h int, out func(Sample)) (e *mfEncoder, er
 	}
 	e.codec, _ = e.mft.query(&iidICodecAPI)
 	e.setCodec(&codecRateControlMode, vtUI4, rateControlCBR)
-	e.setCodec(&codecMeanBitRate, vtUI4, bitRate)
+	e.setCodec(&codecMeanBitRate, vtUI4, uint64(bitRate))
 	e.setCodec(&codecGOPSize, vtUI4, gopFrames)
 	e.setCodec(&codecBPictureCount, vtUI4, 0)
 	e.setCodec(&codecLowLatency, vtBool, 0xffff)
@@ -292,7 +293,7 @@ func (e *mfEncoder) setOutputType() error {
 		}
 		e.commonType(t)
 		_ = setGUID(t, &mfMTSubtype, &mfVideoFormatH264)
-		_ = setUINT32(t, &mfMTAvgBitrate, bitRate)
+		_ = setUINT32(t, &mfMTAvgBitrate, uint32(e.bitRate))
 		_ = setUINT32(t, &mfMTMPEG2Profile, profile)
 		err = check("SetOutputType", vcall(e.mft, mftSetOutputType, 0, uintptr(t), 0))
 		t.release()

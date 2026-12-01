@@ -31,7 +31,7 @@ type fakeStream struct {
 	key  atomic.Bool
 }
 
-func (f *fakeSource) Open(id string, out func(desktop.Sample)) (desktop.Stream, error) {
+func (f *fakeSource) Open(id string, _ desktop.Quality, out func(desktop.Sample)) (desktop.Stream, error) {
 	f.opens.Add(1)
 	f.mu.Lock()
 	f.open++
@@ -304,4 +304,48 @@ func TestKickedDriverReleasedImmediately(t *testing.T) {
 	if d := b.driverChanged(); d.GetHasDriver() {
 		t.Fatalf("Driver 被踢出后应立即释放：%v", d)
 	}
+}
+
+func (s *sim) qualityChanged() portalv1.Quality {
+	s.t.Helper()
+	return s.event("QualityChanged", func(e *portalv1.ControlEvent) bool { return e.GetQualityChanged() != nil }).GetQualityChanged().GetQuality()
+}
+
+// 只有 Driver 能改画质；改后正在观看的显示器重新采集，所有 Controller 收到 QualityChanged。
+func TestSetQuality(t *testing.T) {
+	h, src := startDesktop(t, nil)
+	a := h.connected("Alice")
+	if q := a.qualityChanged(); q != portalv1.Quality_QUALITY_CLEAR {
+		t.Fatalf("初始画质：%v", q)
+	}
+	b := h.connected("Bob")
+	if q := b.qualityChanged(); q != portalv1.Quality_QUALITY_CLEAR {
+		t.Fatalf("Bob 看到的初始画质：%v", q)
+	}
+	if r := watch(t, a, "1"); r.GetAck() == nil {
+		t.Fatalf("WatchDisplay: %v", r)
+	}
+	waitFor(t, "收到视频 RTP", func() bool { return a.rtp.Load() > 5 })
+
+	set := func(s *sim, q portalv1.Quality) *portalv1.ControlResponse {
+		return s.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_SetQuality{SetQuality: &portalv1.SetQuality{Quality: q}}})
+	}
+	if r := set(b, portalv1.Quality_QUALITY_SMOOTH); r.GetError().GetCode() != portalv1.ErrorCode_ERROR_CODE_PERMISSION_DENIED {
+		t.Fatalf("非 Driver 改画质：%v", r)
+	}
+	if r := set(a, portalv1.Quality(99)); r.GetError().GetCode() != portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("未知画质：%v", r)
+	}
+	if r := set(a, portalv1.Quality_QUALITY_NATIVE); r.GetAck() == nil {
+		t.Fatalf("SetQuality: %v", r)
+	}
+	if q := a.qualityChanged(); q != portalv1.Quality_QUALITY_NATIVE {
+		t.Fatalf("Alice 收到的画质：%v", q)
+	}
+	if q := b.qualityChanged(); q != portalv1.Quality_QUALITY_NATIVE {
+		t.Fatalf("Bob 收到的画质：%v", q)
+	}
+	waitFor(t, "按新画质重新采集", func() bool { return src.opens.Load() == 2 && src.openCount() == 1 })
+	before := a.rtp.Load()
+	waitFor(t, "重新采集后继续收到 RTP", func() bool { return a.rtp.Load() > before+5 })
 }

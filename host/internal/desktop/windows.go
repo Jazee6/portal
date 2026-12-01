@@ -214,6 +214,7 @@ var (
 
 type winStream struct {
 	display string
+	quality Quality
 	out     func(Sample)
 	key     atomic.Bool
 	start   chan struct{}
@@ -248,8 +249,8 @@ func (d *durations) add(v time.Duration) {
 	}
 }
 
-func (winSource) Open(displayID string, out func(Sample)) (Stream, error) {
-	s := &winStream{display: displayID, out: out, start: make(chan struct{}), quit: make(chan struct{}), done: make(chan struct{})}
+func (winSource) Open(displayID string, q Quality, out func(Sample)) (Stream, error) {
+	s := &winStream{display: displayID, quality: q, out: out, start: make(chan struct{}), quit: make(chan struct{}), done: make(chan struct{})}
 	ready := make(chan error, 1)
 	go s.run(ready)
 	select {
@@ -286,6 +287,7 @@ type capture struct {
 	inView, outView           com
 	copyTex, nv12Tex, staging com
 	w, h, ow, oh              int
+	bitRate                   int
 	gpu                       bool
 	enc                       *mfEncoder
 	clean, work               []byte
@@ -306,7 +308,7 @@ func (s *winStream) run(ready chan<- error) {
 	defer comThread()()
 	c := &capture{}
 	defer c.teardown()
-	if err := c.setup(s.display, s.emit); err != nil {
+	if err := c.setup(s.display, s.quality, s.emit); err != nil {
 		ready <- err
 		return
 	}
@@ -393,7 +395,7 @@ func (s *winStream) rebuild(c *capture) bool {
 			return false
 		case <-time.After(delay):
 		}
-		err := c.setup(s.display, s.emit)
+		err := c.setup(s.display, s.quality, s.emit)
 		s.mu.Lock()
 		s.diag.Rebuilds++
 		s.mu.Unlock()
@@ -406,7 +408,7 @@ func (s *winStream) rebuild(c *capture) bool {
 	}
 }
 
-func (c *capture) setup(display string, out func(Sample)) error {
+func (c *capture) setup(display string, q Quality, out func(Sample)) error {
 	adapter, output, err := findOutput(display)
 	if err != nil {
 		return err
@@ -433,7 +435,7 @@ func (c *capture) setup(display string, out func(Sample)) error {
 	var dd outduplDesc
 	vcall(c.dup, dupGetDesc, uintptr(unsafe.Pointer(&dd)))
 	c.w, c.h = int(dd.Width), int(dd.Height)
-	c.ow, c.oh = outputSize(c.w, c.h)
+	c.ow, c.oh, c.bitRate = encodeSize(q, c.w, c.h)
 	if c.ow == 0 || c.oh == 0 {
 		return fmt.Errorf("desktop: bad display size %dx%d", c.w, c.h)
 	}
@@ -472,7 +474,7 @@ func (c *capture) setup(display string, out func(Sample)) error {
 	}
 	c.clean = make([]byte, c.ow*c.oh*3/2)
 	c.work = make([]byte, len(c.clean))
-	c.enc, err = newEncoder(c.ow, c.oh, encoderPrefer, out)
+	c.enc, err = newEncoder(c.ow, c.oh, c.bitRate, encoderPrefer, out)
 	return err
 }
 

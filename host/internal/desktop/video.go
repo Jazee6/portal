@@ -2,21 +2,61 @@ package desktop
 
 import (
 	"errors"
+	"math"
 	"slices"
 )
 
-// 两个平台共用的编码参数。
+// Quality 是画质档位，所有显示器共用。零值是默认的清晰。
+type Quality int
+
 const (
-	maxWidth  = 2560
-	maxHeight = 1600
-	bitRate   = 8_000_000
-	maxFPS    = 60
+	// QualityClear 缩放到 2560×1600 以内，8 Mbps。
+	QualityClear Quality = iota
+	// QualityNative 不缩放（超出 H.264 Level 5.2 的帧大小时才缩小），码率按像素数从 8 Mbps 增加，最高 20 Mbps。
+	QualityNative
+	// QualitySmooth 缩放到 1920×1080 以内，4 Mbps，弱网更稳。
+	QualitySmooth
 )
 
-// outputSize 把物理像素缩放到 maxWidth×maxHeight 以内，保持宽高比，取偶数。
-func outputSize(w, h int) (int, int) {
-	s := min(1, float64(maxWidth)/float64(w), float64(maxHeight)/float64(h))
-	return int(float64(w)*s) &^ 1, int(float64(h)*s) &^ 1
+const (
+	// maxFPS 是两个平台共用的帧率上限。
+	maxFPS = 60
+	// H.264 Level 5.1 / 5.2 的帧大小上限（宏块数）与宽度上限。
+	h264MaxMBs   = 36864
+	h264MaxWidth = 4096
+)
+
+const (
+	clearBitRate  = 8_000_000
+	smoothBitRate = 4_000_000
+	nativeMaxRate = 20_000_000
+)
+
+// encodeSize 返回物理像素 w×h 在画质 q 下的编码尺寸（偶数，保持宽高比）与码率。
+func encodeSize(q Quality, w, h int) (ow, oh, bitRate int) {
+	if w <= 0 || h <= 0 {
+		return 0, 0, 0
+	}
+	fw, fh := float64(w), float64(h)
+	switch q {
+	case QualityNative:
+		s := min(1, h264MaxWidth/fw, math.Sqrt(h264MaxMBs*256/(fw*fh)))
+		for {
+			ow, oh = int(fw*s)&^1, int(fh*s)&^1
+			if (ow+15)/16*((oh+15)/16) <= h264MaxMBs {
+				break
+			}
+			s *= 0.99
+		}
+		rate := float64(clearBitRate) * float64(ow*oh) / (2560 * 1600)
+		return ow, oh, int(min(max(rate, clearBitRate), nativeMaxRate))
+	case QualitySmooth:
+		s := min(1, 1920/fw, 1080/fh)
+		return int(fw*s) &^ 1, int(fh*s) &^ 1, smoothBitRate
+	default:
+		s := min(1, 2560/fw, 1600/fh)
+		return int(fw*s) &^ 1, int(fh*s) &^ 1, clearBitRate
+	}
 }
 
 // H.264 NALU 类型。

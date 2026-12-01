@@ -296,12 +296,13 @@ type macStream struct {
 	output   objc.ID
 }
 
-func (macSource) Open(displayID string, out func(Sample)) (Stream, error) {
+func (macSource) Open(displayID string, q Quality, out func(Sample)) (Stream, error) {
 	var id uint32
 	if _, err := fmt.Sscan(displayID, &id); err != nil {
 		return nil, fmt.Errorf("desktop: bad display %q", displayID)
 	}
-	w, h := outputSize(pixelSize(id))
+	pw, ph := pixelSize(id)
+	w, h, rate := encodeSize(q, pw, ph)
 	if w == 0 || h == 0 {
 		return nil, fmt.Errorf("desktop: display %q not found", displayID)
 	}
@@ -315,7 +316,7 @@ func (macSource) Open(displayID string, out func(Sample)) (Stream, error) {
 	s.refcon = refconSeq
 	byRefcon[s.refcon] = s
 	streamsMu.Unlock()
-	if err := s.createEncoder(w, h); err != nil {
+	if err := s.createEncoder(w, h, rate); err != nil {
 		s.unregister()
 		return nil, err
 	}
@@ -389,7 +390,7 @@ func goString(ns objc.ID) string {
 	return string(b)
 }
 
-func (s *macStream) createEncoder(w, h int) error {
+func (s *macStream) createEncoder(w, h, bitRate int) error {
 	var err error
 	withPool(func() {
 		spec := class("NSDictionary").Send(sel("dictionaryWithObject:forKey:"), objc.ID(kCFBooleanTrue), objc.ID(vtKeys["kVTVideoEncoderSpecification_EnableLowLatencyRateControl"]))

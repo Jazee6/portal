@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"portal.vuiki.com/host/internal/desktop"
 	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
 )
 
@@ -73,6 +74,38 @@ func (p *Portal) driverMessage(c *controller) *portalv1.ControlHostMessage {
 		m.DriverDisplayName = e.displayName
 	}
 	return controlEvent(&portalv1.ControlEvent{Event: &portalv1.ControlEvent_DriverChanged{DriverChanged: m}})
+}
+
+func qualityFromProto(q portalv1.Quality) (desktop.Quality, bool) {
+	switch q {
+	case portalv1.Quality_QUALITY_UNSPECIFIED, portalv1.Quality_QUALITY_CLEAR:
+		return desktop.QualityClear, true
+	case portalv1.Quality_QUALITY_NATIVE:
+		return desktop.QualityNative, true
+	case portalv1.Quality_QUALITY_SMOOTH:
+		return desktop.QualitySmooth, true
+	}
+	return 0, false
+}
+
+func (p *Portal) qualityMessage() *portalv1.ControlHostMessage {
+	q := portalv1.Quality_QUALITY_CLEAR
+	switch p.desktop.Quality() {
+	case desktop.QualityNative:
+		q = portalv1.Quality_QUALITY_NATIVE
+	case desktop.QualitySmooth:
+		q = portalv1.Quality_QUALITY_SMOOTH
+	}
+	return controlEvent(&portalv1.ControlEvent{Event: &portalv1.ControlEvent_QualityChanged{QualityChanged: &portalv1.QualityChanged{Quality: q}}})
+}
+
+// broadcastControl 把同一条消息发给所有已接纳的 Controller。
+func (p *Portal) broadcastControl(m *portalv1.ControlHostMessage) {
+	for _, id := range p.order {
+		if c := p.controllers[id]; c.phase == phaseAdmitted && c.peer != nil {
+			_ = c.peer.SendControl(m)
+		}
+	}
 }
 
 func (p *Portal) broadcastDriver() {
@@ -202,6 +235,19 @@ func (p *Portal) handleDesktop(c *controller, id uint32, req any) *portalv1.Cont
 			return controlError(id, portalv1.ErrorCode_ERROR_CODE_NOT_FOUND, "")
 		}
 		p.setDriver(t)
+		return ack
+	case *portalv1.ControlRequest_SetQuality:
+		if !p.isDriver(c) {
+			return controlError(id, portalv1.ErrorCode_ERROR_CODE_PERMISSION_DENIED, "")
+		}
+		q, ok := qualityFromProto(r.SetQuality.GetQuality())
+		if !ok {
+			return controlError(id, portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unknown quality")
+		}
+		if q != p.desktop.Quality() {
+			p.desktop.SetQuality(q)
+			p.broadcastControl(p.qualityMessage())
+		}
 		return ack
 	}
 	return controlError(id, portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unknown request")
