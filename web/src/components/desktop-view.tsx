@@ -357,8 +357,9 @@ function keyboard(): KeyboardLock | undefined {
   return (navigator as Navigator & { keyboard?: KeyboardLock }).keyboard;
 }
 
-// 触控设备（手机、平板）上显示触控模式切换、键盘按钮与修饰键工具条。
-const coarseQuery = "(any-pointer: coarse)";
+// 触控设备（手机、平板）上显示触控模式切换、键盘按钮与修饰键工具条。看主要指针：
+// 带触摸屏的电脑（any-pointer 为 coarse）主要用鼠标和实体键盘，工具条只会挡住画面。
+const coarseQuery = "(pointer: coarse)";
 function subscribeCoarse(l: () => void) {
   const q = matchMedia(coarseQuery);
   q.addEventListener("change", l);
