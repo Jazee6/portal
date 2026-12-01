@@ -22,6 +22,8 @@ var (
 	autoUpAfter = 10 * time.Second
 	autoUpMax   = 2 * time.Minute
 	autoFlap    = time.Minute
+	// probeAfter：拥塞降码率后画面静止这么久，就假定带宽已经恢复（见 rateState.probe）。
+	probeAfter = 10 * time.Second
 )
 
 // frameRate 返回码率 bitRate 下的帧率上限：码率低时少出帧，每帧更清楚。
@@ -49,6 +51,14 @@ type rateState struct {
 	sentSince time.Time
 	sentRate  int
 
+	// est 是上一次的估计；dropAt 是上次因拥塞降码率的时间。
+	est    int
+	dropAt time.Time
+	// probing：静止后已假定带宽恢复、码率放回上限（见 probe），这时只在 GCC 降估计时才往下降。
+	probing bool
+	// probeTimer：已安排到时再检查 probe。
+	probeTimer bool
+
 	// 自动档
 	low bool
 	// since 是切换条件开始成立的时间。
@@ -74,9 +84,12 @@ func (r *rateState) sent(now time.Time, n int) int {
 // follow 按新的估计 est（0 表示没有）更新 target。
 func (r *rateState) follow(now time.Time, est int) {
 	if est <= 0 {
-		r.target = 0
+		r.target, r.est, r.probing = 0, 0, false
 		return
 	}
+	// GCC 检测到拥塞（延迟增长或丢包）时把估计降到收到速率的 0.85 倍左右。
+	dropping := r.est > 0 && est < r.est*95/100
+	r.est = est
 	t := max(int(float64(est)*rateHeadroom), minBitRate)
 	if r.target > 0 && r.bitRate > 0 {
 		sent := r.sent(now, 0)
@@ -85,11 +98,36 @@ func (r *rateState) follow(now time.Time, est int) {
 			// 画面静止时码流很小，GCC 可能因为几个延迟抖动就把估计压到实际码率附近。
 			// 实际发送不到当前码率一半时不跟着降，等真正跑起流量、出现拥塞再降。
 			return
+		case t < r.target && r.probing && !dropping:
+			// 静止期间的估计偏低（只涨到实际发送的 1.5 倍），刚动起来时还没追上；GCC 降估计才说明带宽不够。
+			return
 		case t > r.target:
 			// 反过来，码流小时 GCC 的估计会一路涨（没有流量就测不出上限）。
 			// 和 libwebrtc 一样，上涨不超过实际发送码率的 1.5 倍。
 			t = min(t, max(r.target, sent*3/2))
 		}
 	}
+	// 没有估计时用的是档位码率（r.bitRate），第一次估计就低于它也算降。
+	if t < r.target || (r.target == 0 && t < r.bitRate) {
+		r.dropAt, r.probing = now, false
+	}
 	r.target = t
+}
+
+// probe 处理拥塞过后画面一直静止的情况：没有流量，GCC 测不出带宽已经恢复（估计最多涨到实际发送的 1.5 倍），
+// 码率和自动档的分辨率会一直停在低位。上次降码率之后静止超过 probeAfter，就假定带宽已经恢复，把码率放回档位上限；
+// 带宽其实不够时，一动起来 GCC 就会降估计，再跟着降（自动档来回切换时，升回的等待时间会加倍）。
+// 返回还要等多久再检查，0 表示不用再查。
+func (r *rateState) probe(now time.Time) time.Duration {
+	if r.probing || r.target <= 0 || r.bitRate <= 0 || r.dropAt.IsZero() || r.target >= MaxBitRate {
+		return 0
+	}
+	if r.sent(now, 0) >= r.bitRate/2 {
+		return 0
+	}
+	if wait := probeAfter - now.Sub(r.dropAt); wait > 0 {
+		return wait
+	}
+	r.target, r.probing = MaxBitRate, true
+	return 0
 }

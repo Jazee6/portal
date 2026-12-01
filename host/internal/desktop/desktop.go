@@ -4,11 +4,26 @@ package desktop
 import (
 	"errors"
 	"fmt"
+	"log"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
 )
+
+// rateLog 记录码率控制的每一步，设置 PORTAL_RATE_LOG=<文件> 时开启（终端被 TUI 占用，只能写文件）。调试弱网用。
+var rateLog = func() *log.Logger {
+	path := os.Getenv("PORTAL_RATE_LOG")
+	if path == "" {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil
+	}
+	return log.New(f, "", log.Ltime|log.Lmicroseconds)
+}()
 
 // ErrUnsupported 表示本平台或本机环境不支持 Desktop。
 var ErrUnsupported = errors.New("desktop: unsupported")
@@ -370,7 +385,7 @@ func (h *Hub) SetLead(w Writer) {
 	}
 	h.lead = w
 	for id, st := range h.streams {
-		st.rate.target = 0 // 换了人，之前的估计不再适用
+		st.rate.target, st.rate.est, st.rate.probing = 0, 0, false // 换了人，之前的估计不再适用
 		h.retarget(id, st)
 	}
 }
@@ -413,6 +428,18 @@ func (h *Hub) retarget(id string, st *stream) {
 		est = h.estimates[h.lead]
 	}
 	st.rate.follow(now, est)
+	if wait := st.rate.probe(now); wait > 0 && !st.rate.probeTimer {
+		// 画面静止时没有新的估计回调，到时间再检查一次。
+		st.rate.probeTimer = true
+		time.AfterFunc(wait, func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			st.rate.probeTimer = false
+			if h.streams[id] == st {
+				h.retarget(id, st)
+			}
+		})
+	}
 	if h.autoSwitch(id, st, now) {
 		return
 	}
@@ -422,6 +449,10 @@ func (h *Hub) retarget(id string, st *stream) {
 		rate = min(st.rate.target, limit)
 	}
 	fps := frameRate(rate)
+	if rateLog != nil {
+		r := &st.rate
+		rateLog.Printf("display=%s est=%d target=%d sent=%d rate=%d fps=%d quality=%v low=%v probing=%v", id, est, r.target, r.sentRate, rate, fps, h.encodeQuality(st), r.low, r.probing)
+	}
 	if st.s != nil && (st.rate.fresh || rate != st.rate.bitRate || fps != st.rate.fps) {
 		st.rate.bitRate, st.rate.fps, st.rate.fresh = rate, fps, false
 		st.s.SetRate(rate, fps)

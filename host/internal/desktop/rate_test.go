@@ -163,4 +163,47 @@ func TestHubAutoResolution(t *testing.T) {
 	}
 }
 
+// 拥塞降码率后画面一直静止：GCC 的估计最多涨到实际发送的 1.5 倍，测不出带宽已经恢复。
+// 静止超过 probeAfter 后假定已恢复，码率回到档位上限、自动档升回清晰；带宽其实不够时，GCC 一降估计就跟着降。
+func TestHubRateRecoversAfterIdle(t *testing.T) {
+	oldDown, oldUp, oldMax, oldProbe := autoDownAfter, autoUpAfter, autoUpMax, probeAfter
+	autoDownAfter, autoUpAfter, autoUpMax, probeAfter = 30*time.Millisecond, 60*time.Millisecond, time.Second, 50*time.Millisecond
+	t.Cleanup(func() { autoDownAfter, autoUpAfter, autoUpMax, probeAfter = oldDown, oldUp, oldMax, oldProbe })
+
+	src := &flakySource{}
+	h := NewHub(src)
+	defer h.Close()
+	a := &countWriter{}
+	if err := h.Attach("1", a); err != nil {
+		t.Fatal(err)
+	}
+	h.SetLead(a)
+	eventually(t, "按清晰打开", func() bool { s := src.last.Load(); return s != nil && s.quality == QualityClear })
+	h.sending("1", clearBitRate)
+	h.SetEstimate(a, 2_000_000)
+	eventually(t, "降到流畅", func() bool { return src.last.Load().quality == QualitySmooth })
+
+	// 解除限速后画面静止：实际发送很少，估计也只有一点点，之后不再有新的估计。
+	h.sending("1", 100_000)
+	h.SetEstimate(a, 150_000)
+	eventually(t, "升回清晰、码率回到上限", func() bool {
+		s := src.last.Load()
+		r, _ := streamRate(s)
+		return s.quality == QualityClear && r == clearBitRate
+	})
+
+	// 带宽其实仍然不够：动起来后估计先涨（仍低于码率，不跟），GCC 检测到拥塞降估计时再降。
+	s := src.last.Load()
+	h.sending("1", clearBitRate)
+	h.SetEstimate(a, 3_000_000)
+	if r, _ := streamRate(s); r != clearBitRate {
+		t.Fatalf("估计还在上涨时码率被压到 %d", r)
+	}
+	h.SetEstimate(a, 1_700_000)
+	if r, _ := streamRate(s); r != 1_530_000 {
+		t.Fatalf("GCC 降估计后码率 %d，期望 1530000", r)
+	}
+	eventually(t, "又降到流畅", func() bool { return src.last.Load().quality == QualitySmooth })
+}
+
 func (h *Hub) testStreamLocked(id string) *stream { return h.streams[id] }
