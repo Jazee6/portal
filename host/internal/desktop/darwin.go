@@ -18,11 +18,6 @@ import (
 // macOS：ScreenCaptureKit 采集（420v 像素缓冲）→ VideoToolbox H.264 硬件编码，全部经 purego 调用，不依赖 cgo。
 
 const (
-	maxWidth  = 2560
-	maxHeight = 1600
-	bitRate   = 8_000_000
-	maxFPS    = 60
-
 	pixelFormat420v  = 0x34323076 // kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
 	codecH264        = 0x61766331 // kCMVideoCodecType_H264 'avc1'
 	cmTimeValid      = 1
@@ -284,12 +279,6 @@ func pixelSize(id uint32) (int, int) {
 	}
 	defer cgDisplayModeRelease(mode)
 	return int(cgDisplayModeGetPixelWidth(mode)), int(cgDisplayModeGetPixelHeight(mode))
-}
-
-// outputSize 把物理像素缩放到 maxWidth×maxHeight 以内，保持宽高比，取偶数。
-func outputSize(w, h int) (int, int) {
-	s := min(1, float64(maxWidth)/float64(w), float64(maxHeight)/float64(h))
-	return int(float64(w)*s) &^ 1, int(float64(h)*s) &^ 1
 }
 
 type macStream struct {

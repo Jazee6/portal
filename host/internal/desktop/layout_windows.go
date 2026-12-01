@@ -1,0 +1,51 @@
+//go:build windows && (amd64 || arm64)
+
+package desktop
+
+import "unsafe"
+
+// 编译期检查结构体布局与 Windows 64 位 ABI 一致：大小不对时数组下标越界，编译失败。
+var (
+	_ = [1]struct{}{}[unsafe.Sizeof(mouseInput{})-40]
+	_ = [1]struct{}{}[40-unsafe.Sizeof(mouseInput{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(keyInput{})-40]
+	_ = [1]struct{}{}[40-unsafe.Sizeof(keyInput{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(monitorInfoEx{})-104]
+	_ = [1]struct{}{}[104-unsafe.Sizeof(monitorInfoEx{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(dxgiOutputDesc{})-96]
+	_ = [1]struct{}{}[96-unsafe.Sizeof(dxgiOutputDesc{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(outduplDesc{})-36]
+	_ = [1]struct{}{}[36-unsafe.Sizeof(outduplDesc{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(outduplFrameInfo{})-48]
+	_ = [1]struct{}{}[48-unsafe.Sizeof(outduplFrameInfo{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(pointerShapeInfo{})-24]
+	_ = [1]struct{}{}[24-unsafe.Sizeof(pointerShapeInfo{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(texture2DDesc{})-44]
+	_ = [1]struct{}{}[44-unsafe.Sizeof(texture2DDesc{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(mappedSubresource{})-16]
+	_ = [1]struct{}{}[16-unsafe.Sizeof(mappedSubresource{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(vpContentDesc{})-40]
+	_ = [1]struct{}{}[40-unsafe.Sizeof(vpContentDesc{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(vpStream{})-72]
+	_ = [1]struct{}{}[72-unsafe.Sizeof(vpStream{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(variant{})-24]
+	_ = [1]struct{}{}[24-unsafe.Sizeof(variant{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(mftOutputDataBuffer{})-32]
+	_ = [1]struct{}{}[32-unsafe.Sizeof(mftOutputDataBuffer{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(regTypeInfo{})-32]
+	_ = [1]struct{}{}[32-unsafe.Sizeof(regTypeInfo{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(dcHeader{})-20]
+	_ = [1]struct{}{}[20-unsafe.Sizeof(dcHeader{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(dcSourceName{})-84]
+	_ = [1]struct{}{}[84-unsafe.Sizeof(dcSourceName{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(dcWhiteLevel{})-24]
+	_ = [1]struct{}{}[24-unsafe.Sizeof(dcWhiteLevel{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(dcPathInfo{})-72]
+	_ = [1]struct{}{}[72-unsafe.Sizeof(dcPathInfo{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(bufferDesc{})-24]
+	_ = [1]struct{}{}[24-unsafe.Sizeof(bufferDesc{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(subresourceData{})-16]
+	_ = [1]struct{}{}[16-unsafe.Sizeof(subresourceData{})]
+	_ = [1]struct{}{}[unsafe.Sizeof(viewport{})-24]
+	_ = [1]struct{}{}[24-unsafe.Sizeof(viewport{})]
+)

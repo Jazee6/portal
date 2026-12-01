@@ -11,6 +11,16 @@ const (
 	ButtonForward
 )
 
+func clamp01(v float64) float64 {
+	switch {
+	case v != v || v < 0: // NaN 也落到 0
+		return 0
+	case v > 1:
+		return 1
+	}
+	return v
+}
+
 // Input 是平台的输入注入实现。除 Ready 外，方法只在一个 goroutine 上串行调用。
 // 坐标是相对显示器 display 的归一化值 [0,1]，由实现换算成系统坐标（处理 HiDPI 缩放与多显示器排布）。
 type Input interface {

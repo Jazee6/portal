@@ -1,0 +1,651 @@
+//go:build windows
+
+package desktop
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+// Windows：DXGI Desktop Duplication 采集 → D3D11 视频处理器缩放并转成 NV12（失败时回落到 CPU 转换）→ 回读系统内存 →
+// 叠加光标（Desktop Duplication 的画面里没有光标）→ Media Foundation H.264。
+// HDR 显示器的 FP16 画面先在 GPU 上色调映射成 SDR（见 hdr_windows.go）。所有 D3D 调用都在同一个锁定的系统线程上。已知限制：旋转的显示器未处理；UAC / 锁屏的安全桌面采集不到（期间画面停住）。
+
+const (
+	d3dDriverTypeUnknown       = 0
+	d3d11CreateDeviceBGRA      = 0x20
+	d3d11CreateDeviceVideo     = 0x800
+	d3d11SDKVersion            = 7
+	dxgiFormatBGRA             = 87
+	dxgiFormatNV12             = 103
+	d3d11UsageDefault          = 0
+	d3d11UsageStaging          = 3
+	d3d11BindRenderTarget      = 0x20
+	d3d11CPUAccessRead         = 0x20000
+	d3d11MapRead               = 1
+	vpViewDimensionTexture2D   = 1
+	vpColorSpaceYCbCr709Studio = 0x4 | 1<<4 // YCbCr_Matrix = BT.709，Nominal_Range = 16–235
+	acquireIdle                = 100 * time.Millisecond
+	openTimeout                = 15 * time.Second
+)
+
+// 方法序号（见 mingw-w64 头文件）。
+const (
+	factoryEnumAdapters1 = 12
+	adapterEnumOutputs   = 7
+	outputGetDesc        = 7
+	output1Duplicate     = 22
+	dupGetDesc           = 7
+	dupAcquireNextFrame  = 8
+	dupGetPointerShape   = 11
+	dupReleaseFrame      = 14
+	devCreateTexture2D   = 5
+	ctxMap               = 14
+	ctxUnmap             = 15
+	ctxCopyResource      = 47
+	vdevCreateVP         = 4
+	vdevCreateInputView  = 8
+	vdevCreateOutputView = 9
+	vdevCreateEnumerator = 10
+	vctxSetOutputTarget  = 13
+	vctxSetOutputCS      = 15
+	vctxSetStreamFormat  = 27
+	vctxSetStreamCS      = 28
+	vctxSetStreamSource  = 30
+	vctxSetStreamDest    = 31
+	vctxSetStreamAuto    = 37
+	vctxBlt              = 53
+)
+
+type dxgiOutputDesc struct {
+	DeviceName [32]uint16
+	Desktop    rect
+	Attached   int32
+	Rotation   uint32
+	Monitor    uintptr
+}
+
+type outduplDesc struct {
+	Width, Height, RefreshNum, RefreshDen, Format, ScanlineOrdering, Scaling uint32
+	Rotation                                                                 uint32
+	InSystemMemory                                                           int32
+}
+
+type outduplFrameInfo struct {
+	LastPresentTime        int64
+	LastMouseUpdateTime    int64
+	AccumulatedFrames      uint32
+	RectsCoalesced         int32
+	ProtectedContentMasked int32
+	PointerX, PointerY     int32
+	PointerVisible         int32
+	TotalMetadataSize      uint32
+	PointerShapeSize       uint32
+}
+
+type pointerShapeInfo struct {
+	Type, Width, Height, Pitch uint32
+	HotX, HotY                 int32
+}
+
+type texture2DDesc struct {
+	Width, Height, MipLevels, ArraySize, Format, SampleCount, SampleQuality, Usage, BindFlags, CPUAccessFlags, MiscFlags uint32
+}
+
+type mappedSubresource struct {
+	Data                 uintptr
+	RowPitch, DepthPitch uint32
+}
+
+type vpContentDesc struct {
+	InputFrameFormat          uint32
+	InRateNum, InRateDen      uint32
+	InputWidth, InputHeight   uint32
+	OutRateNum, OutRateDen    uint32
+	OutputWidth, OutputHeight uint32
+	Usage                     uint32
+}
+
+type vpViewDesc struct{ A, B, C, D uint32 }
+
+type vpStream struct {
+	Enable                                          int32
+	OutputIndex, InputFrameOrField, Past, Future    uint32
+	_                                               uint32
+	PastSurfaces                                    uintptr
+	Input                                           com
+	FutureSurfaces, PastRight, InputRight, FutRight uintptr
+}
+
+// ===== Source =====
+
+type winSource struct{}
+
+// NewSource 返回本机的 Desktop 实现。没有 D3D11 或 Media Foundation（Windows N 版本）时返回 ErrUnsupported。
+func NewSource() (Source, error) {
+	if err := loadD3D(); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
+	}
+	if err := loadMF(); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
+	}
+	dpiAware()
+	ds, err := (winSource{}).Displays()
+	if err != nil || len(ds) == 0 {
+		return nil, fmt.Errorf("%w: no display (%v)", ErrUnsupported, err)
+	}
+	return winSource{}, nil
+}
+
+// eachOutput 遍历所有显示器输出；fn 返回 true 时停止，并把 adapter 与 output 的引用交给 fn 的调用方（不释放）。
+func eachOutput(fn func(adapter, output com, d *dxgiOutputDesc) bool) error {
+	var factory com
+	r, _, _ := procCreateDXGIFactory1.Call(uintptr(unsafe.Pointer(&iidIDXGIFactory1)), uintptr(unsafe.Pointer(&factory)))
+	if err := check("CreateDXGIFactory1", r); err != nil {
+		return err
+	}
+	defer factory.release()
+	for i := uintptr(0); ; i++ {
+		var adapter com
+		if vcall(factory, factoryEnumAdapters1, i, uintptr(unsafe.Pointer(&adapter))) != sOK {
+			return nil
+		}
+		for j := uintptr(0); ; j++ {
+			var output com
+			if vcall(adapter, adapterEnumOutputs, j, uintptr(unsafe.Pointer(&output))) != sOK {
+				break
+			}
+			var d dxgiOutputDesc
+			vcall(output, outputGetDesc, uintptr(unsafe.Pointer(&d)))
+			if d.Attached != 0 && fn(adapter, output, &d) {
+				return nil
+			}
+			output.release()
+		}
+		adapter.release()
+	}
+}
+
+func (winSource) Displays() ([]Display, error) {
+	var out []Display
+	err := eachOutput(func(_, _ com, d *dxgiOutputDesc) bool {
+		out = append(out, Display{
+			ID:      windows.UTF16ToString(d.DeviceName[:]),
+			Name:    fmt.Sprintf("Display %d", len(out)+1),
+			Width:   int(d.Desktop.Right - d.Desktop.Left),
+			Height:  int(d.Desktop.Bottom - d.Desktop.Top),
+			Primary: d.Desktop.Left == 0 && d.Desktop.Top == 0,
+		})
+		return false
+	})
+	return out, err
+}
+
+// findOutput 找到显示器所属的 adapter 与 output（已持有引用）。
+func findOutput(id string) (adapter, output com, err error) {
+	err = eachOutput(func(a, o com, d *dxgiOutputDesc) bool {
+		if windows.UTF16ToString(d.DeviceName[:]) == id {
+			adapter, output = a, o
+			return true
+		}
+		return false
+	})
+	if err == nil && output == 0 {
+		err = fmt.Errorf("desktop: display %q not found", id)
+	}
+	return adapter, output, err
+}
+
+// ===== Stream =====
+
+// 诊断用的开关：encoderPrefer 只用名字包含它的编码器；forceCPUConvert 不用 GPU 视频处理器；
+// snapshotHook 收到每一帧送进编码器的 NV12。
+var (
+	encoderPrefer   string
+	forceCPUConvert bool
+	snapshotHook    func(nv12 []byte, w, h int)
+)
+
+type winStream struct {
+	display string
+	out     func(Sample)
+	key     atomic.Bool
+	start   chan struct{}
+	quit    chan struct{}
+	done    chan struct{}
+	once    sync.Once
+
+	mu   sync.Mutex
+	diag captureDiag
+}
+
+// captureDiag 是诊断计数。
+type captureDiag struct {
+	Size, Output      string
+	GPU               bool
+	Encoder           string
+	Acquired, Emitted int
+	Rebuilds          int
+	LastErr           string
+	Format            uint32  // Desktop Duplication 的像素格式：87 = BGRA，10 = FP16（HDR）
+	HDR               bool    // 是否走了 HDR 色调映射
+	White             float32 // SDR 白点（scRGB，1.0 = 80 尼特）
+	HDRNote           string  // HDR 相关的回落原因
+	Convert, Total    durations
+}
+
+type durations []time.Duration
+
+func (d *durations) add(v time.Duration) {
+	if len(*d) < 4096 {
+		*d = append(*d, v)
+	}
+}
+
+func (winSource) Open(displayID string, out func(Sample)) (Stream, error) {
+	s := &winStream{display: displayID, out: out, start: make(chan struct{}), quit: make(chan struct{}), done: make(chan struct{})}
+	ready := make(chan error, 1)
+	go s.run(ready)
+	select {
+	case err := <-ready:
+		if err != nil {
+			<-s.done
+			return nil, err
+		}
+	case <-time.After(openTimeout):
+		s.Close()
+		return nil, errors.New("desktop: open timed out")
+	}
+	close(s.start)
+	return s, nil
+}
+
+func (s *winStream) Keyframe() { s.key.Store(true) }
+
+func (s *winStream) Close() {
+	s.once.Do(func() { close(s.quit) })
+	<-s.done
+}
+
+func (s *winStream) setErr(err error) {
+	s.mu.Lock()
+	s.diag.LastErr = err.Error()
+	s.mu.Unlock()
+}
+
+// capture 是采集线程上的全部状态。
+type capture struct {
+	dev, ctx, dup             com
+	vdev, vctx, venum, vp     com
+	inView, outView           com
+	copyTex, nv12Tex, staging com
+	w, h, ow, oh              int
+	gpu                       bool
+	enc                       *mfEncoder
+	clean, work               []byte
+	haveImage, dirty          bool
+	cursor                    *cursorImage
+	curX, curY                int
+	curVisible                bool
+	shape                     []byte
+	display                   string
+	format                    uint32
+	hdrOn                     bool // 画面是 FP16，经 hdr 色调映射到 copyTex
+	hdr                       hdrState
+	hdrNote                   string
+}
+
+func (s *winStream) run(ready chan<- error) {
+	defer close(s.done)
+	defer comThread()()
+	c := &capture{}
+	defer c.teardown()
+	if err := c.setup(s.display, s.emit); err != nil {
+		ready <- err
+		return
+	}
+	s.noteSetup(c)
+	ready <- nil
+	select {
+	case <-s.start:
+	case <-s.quit:
+		return
+	}
+	frameGap := time.Second / maxFPS
+	var lastEmit time.Time
+	pending, key := false, true
+	for {
+		select {
+		case <-s.quit:
+			return
+		default:
+		}
+		wait := acquireIdle
+		if (pending || key) && c.haveImage {
+			wait = max(frameGap-time.Since(lastEmit), 0)
+		}
+		changed, err := c.acquire(wait)
+		if err != nil {
+			s.setErr(err)
+			if !s.rebuild(c) {
+				return
+			}
+			key = true
+			continue
+		}
+		if changed {
+			pending = true
+			s.mu.Lock()
+			s.diag.Acquired++
+			s.mu.Unlock()
+		}
+		if s.key.Swap(false) {
+			key = true
+		}
+		if (pending || key) && c.haveImage && time.Since(lastEmit) >= frameGap {
+			t0 := time.Now()
+			conv := c.emit(key)
+			lastEmit = time.Now()
+			pending, key = false, false
+			s.mu.Lock()
+			s.diag.Emitted++
+			if conv > 0 {
+				s.diag.Convert.add(conv)
+			}
+			s.diag.Total.add(lastEmit.Sub(t0))
+			s.mu.Unlock()
+		}
+	}
+}
+
+func (s *winStream) emit(smp Sample) {
+	select {
+	case <-s.start:
+		s.out(smp)
+	default:
+	}
+}
+
+func (s *winStream) noteSetup(c *capture) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.diag.Size = fmt.Sprintf("%dx%d", c.w, c.h)
+	s.diag.Output = fmt.Sprintf("%dx%d", c.ow, c.oh)
+	s.diag.GPU = c.gpu
+	s.diag.Encoder = c.enc.info.Name
+	s.diag.Format, s.diag.HDR, s.diag.White, s.diag.HDRNote = c.format, c.hdrOn, c.hdr.white, c.hdrNote
+}
+
+// rebuild 在采集失效（分辨率变化、桌面切换、安全桌面）后按退避重建整条管线，直到成功或关闭。
+func (s *winStream) rebuild(c *capture) bool {
+	delay := 100 * time.Millisecond
+	for {
+		c.teardown()
+		*c = capture{}
+		select {
+		case <-s.quit:
+			return false
+		case <-time.After(delay):
+		}
+		err := c.setup(s.display, s.emit)
+		s.mu.Lock()
+		s.diag.Rebuilds++
+		s.mu.Unlock()
+		if err == nil {
+			s.noteSetup(c)
+			return true
+		}
+		s.setErr(err)
+		delay = min(delay*2, 2*time.Second)
+	}
+}
+
+func (c *capture) setup(display string, out func(Sample)) error {
+	adapter, output, err := findOutput(display)
+	if err != nil {
+		return err
+	}
+	defer adapter.release()
+	defer output.release()
+	dpiAware() // DuplicateOutput1 要求按显示器感知 DPI（V2）
+	c.display = display
+	// 设备必须建在显示器所属的 adapter 上（双显卡笔记本上用错 adapter 会 DXGI_ERROR_UNSUPPORTED）。
+	for _, flags := range []uintptr{d3d11CreateDeviceBGRA | d3d11CreateDeviceVideo, d3d11CreateDeviceBGRA} {
+		var level uint32
+		r, _, _ := procD3D11CreateDevice.Call(uintptr(adapter), d3dDriverTypeUnknown, 0, flags, 0, 0, d3d11SDKVersion,
+			uintptr(unsafe.Pointer(&c.dev)), uintptr(unsafe.Pointer(&level)), uintptr(unsafe.Pointer(&c.ctx)))
+		if err = check("D3D11CreateDevice", r); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if err := c.duplicate(output, true); err != nil {
+		return err
+	}
+	var dd outduplDesc
+	vcall(c.dup, dupGetDesc, uintptr(unsafe.Pointer(&dd)))
+	c.w, c.h = int(dd.Width), int(dd.Height)
+	c.ow, c.oh = outputSize(c.w, c.h)
+	if c.ow == 0 || c.oh == 0 {
+		return fmt.Errorf("desktop: bad display size %dx%d", c.w, c.h)
+	}
+	c.format = dd.Format
+	c.hdrOn = dd.Format == dxgiFormatRGBA16F
+	if err := c.setupGPU(); err != nil || forceCPUConvert {
+		c.teardownGPU()
+		if c.staging, err = c.texture(c.w, c.h, dxgiFormatBGRA, d3d11UsageStaging, 0, d3d11CPUAccessRead); err != nil {
+			return err
+		}
+		if c.hdrOn {
+			// CPU 路径下色调映射也在 GPU 上做，再整幅回读 BGRA（FP16 直接拷进 BGRA 暂存纹理会静默失败）。
+			if c.copyTex, err = c.texture(c.w, c.h, dxgiFormatBGRA, d3d11UsageDefault, d3d11BindRenderTarget, 0); err != nil {
+				return err
+			}
+		}
+	} else {
+		c.gpu = true
+	}
+	if c.hdrOn {
+		if err := c.setupHDR(display); err != nil {
+			// 退回旧的 DuplicateOutput：HDR 下过曝，但能用。
+			c.hdrNote = err.Error()
+			c.hdr.release()
+			c.hdrOn = false
+			releaseAll(&c.dup)
+			if err := c.duplicate(output, false); err != nil {
+				return err
+			}
+			vcall(c.dup, dupGetDesc, uintptr(unsafe.Pointer(&dd)))
+			c.format = dd.Format
+			if int(dd.Width) != c.w || int(dd.Height) != c.h {
+				return fmt.Errorf("desktop: display size changed during setup")
+			}
+		}
+	}
+	c.clean = make([]byte, c.ow*c.oh*3/2)
+	c.work = make([]byte, len(c.clean))
+	c.enc, err = newEncoder(c.ow, c.oh, encoderPrefer, out)
+	return err
+}
+
+func (c *capture) texture(w, h int, format, usage, bind, cpu uint32) (com, error) {
+	d := texture2DDesc{Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1, Format: format, SampleCount: 1, Usage: usage, BindFlags: bind, CPUAccessFlags: cpu}
+	var t com
+	return t, check("CreateTexture2D", vcall(c.dev, devCreateTexture2D, uintptr(unsafe.Pointer(&d)), 0, uintptr(unsafe.Pointer(&t))))
+}
+
+// setupGPU 用 D3D11 视频处理器在 GPU 上缩放并转成 NV12，只回读缩放后的 NV12。
+func (c *capture) setupGPU() error {
+	var err error
+	if c.vdev, err = c.dev.query(&iidID3D11VideoDevice); err != nil {
+		return err
+	}
+	if c.vctx, err = c.ctx.query(&iidID3D11VideoContext); err != nil {
+		return err
+	}
+	cd := vpContentDesc{InRateNum: maxFPS, InRateDen: 1, InputWidth: uint32(c.w), InputHeight: uint32(c.h),
+		OutRateNum: maxFPS, OutRateDen: 1, OutputWidth: uint32(c.ow), OutputHeight: uint32(c.oh)}
+	if err := check("CreateVideoProcessorEnumerator", vcall(c.vdev, vdevCreateEnumerator, uintptr(unsafe.Pointer(&cd)), uintptr(unsafe.Pointer(&c.venum)))); err != nil {
+		return err
+	}
+	if err := check("CreateVideoProcessor", vcall(c.vdev, vdevCreateVP, uintptr(c.venum), 0, uintptr(unsafe.Pointer(&c.vp)))); err != nil {
+		return err
+	}
+	if c.copyTex, err = c.texture(c.w, c.h, dxgiFormatBGRA, d3d11UsageDefault, d3d11BindRenderTarget, 0); err != nil {
+		return err
+	}
+	if c.nv12Tex, err = c.texture(c.ow, c.oh, dxgiFormatNV12, d3d11UsageDefault, d3d11BindRenderTarget, 0); err != nil {
+		return err
+	}
+	if c.staging, err = c.texture(c.ow, c.oh, dxgiFormatNV12, d3d11UsageStaging, 0, d3d11CPUAccessRead); err != nil {
+		return err
+	}
+	in := vpViewDesc{B: vpViewDimensionTexture2D}
+	if err := check("CreateVideoProcessorInputView", vcall(c.vdev, vdevCreateInputView, uintptr(c.copyTex), uintptr(c.venum), uintptr(unsafe.Pointer(&in)), uintptr(unsafe.Pointer(&c.inView)))); err != nil {
+		return err
+	}
+	outDesc := vpViewDesc{A: vpViewDimensionTexture2D}
+	if err := check("CreateVideoProcessorOutputView", vcall(c.vdev, vdevCreateOutputView, uintptr(c.nv12Tex), uintptr(c.venum), uintptr(unsafe.Pointer(&outDesc)), uintptr(unsafe.Pointer(&c.outView)))); err != nil {
+		return err
+	}
+	src := rect{0, 0, int32(c.w), int32(c.h)}
+	dst := rect{0, 0, int32(c.ow), int32(c.oh)}
+	outCS, inCS := uint32(vpColorSpaceYCbCr709Studio), uint32(0)
+	vcall(c.vctx, vctxSetOutputTarget, uintptr(c.vp), 1, uintptr(unsafe.Pointer(&dst)))
+	vcall(c.vctx, vctxSetOutputCS, uintptr(c.vp), uintptr(unsafe.Pointer(&outCS)))
+	vcall(c.vctx, vctxSetStreamFormat, uintptr(c.vp), 0, 0)
+	vcall(c.vctx, vctxSetStreamCS, uintptr(c.vp), 0, uintptr(unsafe.Pointer(&inCS)))
+	vcall(c.vctx, vctxSetStreamSource, uintptr(c.vp), 0, 1, uintptr(unsafe.Pointer(&src)))
+	vcall(c.vctx, vctxSetStreamDest, uintptr(c.vp), 0, 1, uintptr(unsafe.Pointer(&dst)))
+	vcall(c.vctx, vctxSetStreamAuto, uintptr(c.vp), 0, 0)
+	return nil
+}
+
+func (c *capture) teardownGPU() {
+	releaseAll(&c.inView, &c.outView, &c.vp, &c.venum, &c.vctx, &c.vdev, &c.copyTex, &c.nv12Tex, &c.staging)
+	c.gpu = false
+}
+
+func (c *capture) teardown() {
+	if c.enc != nil {
+		c.enc.Close()
+		c.enc = nil
+	}
+	c.hdr.release()
+	c.teardownGPU()
+	releaseAll(&c.dup, &c.ctx, &c.dev)
+}
+
+// acquire 等待新画面或光标变化（最多 wait），返回是否有变化。错误表示需要重建（如 DXGI_ERROR_ACCESS_LOST）。
+func (c *capture) acquire(wait time.Duration) (bool, error) {
+	var fi outduplFrameInfo
+	var res com
+	r := vcall(c.dup, dupAcquireNextFrame, uintptr(wait/time.Millisecond), uintptr(unsafe.Pointer(&fi)), uintptr(unsafe.Pointer(&res)))
+	if uint32(r) == dxgiErrorWaitTimeout {
+		return false, nil
+	}
+	if err := check("AcquireNextFrame", r); err != nil {
+		return false, err
+	}
+	defer vcall(c.dup, dupReleaseFrame)
+	defer res.release()
+	changed := false
+	if fi.LastPresentTime != 0 && res != 0 {
+		tex, err := res.query(&iidID3D11Texture2D)
+		if err != nil {
+			return false, err
+		}
+		dst := c.copyTex
+		switch {
+		case c.hdrOn:
+			dst = c.hdr.srcTex
+		case !c.gpu:
+			dst = c.staging
+		}
+		vcall(c.ctx, ctxCopyResource, uintptr(dst), uintptr(tex))
+		tex.release()
+		c.haveImage, c.dirty, changed = true, true, true
+	}
+	if fi.LastMouseUpdateTime != 0 {
+		c.curVisible = fi.PointerVisible != 0
+		if c.curVisible {
+			c.curX, c.curY = int(fi.PointerX), int(fi.PointerY)
+		}
+		changed = true
+	}
+	if fi.PointerShapeSize > 0 {
+		if cap(c.shape) < int(fi.PointerShapeSize) {
+			c.shape = make([]byte, fi.PointerShapeSize)
+		}
+		buf := c.shape[:fi.PointerShapeSize]
+		var need uint32
+		var si pointerShapeInfo
+		if check("GetFramePointerShape", vcall(c.dup, dupGetPointerShape, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&need)), uintptr(unsafe.Pointer(&si)))) == nil {
+			c.cursor = parseCursor(int(si.Type), int(si.Width), int(si.Height), int(si.Pitch), buf)
+			changed = true
+		}
+	}
+	return changed, nil
+}
+
+// emit 转换（如有新画面）、叠加光标并编码，返回转换耗时。
+func (c *capture) emit(key bool) time.Duration {
+	var conv time.Duration
+	if c.dirty {
+		t0 := time.Now()
+		if err := c.convert(); err == nil {
+			c.dirty = false
+		}
+		conv = time.Since(t0)
+	}
+	copy(c.work, c.clean)
+	if c.curVisible {
+		drawCursor(c.work, c.ow, c.oh, c.cursor, c.curX, c.curY, float64(c.ow)/float64(c.w))
+	}
+	if snapshotHook != nil {
+		snapshotHook(c.work, c.ow, c.oh)
+	}
+	c.enc.Encode(c.work, key)
+	return conv
+}
+
+// convert 把最新画面转换为 NV12 写进 c.clean。
+func (c *capture) convert() error {
+	if c.hdrOn {
+		c.toneMap(c.display)
+		if !c.gpu {
+			vcall(c.ctx, ctxCopyResource, uintptr(c.staging), uintptr(c.copyTex))
+		}
+	}
+	if c.gpu {
+		st := vpStream{Enable: 1, Input: c.inView}
+		if err := check("VideoProcessorBlt", vcall(c.vctx, vctxBlt, uintptr(c.vp), uintptr(c.outView), 0, 1, uintptr(unsafe.Pointer(&st)))); err != nil {
+			return err
+		}
+		vcall(c.ctx, ctxCopyResource, uintptr(c.staging), uintptr(c.nv12Tex))
+	}
+	var m mappedSubresource
+	if err := check("Map", vcall(c.ctx, ctxMap, uintptr(c.staging), 0, d3d11MapRead, 0, uintptr(unsafe.Pointer(&m)))); err != nil {
+		return err
+	}
+	defer vcall(c.ctx, ctxUnmap, uintptr(c.staging), 0)
+	pitch := int(m.RowPitch)
+	if !c.gpu {
+		bgraToNV12(c.clean, c.ow, c.oh, unsafe.Slice((*byte)(cPtr(m.Data)), pitch*c.h), c.w, c.h, pitch)
+		return nil
+	}
+	// NV12 的 UV 平面紧跟在 Y 平面（RowPitch × 高度）之后。
+	src := unsafe.Slice((*byte)(cPtr(m.Data)), pitch*c.oh*3/2)
+	for y := range c.oh * 3 / 2 {
+		copy(c.clean[y*c.ow:(y+1)*c.ow], src[y*pitch:])
+	}
+	return nil
+}

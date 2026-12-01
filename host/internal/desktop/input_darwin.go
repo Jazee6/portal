@@ -412,13 +412,3 @@ var keyCodes = map[string]uint16{
 	"Help": 0x72, "Insert": 0x72, "Home": 0x73, "PageUp": 0x74, "Delete": 0x75, "F4": 0x76, "End": 0x77, "F2": 0x78,
 	"PageDown": 0x79, "F1": 0x7A, "ArrowLeft": 0x7B, "ArrowRight": 0x7C, "ArrowDown": 0x7D, "ArrowUp": 0x7E,
 }
-
-func clamp01(v float64) float64 {
-	switch {
-	case v != v || v < 0: // NaN 也落到 0
-		return 0
-	case v > 1:
-		return 1
-	}
-	return v
-}

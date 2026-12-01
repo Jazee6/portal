@@ -56,16 +56,6 @@ func TestCaptureDarwin(t *testing.T) {
 	}
 }
 
-func TestOutputSize(t *testing.T) {
-	for _, c := range []struct{ w, h, ow, oh int }{
-		{1920, 1080, 1920, 1080}, {3024, 1964, 2462, 1600}, {5120, 2880, 2560, 1440}, {1366, 768, 1366, 768},
-	} {
-		if w, h := outputSize(c.w, c.h); w != c.ow || h != c.oh {
-			t.Errorf("outputSize(%d,%d) = %d,%d, want %d,%d", c.w, c.h, w, h, c.ow, c.oh)
-		}
-	}
-}
-
 func TestSplitAVCC(t *testing.T) {
 	nals, ok := splitAVCC([]byte{0, 0, 0, 2, 0x65, 1, 0, 0, 0, 1, 0x41})
 	if !ok || len(nals) != 2 || len(nals[0]) != 2 || nals[1][0] != 0x41 {
