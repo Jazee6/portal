@@ -11,7 +11,7 @@ Desktop 画面以 H.264 为保底编码。只有同时满足以下条件时，�
 
 ## Consequences
 
-- offer 同时包含 H.264 和 AV1，切换编码用 `RTPSender.ReplaceTrack`，不重新协商；新轨接续原来的 RTP 序号和时间戳，并从关键帧开始。视频编码不能注册 RTX，因为 Pion 在 `ReplaceTrack` 之后仍然沿用第一个编码的 RTX payload type。
+- offer 同时包含 H.264 和 AV1。切换编码不重新协商，也不换轨：Host 的视频轨是自己实现的 `TrackLocal`，只有一个 SSRC，RTP 序号和时间戳连续，每帧按自己的编码选择 payloader 并写上协商出的 payload type，切换后从关键帧开始。最初打算用 `RTPSender.ReplaceTrack`，但 Hub 以视频轨对象识别观看者，换轨会让对应关系失效；Pion 的 `TrackLocalStaticSample` 拿不到当前的序号和时间戳，新轨接不上；`TrackLocalStaticRTP` 又会把每个包的 payload type 改回绑定时的值。视频编码不注册 RTX：RTX 的 payload type 与主编码一一对应，切换编码后重传会对不上。
 - 只要有一个观看者不支持，整路就降回 H.264，所有观看者都要等一个新的关键帧。
 - Controller 进入时用 `mediaCapabilities.decodingInfo` 按 Portal 可能发送的最大帧（4096×2304@60）查询一次，`supported` 和 `powerEfficient` 都为真才算支持；查询不到，或者网页是没有上报这一项的旧版，都按不支持处理。
 - 各画质档位的分辨率和码率上限对两种编码完全相同，原生档的帧大小仍按 H.264 Level 5.2 封顶，所以切换编码时分辨率不会变。

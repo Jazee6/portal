@@ -12,7 +12,7 @@
 
 ## Consequences
 
-- 视频编码从两种变成三种：SDR 仍按 [ADR-0008](./0008-av1-when-both-ends-have-hardware.md) 在 H.264 和 AV1 之间选；开启 HDR 时整路用 `ReplaceTrack` 切换到 HEVC，处理方式和切换 AV1 一样，offer 里要加上 H265。
+- 视频编码从两种变成三种：SDR 仍按 [ADR-0008](./0008-av1-when-both-ends-have-hardware.md) 在 H.264 和 AV1 之间选；开启 HDR 时整路切换到 HEVC，处理方式和切换 AV1 一样（同一条视频轨上改 payload type），offer 里要加上 H265。
 - Firefox 不支持 WebRTC H265，有 Firefox 观看者时整路回落 SDR。
 - 没有 HDR 显示器的观看者，以及走 WebCodecs 路径的观看者，由浏览器映射成 SDR 显示。
 - HDR 和 4:4:4 色度辅助码流同时开启时以 HDR 为准（[ADR-0011](./0011-444-via-chroma-auxiliary-stream.md)）。
