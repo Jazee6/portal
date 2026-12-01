@@ -948,13 +948,34 @@ export class PortalClient {
 
   // 正在接收的视频编码（MIME 类型），没有视频或 getStats 不可用时为 null。
   async videoCodec(): Promise<string | null> {
+    const stats = await this.stats();
+    return stats ? inboundVideoCodec(stats) : null;
+  }
+
+  // 当前 PeerConnection 的统计；没有连接或 getStats 不可用时为 null。
+  async stats(): Promise<RTCStatsReport | null> {
     const pc = this.pc;
     if (!pc) return null;
     try {
-      return inboundVideoCodec(await pc.getStats());
+      return await pc.getStats();
     } catch {
       return null;
     }
+  }
+
+  // 调试面板用的连接状态，不含任何凭据。
+  debugInfo(): {
+    controllerId: string;
+    signaling: boolean;
+    connectionState: RTCPeerConnectionState | null;
+    iceConnectionState: RTCIceConnectionState | null;
+  } {
+    return {
+      controllerId: this.controllerId,
+      signaling: this.ws?.readyState === 1, // OPEN
+      connectionState: this.pc?.connectionState ?? null,
+      iceConnectionState: this.pc?.iceConnectionState ?? null,
+    };
   }
 
   onVideo = (listener: () => void): (() => void) => {

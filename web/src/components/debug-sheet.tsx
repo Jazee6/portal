@@ -1,0 +1,235 @@
+// 调试面板：连接、网络与视频的实时指标，打开期间每秒刷新一次，可以复制成 JSON 贴进 issue。
+import { Quality } from "@portal/proto/control";
+import { PROTOCOL_MAJOR, PROTOCOL_MINOR } from "@portal/proto/protocol";
+import { CopyIcon } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { toast } from "sonner";
+import { usePortal } from "@/components/portal-context";
+import { Button } from "@/components/ui/button";
+import {
+  Sheet,
+  SheetContent,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { accessName, capabilityName } from "@/lib/i18n";
+import { WEB_VERSION } from "@/lib/portal/client";
+import {
+  type CandidateInfo,
+  type StatsSummary,
+  summarizeStats,
+} from "@/lib/portal/debug";
+import { desktop } from "@/lib/portal/desktop";
+import { m } from "@/paraglide/messages.js";
+import { getLocale } from "@/paraglide/runtime.js";
+
+const REFRESH_MS = 1000;
+
+type Value = string | number | boolean | null | undefined;
+type Row = [label: string, value: Value];
+
+function fmt(v: Value, digits = 0, unit = ""): string {
+  if (v === undefined || v === null || v === "") return "—";
+  if (typeof v === "boolean") return v ? "yes" : "no";
+  if (typeof v === "string") return v;
+  const n = new Intl.NumberFormat(getLocale(), {
+    maximumFractionDigits: digits,
+  }).format(v);
+  return unit ? `${n} ${unit}` : n;
+}
+
+function mbps(bps: number | undefined): string {
+  return bps === undefined ? "—" : fmt(bps / 1e6, 2, "Mbps");
+}
+
+function candidateText(c: CandidateInfo | undefined): string {
+  if (!c?.type) return "—";
+  const proto = [c.protocol, c.relayProtocol && `via ${c.relayProtocol}`]
+    .filter(Boolean)
+    .join(" ");
+  return proto ? `${c.type} (${proto})` : c.type;
+}
+
+function Section({
+  title,
+  rows,
+  empty,
+}: {
+  title: string;
+  rows: Row[] | null;
+  empty?: string;
+}) {
+  return (
+    <section className="flex flex-col gap-2">
+      <h3 className="font-medium">{title}</h3>
+      {rows ? (
+        <dl className="grid grid-cols-[8rem_1fr] gap-x-4 gap-y-1 text-xs">
+          {rows.map(([label, value]) => (
+            <div key={label} className="contents">
+              <dt className="text-muted-foreground">{label}</dt>
+              <dd className="font-mono break-all tabular-nums">{fmt(value)}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : (
+        <p className="text-xs text-muted-foreground">{empty}</p>
+      )}
+    </section>
+  );
+}
+
+export function DebugSheet({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const { portalId, client, state } = usePortal();
+  const store = desktop(client);
+  const snap = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const [summary, setSummary] = useState<StatsSummary | null>(null);
+  const [info, setInfo] = useState(() => client.debugInfo());
+  const prev = useRef<RTCStatsReport | undefined>(undefined);
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    const read = async () => {
+      const report = await client.stats();
+      if (!alive) return;
+      setInfo(client.debugInfo());
+      setSummary(report ? summarizeStats(report, prev.current) : null);
+      prev.current = report ?? undefined;
+    };
+    void read();
+    const timer = setInterval(() => void read(), REFRESH_MS);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      prev.current = undefined;
+    };
+  }, [open, client]);
+
+  const display = snap.displays.find((d) => d.id === snap.displayId);
+  const net = summary?.network;
+  const video = summary?.video;
+
+  const connection: Row[] = [
+    ["Portal", portalId],
+    ["Controller", info.controllerId],
+    ["Web", WEB_VERSION],
+    ["Host", state.hostVersion],
+    ["Host OS", state.hostOs],
+    ["Protocol", `${PROTOCOL_MAJOR}.${PROTOCOL_MINOR}`],
+    ["Access", accessName(state.access)],
+    ["Capabilities", state.capabilities.map(capabilityName).join(", ")],
+    ["RTC", state.rtc],
+    ["PeerConnection", info.connectionState],
+    ["ICE", info.iceConnectionState],
+    ["Signaling", info.signaling],
+  ];
+  const network: Row[] | null = net
+    ? [
+        ["Route", state.route],
+        ["Local", candidateText(net.local)],
+        ["Remote", candidateText(net.remote)],
+        ["RTT", fmt(net.rttMs, 1, "ms")],
+        [
+          "Received",
+          fmt(net.bytesReceived && net.bytesReceived / 1e6, 1, "MB"),
+        ],
+      ]
+    : null;
+  const videoRows: Row[] | null = video
+    ? [
+        ["Codec", video.mimeType],
+        ["Payload type", video.payloadType],
+        ["fmtp", video.sdpFmtpLine],
+        ["Decoder", video.decoderImplementation],
+        ["Power efficient", video.powerEfficientDecoder],
+        [
+          "Resolution",
+          video.width && video.height
+            ? `${video.width}×${video.height}`
+            : undefined,
+        ],
+        ["FPS", fmt(video.fps, 1)],
+        ["Bitrate", mbps(video.bitrate)],
+        ["Frames decoded", video.framesDecoded],
+        ["Frames dropped", video.framesDropped],
+        ["Key frames", video.keyFramesDecoded],
+        ["Packets received", video.packetsReceived],
+        ["Packets lost", video.packetsLost],
+        ["Jitter", fmt(video.jitterMs, 1, "ms")],
+        ["Jitter buffer", fmt(video.jitterBufferDelayMs, 1, "ms")],
+        ["Decode time", fmt(video.decodeTimeMs, 2, "ms")],
+        ["NACK", video.nackCount],
+        ["PLI", video.pliCount],
+        ["FIR", video.firCount],
+        ["Freezes", video.freezeCount],
+        ["Freeze time", fmt(video.totalFreezesDuration, 1, "s")],
+      ]
+    : null;
+  const desktopRows: Row[] = [
+    [
+      "Display",
+      display
+        ? `${display.name} (${display.width}×${display.height})`
+        : snap.displayId,
+    ],
+    ["Quality", Quality[snap.quality]],
+    ["Codec preference", snap.codecPreference],
+    ["AV1 decode", snap.av1],
+  ];
+
+  const copy = async () => {
+    const data = {
+      time: new Date().toISOString(),
+      userAgent: navigator.userAgent,
+      connection: Object.fromEntries(connection),
+      network: net ?? null,
+      video: video ?? null,
+      desktop: Object.fromEntries(desktopRows),
+    };
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(data, null, 2));
+      toast.success(m.debug_copied());
+    } catch {
+      toast.error(m.debug_copy_failed());
+    }
+  };
+
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent className="sm:max-w-md">
+        <SheetHeader>
+          <SheetTitle>{m.debug_title()}</SheetTitle>
+        </SheetHeader>
+        <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-6">
+          <Section title={m.debug_connection()} rows={connection} />
+          <Section
+            title={m.debug_network()}
+            rows={network}
+            empty={m.debug_no_network()}
+          />
+          <Section
+            title={m.debug_video()}
+            rows={videoRows}
+            empty={m.debug_no_video()}
+          />
+          {snap.loaded && (
+            <Section title={m.debug_desktop()} rows={desktopRows} />
+          )}
+        </div>
+        <SheetFooter>
+          <Button variant="outline" onClick={() => void copy()}>
+            <CopyIcon />
+            {m.debug_copy()}
+          </Button>
+        </SheetFooter>
+      </SheetContent>
+    </Sheet>
+  );
+}

@@ -223,5 +223,15 @@
   "desktop_shortcut_close_window": "Close window",
   "desktop_shortcut_win_next": "Win + next key",
   "desktop_shortcut_win_cancel": "Cancel Win",
-  "desktop_shortcut_win_waiting": "Next key will include Win"
+  "desktop_shortcut_win_waiting": "Next key will include Win",
+  "debug_title": "Debug info",
+  "debug_connection": "Connection",
+  "debug_network": "Network",
+  "debug_video": "Video",
+  "debug_desktop": "Desktop",
+  "debug_no_video": "Not receiving video",
+  "debug_no_network": "No candidate pair selected yet",
+  "debug_copy": "Copy",
+  "debug_copied": "Debug info copied",
+  "debug_copy_failed": "Copy failed"
 }

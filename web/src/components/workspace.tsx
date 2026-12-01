@@ -8,13 +8,21 @@ import {
   TerminalIcon,
   WifiOffIcon,
 } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { toast } from "sonner";
+import { DebugSheet } from "@/components/debug-sheet";
 import { DriverRequestToasts } from "@/components/desktop-view";
 import { LanguageMenu } from "@/components/language-menu";
 import { type Admitted, usePortal } from "@/components/portal-context";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Empty,
   EmptyDescription,
@@ -37,6 +45,11 @@ import {
   SidebarTrigger,
 } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { accessName, capabilityName } from "@/lib/i18n";
 import { codecLabel } from "@/lib/portal/codecs";
 import { desktop } from "@/lib/portal/desktop";
@@ -61,26 +74,38 @@ export function viewAvailable(
   return capability === Capability.DESKTOP || state.access === AccessLevel.FULL;
 }
 
-// 连接方式；观看 Desktop 时附带当前的视频编码。
-function ConnectionBadge({ state }: { state: Admitted }) {
+// 连接方式；观看 Desktop 时附带当前的视频编码。点击打开调试信息。
+function ConnectionStatus({ state }: { state: Admitted }) {
   const { client } = usePortal();
   const store = desktop(client);
   const { codec } = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  if (state.rtc !== "connected") {
-    return (
-      <Badge variant="outline">
-        <Spinner />
-        {state.rtc === "reconnecting"
-          ? m.rtc_reconnecting()
-          : m.rtc_connecting()}
-      </Badge>
-    );
-  }
+  const [open, setOpen] = useState(false);
   return (
-    <Badge variant="outline">
-      {state.route === "relay" ? m.route_relay() : m.route_direct()}
-      {codec && ` · ${codecLabel(codec)}`}
-    </Badge>
+    <>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button variant="outline" size="xs" onClick={() => setOpen(true)} />
+          }
+        >
+          {state.rtc !== "connected" ? (
+            <>
+              <Spinner />
+              {state.rtc === "reconnecting"
+                ? m.rtc_reconnecting()
+                : m.rtc_connecting()}
+            </>
+          ) : (
+            <>
+              {state.route === "relay" ? m.route_relay() : m.route_direct()}
+              {codec && ` · ${codecLabel(codec)}`}
+            </>
+          )}
+        </TooltipTrigger>
+        <TooltipContent>{m.debug_title()}</TooltipContent>
+      </Tooltip>
+      <DebugSheet open={open} onOpenChange={setOpen} />
+    </>
   );
 }
 
@@ -168,7 +193,7 @@ export function Workspace({ children }: { children: ReactNode }) {
             {current ? capabilityName(current.capability) : null}
           </h1>
           <div className="ml-auto flex items-center gap-2">
-            <ConnectionBadge state={state} />
+            <ConnectionStatus state={state} />
             <Badge variant="secondary">{accessName(state.access)}</Badge>
             <LanguageMenu />
           </div>

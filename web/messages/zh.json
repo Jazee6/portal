@@ -223,5 +223,15 @@
   "desktop_shortcut_close_window": "关闭窗口",
   "desktop_shortcut_win_next": "Win + 下一个按键",
   "desktop_shortcut_win_cancel": "取消 Win",
-  "desktop_shortcut_win_waiting": "下一个按键会带上 Win"
+  "desktop_shortcut_win_waiting": "下一个按键会带上 Win",
+  "debug_title": "调试信息",
+  "debug_connection": "连接",
+  "debug_network": "网络",
+  "debug_video": "视频",
+  "debug_desktop": "桌面",
+  "debug_no_video": "没有在接收视频",
+  "debug_no_network": "尚未选定候选对",
+  "debug_copy": "复制",
+  "debug_copied": "已复制调试信息",
+  "debug_copy_failed": "复制失败"
 }
