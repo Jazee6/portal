@@ -28,6 +28,8 @@ const (
 	NoticeJoinPaused
 	// NoticeDriverRequested：有 Controller 申请输入权。
 	NoticeDriverRequested
+	// NoticeAV1Fallback：AV1 编码器打不开或运行中出错，之后只用 H.264（见 Notice.Err）。
+	NoticeAV1Fallback
 	NoticeError
 )
 

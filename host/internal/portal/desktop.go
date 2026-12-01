@@ -252,6 +252,10 @@ func (p *Portal) handleDesktop(c *controller, id uint32, req any) *portalv1.Cont
 		}
 		p.setDriver(t)
 		return ack
+	case *portalv1.ControlRequest_SetVideoCodecs:
+		c.av1 = slices.Contains(r.SetVideoCodecs.GetCodecs(), portalv1.VideoCodec_VIDEO_CODEC_AV1)
+		p.syncAV1(c)
+		return ack
 	case *portalv1.ControlRequest_SetQuality:
 		if !p.isDriver(c) {
 			return controlError(id, portalv1.ErrorCode_ERROR_CODE_PERMISSION_DENIED, "")
@@ -267,6 +271,14 @@ func (p *Portal) handleDesktop(c *controller, id uint32, req any) *portalv1.Cont
 		return ack
 	}
 	return controlError(id, portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unknown request")
+}
+
+// syncAV1 把 c 能否接收 AV1 交给 Hub：Controller 上报了愿意接收，并且 answer 中协商出了 AV1。
+func (p *Portal) syncAV1(c *controller) {
+	if c.peer == nil || c.peer.Video() == nil {
+		return
+	}
+	p.desktop.SetAV1(c.peer.Video(), c.av1 && c.peer.AV1())
 }
 
 func (p *Portal) displayList() (*portalv1.DisplayList, error) {

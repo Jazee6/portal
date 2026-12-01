@@ -90,7 +90,7 @@ func TestWinEncoders(t *testing.T) {
 	if err := loadMF(); err != nil {
 		t.Fatalf("Media Foundation: %v", err)
 	}
-	list := enumEncoders()
+	list := enumEncoders(CodecH264)
 	if len(list) == 0 {
 		t.Fatal("没有找到 H.264 编码器")
 	}
@@ -100,12 +100,12 @@ func TestWinEncoders(t *testing.T) {
 		var mu sync.Mutex
 		var samples []Sample
 		var outAt []time.Time
-		e, err := openEncoder(info, w, h, clearBitRate, func(s Sample) {
+		e, err := openEncoder(info, CodecH264, w, h, clearBitRate, func(s Sample) {
 			mu.Lock()
 			samples = append(samples, s)
 			outAt = append(outAt, time.Now())
 			mu.Unlock()
-		})
+		}, nil)
 		if err != nil {
 			t.Logf("✗ %s hardware=%v: 打开失败: %v", info.Name, info.Hardware, err)
 			continue
@@ -159,6 +159,67 @@ func TestWinEncoders(t *testing.T) {
 	}
 }
 
+// 硬件 AV1 编码器：第一帧与强制的关键帧都是关键帧，且带 sequence header。没有 AV1 编码器的机器跳过。
+func TestWinAV1Encoder(t *testing.T) {
+	defer comThread()()
+	if err := loadMF(); err != nil {
+		t.Fatalf("Media Foundation: %v", err)
+	}
+	list := enumEncoders(CodecAV1)
+	if len(list) == 0 {
+		t.Skip("没有硬件 AV1 编码器")
+	}
+	for _, info := range list {
+		const w, h = 1920, 1080
+		var mu sync.Mutex
+		var samples []Sample
+		var failed error
+		e, err := openEncoder(info, CodecAV1, w, h, clearBitRate, func(s Sample) {
+			mu.Lock()
+			samples = append(samples, s)
+			mu.Unlock()
+		}, func(err error) {
+			mu.Lock()
+			failed = err
+			mu.Unlock()
+		})
+		if err != nil {
+			t.Errorf("%s：打开失败：%v", info.Name, err)
+			continue
+		}
+		for i := range 60 {
+			e.Encode(syntheticFrame(w, h, i), i == 0 || i == 30)
+			time.Sleep(time.Second / 60)
+		}
+		time.Sleep(500 * time.Millisecond)
+		stats := e.stats()
+		e.Close()
+		mu.Lock()
+		keys, withSeq, size := 0, 0, 0
+		for _, s := range samples {
+			size += len(s.Data)
+			if s.Keyframe {
+				keys++
+				if av1HasOBU(s.Data, obuSequenceHeader) {
+					withSeq++
+				}
+			}
+		}
+		t.Logf("%s\n    samples=%d keyframes=%d (带 sequence header %d) bytes=%d fail=%v", stats, len(samples), keys, withSeq, size, failed)
+		switch {
+		case len(samples) == 0 || !samples[0].Keyframe:
+			t.Errorf("%s：第一帧应为关键帧", info.Name)
+		case keys < 2:
+			t.Errorf("%s：强制关键帧没有生效（%d 个关键帧）", info.Name, keys)
+		case withSeq != keys:
+			t.Errorf("%s：有关键帧没带 sequence header", info.Name)
+		case failed != nil:
+			t.Errorf("%s：编码出错：%v", info.Name, failed)
+		}
+		mu.Unlock()
+	}
+}
+
 func TestWinCapture(t *testing.T) {
 	src, err := NewSource()
 	if err != nil {
@@ -208,7 +269,7 @@ func captureOne(t *testing.T, src Source, d Display, cpu bool, base string) capt
 	}
 	defer func() { snapshotHook = nil }()
 	t0 := time.Now()
-	st, err := src.Open(d.ID, QualityClear, func(s Sample) {
+	st, err := src.Open(d.ID, StreamConfig{Quality: QualityClear, Codec: CodecH264}, func(s Sample) {
 		mu.Lock()
 		samples = append(samples, s)
 		times = append(times, time.Now())

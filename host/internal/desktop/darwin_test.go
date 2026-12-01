@@ -29,7 +29,7 @@ func TestCaptureDarwin(t *testing.T) {
 	var mu sync.Mutex
 	var data []byte
 	frames, keys := 0, 0
-	s, err := src.Open(ds[0].ID, QualityClear, func(smp Sample) {
+	s, err := src.Open(ds[0].ID, StreamConfig{Quality: QualityClear, Codec: CodecH264}, func(smp Sample) {
 		mu.Lock()
 		defer mu.Unlock()
 		data = append(data, smp.Data...)

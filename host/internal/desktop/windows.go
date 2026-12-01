@@ -3,6 +3,7 @@
 package desktop
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"sync"
@@ -127,6 +128,17 @@ type vpStream struct {
 
 type winSource struct{}
 
+var (
+	av1Once  sync.Once
+	av1Avail bool
+)
+
+// AV1 报告本机是否有硬件 AV1 编码器（第一次调用时探测）。
+func (winSource) AV1() bool {
+	av1Once.Do(func() { av1Avail = probeAV1() })
+	return av1Avail
+}
+
 // NewSource 返回本机的 Desktop 实现。没有 D3D11 或 Media Foundation（Windows N 版本）时返回 ErrUnsupported。
 func NewSource() (Source, error) {
 	if err := loadD3D(); err != nil {
@@ -214,7 +226,7 @@ var (
 
 type winStream struct {
 	display string
-	quality Quality
+	cfg     StreamConfig
 	out     func(Sample)
 	key     atomic.Bool
 	// wantRate、wantFPS 是 SetRate 要求的码率与帧率，由采集循环取用。
@@ -253,8 +265,8 @@ func (d *durations) add(v time.Duration) {
 	}
 }
 
-func (winSource) Open(displayID string, q Quality, out func(Sample)) (Stream, error) {
-	s := &winStream{display: displayID, quality: q, out: out, start: make(chan struct{}), quit: make(chan struct{}), done: make(chan struct{})}
+func (winSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Stream, error) {
+	s := &winStream{display: displayID, cfg: cfg, out: out, start: make(chan struct{}), quit: make(chan struct{}), done: make(chan struct{})}
 	s.wantFPS.Store(maxFPS)
 	ready := make(chan error, 1)
 	go s.run(ready)
@@ -319,7 +331,7 @@ func (s *winStream) run(ready chan<- error) {
 	defer comThread()()
 	c := &capture{}
 	defer c.teardown()
-	if err := c.setup(s.display, s.quality, s.emit); err != nil {
+	if err := c.setup(s.display, s.cfg, s.emit); err != nil {
 		ready <- err
 		return
 	}
@@ -407,8 +419,10 @@ func (s *winStream) noteSetup(c *capture) {
 }
 
 // rebuild 在采集失效（分辨率变化、桌面切换、安全桌面）后按退避重建整条管线，直到成功或关闭。
+// AV1 编码器重建时打不开，就通知 Hub（之后由 Hub 关掉这一路、改用 H.264 打开）。
 func (s *winStream) rebuild(c *capture) bool {
 	delay := 100 * time.Millisecond
+	failed := false
 	for {
 		c.teardown()
 		*c = capture{}
@@ -417,7 +431,7 @@ func (s *winStream) rebuild(c *capture) bool {
 			return false
 		case <-time.After(delay):
 		}
-		err := c.setup(s.display, s.quality, s.emit)
+		err := c.setup(s.display, s.cfg, s.emit)
 		s.mu.Lock()
 		s.diag.Rebuilds++
 		s.mu.Unlock()
@@ -426,11 +440,15 @@ func (s *winStream) rebuild(c *capture) bool {
 			return true
 		}
 		s.setErr(err)
+		if s.cfg.Codec == CodecAV1 && errors.Is(err, errNoEncoder) && !failed && s.cfg.Fail != nil {
+			failed = true
+			s.cfg.Fail(err)
+		}
 		delay = min(delay*2, 2*time.Second)
 	}
 }
 
-func (c *capture) setup(display string, q Quality, out func(Sample)) error {
+func (c *capture) setup(display string, cfg StreamConfig, out func(Sample)) error {
 	adapter, output, err := findOutput(display)
 	if err != nil {
 		return err
@@ -458,7 +476,7 @@ func (c *capture) setup(display string, q Quality, out func(Sample)) error {
 	var dd outduplDesc
 	vcall(c.dup, dupGetDesc, uintptr(unsafe.Pointer(&dd)))
 	c.w, c.h = int(dd.Width), int(dd.Height)
-	c.ow, c.oh, c.bitRate = encodeSize(q, c.w, c.h)
+	c.ow, c.oh, c.bitRate = encodeSize(cfg.Quality, c.w, c.h)
 	if c.ow == 0 || c.oh == 0 {
 		return fmt.Errorf("desktop: bad display size %dx%d", c.w, c.h)
 	}
@@ -497,7 +515,8 @@ func (c *capture) setup(display string, q Quality, out func(Sample)) error {
 	}
 	c.clean = make([]byte, c.ow*c.oh*3/2)
 	c.work = make([]byte, len(c.clean))
-	c.enc, err = newEncoder(c.ow, c.oh, c.bitRate, encoderPrefer, out)
+	codec := cmp.Or(cfg.Codec, CodecH264)
+	c.enc, err = newEncoder(codec, c.ow, c.oh, c.bitRate, encoderPrefer, out, cfg.Fail)
 	return err
 }
 

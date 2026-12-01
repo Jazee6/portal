@@ -51,6 +51,8 @@ type controller struct {
 	route rtc.Route
 	// watching 是正在观看的显示器，空表示没有。
 	watching string
+	// av1 表示 Controller 上报愿意接收 AV1（SetVideoCodecs）。
+	av1 bool
 }
 
 // maxDisplayName 是显示名的最大字符数。

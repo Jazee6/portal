@@ -15,7 +15,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Media Foundation H.264 编码：优先硬件 MFT（通常是异步的），不可用时回落到微软的软件编码器。输入是系统内存中的 NV12。
+// Media Foundation 编码。H.264 优先硬件 MFT（通常是异步的），不可用时回落到微软的软件编码器；AV1 只用硬件 MFT（见 ADR-0008）。
+// 输入是系统内存中的 NV12。
 
 const (
 	mftEnumFlagSyncMFT       = 0x01
@@ -27,26 +28,31 @@ const (
 	mftOutputStreamProvidesSamples = 0x100
 	mftOutputStreamCanProvide      = 0x200
 
-	meTransformNeedInput   = 601
-	meTransformHaveOutput  = 602
-	mfVideoInterlaceProgr  = 2
-	mfVideoTransferBT709   = 1
-	mfNominalRange16235    = 2
-	mfVideoPrimariesBT709  = 2
-	mfVideoTransFunc709    = 5
-	h264ProfileConstrained = 256
-	h264ProfileBaseline    = 66
-	vtBool                 = 11
-	vtUI4                  = 19
-	rateControlCBR         = 0
-	gopFrames              = maxFPS * 10
-	frameDuration100ns     = 10_000_000 / maxFPS
-	encoderShutdownWait    = 2 * time.Second
+	meError                 = 1
+	meTransformNeedInput    = 601
+	meTransformHaveOutput   = 602
+	mfVideoInterlaceProgr   = 2
+	mfVideoTransferBT709    = 1
+	mfNominalRange16235     = 2
+	mfVideoPrimariesBT709   = 2
+	mfVideoTransFunc709     = 5
+	h264ProfileConstrained  = 256
+	h264ProfileBaseline     = 66
+	vtBool                  = 11
+	vtUI4                   = 19
+	rateControlCBR          = 0
+	scenarioDisplayRemoting = 1 // eAVScenarioInfo_DisplayRemoting：启用屏幕内容工具
+	// av1FailAfter 是 AV1 编码器连续出错多少次后放弃，交给 Hub 改用 H.264。
+	av1FailAfter        = 5
+	gopFrames           = maxFPS * 10
+	frameDuration100ns  = 10_000_000 / maxFPS
+	encoderShutdownWait = 2 * time.Second
 )
 
 // IMFAttributes / IMFMediaType 的方法序号。
 const (
 	attrGetUINT32          = 7
+	attrGetGUID            = 10
 	attrGetAllocatedString = 13
 	attrGetBlobSize        = 14
 	attrGetBlob            = 15
@@ -96,12 +102,17 @@ type encoderInfo struct {
 	act      com
 }
 
-// enumEncoders 列出 NV12 → H.264 的编码器（硬件在前），调用方负责 release。
-func enumEncoders() []encoderInfo {
+// enumEncoders 列出 NV12 → codec 的编码器（硬件在前），调用方负责 release。AV1 只列硬件编码器，并跳过 Intel 的 hybrid AV1 MFT。
+func enumEncoders(codec Codec) []encoderInfo {
 	in := regTypeInfo{mfMediaTypeVideo, mfVideoFormatNV12}
 	out := regTypeInfo{mfMediaTypeVideo, mfVideoFormatH264}
+	kinds := []bool{true, false}
+	if codec == CodecAV1 {
+		out.Sub = mfVideoFormatAV1
+		kinds = []bool{true}
+	}
 	var list []encoderInfo
-	for _, hw := range []bool{true, false} {
+	for _, hw := range kinds {
 		flags := uintptr(mftEnumFlagSyncMFT | mftEnumFlagSortAndFilter)
 		if hw {
 			flags = mftEnumFlagHardware | mftEnumFlagSortAndFilter
@@ -121,11 +132,35 @@ func enumEncoders() []encoderInfo {
 			continue
 		}
 		for _, a := range unsafe.Slice((*com)(cPtr(arr)), n) {
+			if codec == CodecAV1 && intelHybridAV1(a) {
+				a.release()
+				continue
+			}
 			list = append(list, encoderInfo{Name: attrString(a, &mftFriendlyName), Hardware: hw, act: a})
 		}
 		_, _, _ = procCoTaskMemFree.Call(arr)
 	}
 	return list
+}
+
+// intelHybridAV1 报告 MFT 是否为 Intel 的 hybrid AV1 编码器：Chromium 因为它不稳定而跳过（按 CLSID 识别，
+// 见 media_foundation_video_encode_accelerator_win.cc 的 kIntelAV1HybridEncoderCLSID）。未在真机上验证。
+func intelHybridAV1(act com) bool {
+	var clsid windows.GUID
+	if check("GetGUID", vcall(act, attrGetGUID, uintptr(unsafe.Pointer(&mftTransformCLSID)), uintptr(unsafe.Pointer(&clsid)))) != nil {
+		return false
+	}
+	return clsid == clsidIntelHybridAV1
+}
+
+// probeAV1 报告本机是否有可用的硬件 AV1 编码器（只看是否列得出来，打开失败由 Hub 回落）。
+func probeAV1() bool {
+	defer comThread()()
+	list := enumEncoders(CodecAV1)
+	for _, info := range list {
+		info.act.release()
+	}
+	return len(list) > 0
 }
 
 func attrString(attrs com, key *windows.GUID) string {
@@ -153,6 +188,8 @@ func setGUID(attrs com, key, v *windows.GUID) error {
 // mfEncoder 是一个打开的 MFT 编码器。
 type mfEncoder struct {
 	info     encoderInfo
+	kind     Codec
+	fail     func(error)
 	async    bool
 	w, h     int
 	bitRate  int
@@ -171,14 +208,21 @@ type mfEncoder struct {
 	pending    com
 	pendingKey bool
 	closed     bool
+	// errRun 是连续出错的次数，出帧后清零；failed：已经调用过 fail。
+	errRun int
+	failed bool
 	// 诊断计数。
 	inputs, outputs int
 	lastErr         error
 }
 
+// errNoEncoder 表示没有能用的编码器。
+var errNoEncoder = errors.New("desktop: no usable encoder")
+
 // newEncoder 依次尝试各个编码器，返回第一个能按要求配置的。prefer 非空时只用名字包含它的编码器（诊断用）。
-func newEncoder(w, h, bitRate int, prefer string, out func(Sample)) (*mfEncoder, error) {
-	list := enumEncoders()
+// fail 在 AV1 编码器运行中持续出错时调用一次（H.264 不调用），可以为 nil。
+func newEncoder(codec Codec, w, h, bitRate int, prefer string, out func(Sample), fail func(error)) (*mfEncoder, error) {
+	list := enumEncoders(codec)
 	var errs []string
 	var enc *mfEncoder
 	for _, info := range list {
@@ -186,7 +230,7 @@ func newEncoder(w, h, bitRate int, prefer string, out func(Sample)) (*mfEncoder,
 			info.act.release()
 			continue
 		}
-		e, err := openEncoder(info, w, h, bitRate, out)
+		e, err := openEncoder(info, codec, w, h, bitRate, out, fail)
 		if err != nil {
 			// openEncoder 失败时已经释放了 info.act。
 			errs = append(errs, fmt.Sprintf("%s: %v", info.Name, err))
@@ -196,15 +240,15 @@ func newEncoder(w, h, bitRate int, prefer string, out func(Sample)) (*mfEncoder,
 	}
 	if enc == nil {
 		if len(list) == 0 {
-			return nil, errors.New("desktop: no H.264 encoder")
+			return nil, fmt.Errorf("%w: no %s encoder", errNoEncoder, codec)
 		}
-		return nil, fmt.Errorf("desktop: no usable H.264 encoder (%s)", strings.Join(errs, "; "))
+		return nil, fmt.Errorf("%w: %s (%s)", errNoEncoder, codec, strings.Join(errs, "; "))
 	}
 	return enc, nil
 }
 
-func openEncoder(info encoderInfo, w, h, bitRate int, out func(Sample)) (e *mfEncoder, err error) {
-	e = &mfEncoder{info: info, w: w, h: h, bitRate: bitRate, out: out, start: time.Now(), done: make(chan struct{})}
+func openEncoder(info encoderInfo, codec Codec, w, h, bitRate int, out func(Sample), fail func(error)) (e *mfEncoder, err error) {
+	e = &mfEncoder{info: info, kind: codec, fail: fail, w: w, h: h, bitRate: bitRate, out: out, start: time.Now(), done: make(chan struct{})}
 	defer func() {
 		if err != nil {
 			e.release()
@@ -229,6 +273,9 @@ func openEncoder(info encoderInfo, w, h, bitRate int, out func(Sample)) (e *mfEn
 	e.setCodec(&codecGOPSize, vtUI4, gopFrames)
 	e.setCodec(&codecBPictureCount, vtUI4, 0)
 	e.setCodec(&codecLowLatency, vtBool, 0xffff)
+	if codec == CodecAV1 {
+		e.setCodec(&codecScenarioInfo, vtUI4, scenarioDisplayRemoting)
+	}
 
 	if err = e.setOutputType(); err != nil {
 		return e, err
@@ -294,8 +341,21 @@ func (e *mfEncoder) commonType(t com) {
 	_ = setUINT32(t, &mfMTTransferFunction, mfVideoTransFunc709)
 }
 
-// setOutputType 设置 H.264 输出：优先 Constrained Baseline（与 SDP 的 profile-level-id 42e01f 一致），不支持时用 Baseline。
+// setOutputType 设置输出。H.264 优先 Constrained Baseline（与 SDP 的 profile-level-id 42e01f 一致），不支持时用 Baseline；
+// AV1 不指定 profile，硬件编码器默认 Main（8 bit 4:2:0）。
 func (e *mfEncoder) setOutputType() error {
+	if e.kind == CodecAV1 {
+		t, err := newMediaType()
+		if err != nil {
+			return err
+		}
+		e.commonType(t)
+		_ = setGUID(t, &mfMTSubtype, &mfVideoFormatAV1)
+		_ = setUINT32(t, &mfMTAvgBitrate, uint32(e.bitRate))
+		err = check("SetOutputType", vcall(e.mft, mftSetOutputType, 0, uintptr(t), 0))
+		t.release()
+		return err
+	}
 	var err error
 	for _, profile := range []uint32{h264ProfileConstrained, h264ProfileBaseline} {
 		var t com
@@ -378,7 +438,7 @@ func (e *mfEncoder) Encode(frame []byte, key bool) {
 	s, err := e.newSample(frame)
 	if err != nil {
 		e.mu.Lock()
-		e.lastErr = err
+		e.errLocked(err)
 		e.mu.Unlock()
 		return
 	}
@@ -415,7 +475,7 @@ func (e *mfEncoder) feedLocked() {
 	e.pending.release()
 	e.pending, e.pendingKey = 0, false
 	if err != nil {
-		e.lastErr = err
+		e.errLocked(err)
 		return
 	}
 	e.inputs++
@@ -428,7 +488,7 @@ func (e *mfEncoder) outputLocked() bool {
 	if !e.provides {
 		var err error
 		if s, err = emptySample(e.outSize); err != nil {
-			e.lastErr = err
+			e.errLocked(err)
 			return false
 		}
 	}
@@ -451,15 +511,31 @@ func (e *mfEncoder) outputLocked() bool {
 		return false
 	case int32(r) < 0:
 		s.release()
-		e.lastErr = &hrError{"ProcessOutput", uint32(r)}
+		e.errLocked(&hrError{"ProcessOutput", uint32(r)})
 		return false
 	}
 	data := sampleBytes(db.Sample)
+	// MFSampleExtension_CleanPoint 标记关键帧；不是所有编码器都设置。
+	var clean uint32
+	if check("GetUINT32", vcall(db.Sample, attrGetUINT32, uintptr(unsafe.Pointer(&mfSampleCleanPoint)), uintptr(unsafe.Pointer(&clean)))) != nil {
+		clean = 0
+	}
 	db.Sample.release()
 	if len(data) > 0 {
-		e.emitLocked(data)
+		e.errRun = 0
+		e.emitLocked(data, clean != 0)
 	}
 	return true
+}
+
+// errLocked 记下错误。AV1 编码器连续出错 av1FailAfter 次时调用一次 fail，由 Hub 改用 H.264。
+func (e *mfEncoder) errLocked(err error) {
+	e.lastErr = err
+	e.errRun++
+	if e.kind == CodecAV1 && e.fail != nil && !e.failed && e.errRun >= av1FailAfter {
+		e.failed = true
+		go e.fail(err)
+	}
 }
 
 func emptySample(size uint32) (com, error) {
@@ -495,8 +571,32 @@ func sampleBytes(s com) []byte {
 	return slices.Clone(unsafe.Slice((*byte)(cPtr(p)), cur))
 }
 
-// emitLocked 输出 Annex B：关键帧前缺少 SPS / PPS 时，从输出类型的序列头补上。
-func (e *mfEncoder) emitLocked(data []byte) {
+// emitLocked 输出一帧。clean 是编码器的 CleanPoint 标记。
+func (e *mfEncoder) emitLocked(data []byte, clean bool) {
+	if e.kind == CodecAV1 {
+		e.emitAV1Locked(data, clean)
+		return
+	}
+	e.emitH264Locked(data)
+}
+
+// emitAV1Locked 输出 AV1：每个关键帧前都带 sequence header。码流里带了就记下来，没带时补上（来自码流或输出类型的序列头）。
+func (e *mfEncoder) emitAV1Locked(data []byte, clean bool) {
+	e.outputs++
+	key := clean || av1Keyframe(data)
+	if av1HasOBU(data, obuSequenceHeader) {
+		e.seqHeader = av1SequenceHeader(data)
+	} else if key {
+		if e.seqHeader == nil {
+			e.seqHeader = av1SequenceHeader(e.sequenceHeader())
+		}
+		data = append(slices.Clone(e.seqHeader), data...)
+	}
+	e.out(Sample{Data: data, Keyframe: key})
+}
+
+// emitH264Locked 输出 Annex B：关键帧前缺少 SPS / PPS 时，从输出类型的序列头补上。
+func (e *mfEncoder) emitH264Locked(data []byte) {
 	e.outputs++
 	key := isKeyframe(data)
 	if key && !slices.Contains(nalTypes(data), nalSPS) {
@@ -543,6 +643,8 @@ func (e *mfEncoder) eventLoop() {
 			return
 		}
 		switch typ {
+		case meError:
+			e.errLocked(errors.New("desktop: encoder reported MEError"))
 		case meTransformNeedInput:
 			e.need++
 			e.feedLocked()
@@ -565,7 +667,7 @@ func (e *mfEncoder) stats() string {
 	if e.async {
 		mode = "async"
 	}
-	s := fmt.Sprintf("%s (%s, %s) %dx%d inputs=%d outputs=%d", e.info.Name, kind, mode, e.w, e.h, e.inputs, e.outputs)
+	s := fmt.Sprintf("%s %s (%s, %s) %dx%d inputs=%d outputs=%d", e.kind, e.info.Name, kind, mode, e.w, e.h, e.inputs, e.outputs)
 	if e.lastErr != nil {
 		s += " lastErr=" + e.lastErr.Error()
 	}

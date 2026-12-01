@@ -37,6 +37,7 @@
   "notice.beaconOnline": "Connected to Beacon",
   "notice.beaconOffline": "Lost connection to Beacon, reconnecting…",
   "notice.error": "Error: {{.Err}}",
+  "notice.av1Fallback": "AV1 encoding failed; switched to H.264: {{.Err}}",
   "approval.title": "Approval request",
   "approval.name": "Name",
   "approval.location": "Location",

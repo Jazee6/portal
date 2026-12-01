@@ -14,6 +14,9 @@ import (
 
 // fakeSource 每 20 ms 输出一帧假的 H.264，记录打开次数与关键帧请求。
 type fakeSource struct {
+	// av1 为 true 时假装有硬件 AV1 编码器；codecs 记录每次打开的编码。
+	av1       atomic.Bool
+	codecs    []desktop.Codec
 	opens     atomic.Int32
 	keyframes atomic.Int32
 	mu        sync.Mutex
@@ -31,9 +34,12 @@ type fakeStream struct {
 	key  atomic.Bool
 }
 
-func (f *fakeSource) Open(id string, _ desktop.Quality, out func(desktop.Sample)) (desktop.Stream, error) {
+func (f *fakeSource) AV1() bool { return f.av1.Load() }
+
+func (f *fakeSource) Open(id string, cfg desktop.StreamConfig, out func(desktop.Sample)) (desktop.Stream, error) {
 	f.opens.Add(1)
 	f.mu.Lock()
+	f.codecs = append(f.codecs, cfg.Codec)
 	f.open++
 	f.mu.Unlock()
 	s := &fakeStream{f: f, stop: make(chan struct{})}
@@ -350,4 +356,67 @@ func TestSetQuality(t *testing.T) {
 	waitFor(t, "按新画质重新采集", func() bool { return src.opens.Load() == 2 && src.openCount() == 1 })
 	before := a.rtp.Load()
 	waitFor(t, "重新采集后继续收到 RTP", func() bool { return a.rtp.Load() > before+5 })
+}
+
+func (f *fakeSource) lastCodec() desktop.Codec {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.codecs) == 0 {
+		return ""
+	}
+	return f.codecs[len(f.codecs)-1]
+}
+
+func setCodecs(t *testing.T, s *sim, codecs ...portalv1.VideoCodec) {
+	t.Helper()
+	if r := s.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_SetVideoCodecs{SetVideoCodecs: &portalv1.SetVideoCodecs{Codecs: codecs}}}); r.GetAck() == nil {
+		t.Fatalf("SetVideoCodecs: %v", r)
+	}
+}
+
+// 显示器的所有观看者都上报能接收 AV1 时用 AV1；没有上报的观看者（旧版网页）进入时整路改用 H.264，离开后切回。
+func TestDesktopAV1(t *testing.T) {
+	h, src := startDesktop(t, nil)
+	src.av1.Store(true)
+	a := h.connected("Alice")
+	setCodecs(t, a, portalv1.VideoCodec_VIDEO_CODEC_AV1)
+	watch(t, a, "1")
+	waitFor(t, "按 AV1 打开", func() bool { return src.lastCodec() == desktop.CodecAV1 })
+	waitFor(t, "收到视频 RTP", func() bool { return a.rtp.Load() > 5 })
+
+	b := h.connected("Bob")
+	watch(t, b, "1")
+	waitFor(t, "Bob 进入后改用 H.264", func() bool { return src.lastCodec() == desktop.CodecH264 })
+	before := b.rtp.Load()
+	waitFor(t, "Bob 收到视频 RTP", func() bool { return b.rtp.Load() > before+5 })
+
+	_ = b.pc.Close()
+	waitFor(t, "Bob 离开后切回 AV1", func() bool { return src.lastCodec() == desktop.CodecAV1 })
+	// 选“仅 H.264”时重新上报，不再列出 AV1。
+	setCodecs(t, a)
+	waitFor(t, "仅 H.264", func() bool { return src.lastCodec() == desktop.CodecH264 })
+}
+
+// 浏览器的 answer 里没有 AV1 时，即使上报了 AV1 也只用 H.264。
+func TestDesktopAV1NotNegotiated(t *testing.T) {
+	h, src := startDesktop(t, nil)
+	src.av1.Store(true)
+	m := &webrtc.MediaEngine{}
+	if err := m.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"},
+		PayloadType:        106,
+	}, webrtc.RTPCodecTypeVideo); err != nil {
+		t.Fatal(err)
+	}
+	s := h.hub.connect()
+	s.api = webrtc.NewAPI(webrtc.WithMediaEngine(m))
+	s.enter(h.link(), "Alice")
+	s.connectRTC()
+	h.wait("P2P 已连接", func(v View) bool { return len(v.Controllers) == 1 && v.Controllers[0].Connected })
+	setCodecs(t, s, portalv1.VideoCodec_VIDEO_CODEC_AV1)
+	watch(t, s, "1")
+	waitFor(t, "收到视频 RTP", func() bool { return s.rtp.Load() > 5 })
+	if c := src.lastCodec(); c != desktop.CodecH264 {
+		t.Fatalf("没有协商出 AV1 时应用 H.264，实际 %q", c)
+	}
 }

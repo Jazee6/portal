@@ -131,6 +131,9 @@ func New(cfg Config) *Portal {
 	p.files = files.New(files.Options{FS: cfg.FS})
 	if cfg.Desktop != nil {
 		p.desktop = desktop.NewHub(cfg.Desktop)
+		p.desktop.OnFallback(func(err error) {
+			p.post(func() { p.publish(&Notice{Kind: NoticeAV1Fallback, Err: err}) })
+		})
 		if cfg.Input != nil {
 			p.input.queue = make(chan func(desktop.Input), inputQueueSize)
 		}
@@ -349,6 +352,9 @@ func (p *Portal) remove(id string) *controller {
 	}
 	if p.desktop != nil {
 		p.unwatch(c)
+		if c.peer != nil && c.peer.Video() != nil {
+			p.desktop.SetAV1(c.peer.Video(), false)
+		}
 	}
 	p.dropClip(c)
 	if c.peer != nil {

@@ -12,6 +12,9 @@ import (
 
 // flakySource 前 fails 次打开失败，之后每次 Keyframe 输出一帧关键帧。
 type flakySource struct {
+	// av1 为 true 时假装有硬件 AV1 编码器；av1Fails 是 AV1 打开失败的次数。
+	av1      bool
+	av1Fails atomic.Int32
 	// entered 在进入 Open 时递增（在等待 block 之前）。
 	entered atomic.Int32
 	fails   atomic.Int32
@@ -24,7 +27,7 @@ func (f *flakySource) Displays() ([]Display, error) {
 	return []Display{{ID: "1", Width: 2560, Height: 1600}}, nil
 }
 
-func (f *flakySource) Open(_ string, q Quality, out func(Sample)) (Stream, error) {
+func (f *flakySource) Open(_ string, cfg StreamConfig, out func(Sample)) (Stream, error) {
 	f.entered.Add(1)
 	if f.block != nil {
 		<-f.block
@@ -33,14 +36,21 @@ func (f *flakySource) Open(_ string, q Quality, out func(Sample)) (Stream, error
 	if f.fails.Add(-1) >= 0 {
 		return nil, errors.New("boom")
 	}
-	s := &flakyStream{out: out, quality: q}
+	if cfg.Codec == CodecAV1 && f.av1Fails.Add(-1) >= 0 {
+		return nil, errors.New("no AV1 encoder")
+	}
+	s := &flakyStream{out: out, quality: cfg.Quality, codec: cfg.Codec, fail: cfg.Fail}
 	f.last.Store(s)
 	return s, nil
 }
 
+func (f *flakySource) AV1() bool { return f.av1 }
+
 type flakyStream struct {
 	out     func(Sample)
 	quality Quality
+	codec   Codec
+	fail    func(error)
 	closed  atomic.Bool
 	rate    atomic.Int64
 	fps     atomic.Int32
@@ -54,15 +64,24 @@ func (s *flakyStream) SetRate(bitRate, fps int) {
 func (s *flakyStream) Close() { s.closed.Store(true) }
 
 type countWriter struct {
-	mu sync.Mutex
-	n  int
+	mu   sync.Mutex
+	n    int
+	mime string
 }
 
-func (w *countWriter) WriteSample(media.Sample) error {
+func (w *countWriter) WriteFrame(mime string, _ media.Sample) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.n++
+	w.mime = mime
 	return nil
+}
+
+// lastMime 返回最近一帧的编码。
+func (w *countWriter) lastMime() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.mime
 }
 
 func (w *countWriter) count() int {
@@ -219,4 +238,117 @@ func TestHubKeyframeDuringReopen(t *testing.T) {
 		s := src.last.Load()
 		return s.quality == QualitySmooth && w.count() > 1
 	})
+}
+
+// receives 等到 w 收到编码为 c 的帧：每次检查前请求一次关键帧，fake 只在关键帧时出帧。
+func receives(t *testing.T, h *Hub, src *flakySource, w *countWriter, c Codec) {
+	t.Helper()
+	eventually(t, "收到 "+string(c)+" 的帧", func() bool {
+		if s := src.last.Load(); s != nil && !s.closed.Load() && s.codec == c {
+			s.Keyframe()
+		}
+		return w.lastMime() == string(c)
+	})
+	_ = h
+}
+
+// 所有观看者都能接收 AV1 时用 AV1；不支持的观看者进入时整路改用 H.264，离开后切回 AV1。
+func TestHubAV1FollowsViewers(t *testing.T) {
+	src := &flakySource{av1: true}
+	h := NewHub(src)
+	defer h.Close()
+	a, b := &countWriter{}, &countWriter{}
+	h.SetAV1(a, true)
+	if err := h.Attach("1", a); err != nil {
+		t.Fatal(err)
+	}
+	receives(t, h, src, a, CodecAV1)
+	if c := h.Codec("1"); c != CodecAV1 {
+		t.Fatalf("编码应为 AV1，实际 %q", c)
+	}
+	if err := h.Attach("1", b); err != nil {
+		t.Fatal(err)
+	}
+	receives(t, h, src, a, CodecH264)
+	receives(t, h, src, b, CodecH264)
+	h.Detach("1", b)
+	receives(t, h, src, a, CodecAV1)
+	// 选“仅 H.264”：整路回到 H.264。
+	h.SetAV1(a, false)
+	receives(t, h, src, a, CodecH264)
+}
+
+// Host 没有硬件 AV1 编码器时，观看者都支持也只用 H.264。
+func TestHubAV1NeedsEncoder(t *testing.T) {
+	src := &flakySource{}
+	h := NewHub(src)
+	defer h.Close()
+	w := &countWriter{}
+	h.SetAV1(w, true)
+	if err := h.Attach("1", w); err != nil {
+		t.Fatal(err)
+	}
+	receives(t, h, src, w, CodecH264)
+	if n := src.opens.Load(); n != 1 {
+		t.Fatalf("应只打开 1 次，实际 %d", n)
+	}
+}
+
+// AV1 编码器打不开：马上改用 H.264 打开，通知一次，之后不再尝试 AV1。
+func TestHubAV1OpenFallback(t *testing.T) {
+	src := &flakySource{av1: true}
+	src.av1Fails.Store(1)
+	h := NewHub(src)
+	defer h.Close()
+	var fallbacks atomic.Int32
+	h.OnFallback(func(error) { fallbacks.Add(1) })
+	w := &countWriter{}
+	h.SetAV1(w, true)
+	if err := h.Attach("1", w); err != nil {
+		t.Fatal(err)
+	}
+	receives(t, h, src, w, CodecH264)
+	eventually(t, "通知回落", func() bool { return fallbacks.Load() == 1 })
+	// 新观看者进入、偏好变化都不会再打开 AV1。
+	h.SetAV1(w, false)
+	h.SetAV1(w, true)
+	other := &countWriter{}
+	h.SetAV1(other, true)
+	if err := h.Attach("1", other); err != nil {
+		t.Fatal(err)
+	}
+	receives(t, h, src, other, CodecH264)
+	if c := h.Codec("1"); c != CodecH264 {
+		t.Fatalf("编码应为 H.264，实际 %q", c)
+	}
+	if fallbacks.Load() != 1 {
+		t.Fatalf("应只通知一次，实际 %d", fallbacks.Load())
+	}
+}
+
+// AV1 编码器运行中出错：关掉这一路，改用 H.264 重新打开。旧采集之后的 Fail 不再起作用。
+func TestHubAV1RuntimeFallback(t *testing.T) {
+	src := &flakySource{av1: true}
+	h := NewHub(src)
+	defer h.Close()
+	var fallbacks atomic.Int32
+	h.OnFallback(func(error) { fallbacks.Add(1) })
+	w := &countWriter{}
+	h.SetAV1(w, true)
+	if err := h.Attach("1", w); err != nil {
+		t.Fatal(err)
+	}
+	receives(t, h, src, w, CodecAV1)
+	old := src.last.Load()
+	old.fail(errors.New("device removed"))
+	receives(t, h, src, w, CodecH264)
+	if !old.closed.Load() {
+		t.Fatal("出错的 AV1 采集没有关闭")
+	}
+	old.fail(errors.New("again"))
+	time.Sleep(20 * time.Millisecond)
+	eventually(t, "通知回落", func() bool { return fallbacks.Load() == 1 })
+	if src.last.Load().codec != CodecH264 {
+		t.Fatal("旧采集的 Fail 又触发了重新打开")
+	}
 }

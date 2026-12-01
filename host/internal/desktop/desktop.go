@@ -37,17 +37,42 @@ type Display struct {
 	Primary       bool
 }
 
-// Sample 是编码后的一帧：Annex B 格式的 H.264，关键帧前带 SPS / PPS。
+// Codec 是视频编码，取值为 WebRTC 中的 MIME 类型。
+type Codec string
+
+const (
+	// CodecH264 是保底编码：Constrained Baseline。
+	CodecH264 Codec = "video/H264"
+	// CodecAV1 只在 Host 有硬件 AV1 编码器、且显示器的所有观看者都能接收时使用（见 ADR-0008）。
+	CodecAV1 Codec = "video/AV1"
+)
+
+// Sample 是编码后的一帧。H.264 为 Annex B，关键帧前带 SPS / PPS；AV1 为带 obu_size 的 OBU 序列，关键帧前带 sequence header。
 type Sample struct {
 	Data     []byte
 	Keyframe bool
 }
 
+// StreamConfig 是打开采集时的设置。
+type StreamConfig struct {
+	Quality Quality
+	// Codec 是编码。只有实现了 AV1Source 且 AV1() 为真的 Source 才会收到 CodecAV1。
+	Codec Codec
+	// Fail 在编码器运行中出错、无法继续时调用（目前只用于 AV1），在任意 goroutine 上，可以为 nil。
+	Fail func(error)
+}
+
 // Source 是平台的采集编码实现。
 type Source interface {
 	Displays() ([]Display, error)
-	// Open 按画质 q 开始采集并编码一个显示器。out 在任意 goroutine 上按顺序调用，不能在 Open 返回之前调用。
-	Open(displayID string, q Quality, out func(Sample)) (Stream, error)
+	// Open 按 cfg 开始采集并编码一个显示器。out 在任意 goroutine 上按顺序调用，不能在 Open 返回之前调用。
+	Open(displayID string, cfg StreamConfig, out func(Sample)) (Stream, error)
+}
+
+// AV1Source 由可能有硬件 AV1 编码器的 Source 实现。
+type AV1Source interface {
+	// AV1 报告本机是否有可用的硬件 AV1 编码器。
+	AV1() bool
 }
 
 // Stream 是一个显示器的采集编码。
@@ -59,9 +84,10 @@ type Stream interface {
 	Close()
 }
 
-// Writer 是观看者的视频轨（*webrtc.TrackLocalStaticSample）。
+// Writer 是观看者的视频轨（*rtc.VideoTrack）。
 type Writer interface {
-	WriteSample(media.Sample) error
+	// WriteFrame 发送一帧，mime 是 Codec 的取值。
+	WriteFrame(mime string, s media.Sample) error
 }
 
 const (
@@ -88,6 +114,10 @@ type Hub struct {
 	// lead 是码率跟随的观看者（Driver），estimates 是各观看者的带宽估计。
 	lead      Writer
 	estimates map[Writer]int
+	// av1 记录能接收 AV1 的观看者；av1Off：AV1 编码器出过错，之后只用 H.264。
+	av1        map[Writer]bool
+	av1Off     bool
+	onFallback func(error)
 }
 
 type stream struct {
@@ -110,6 +140,8 @@ type stream struct {
 	// width、height 是显示器的物理像素尺寸，用来算码率上限。
 	width, height int
 	rate          rateState
+	// codec 是当前（或正在打开的）采集的编码。
+	codec Codec
 }
 
 type viewer struct {
@@ -120,7 +152,14 @@ type viewer struct {
 
 // NewHub 创建 Hub。
 func NewHub(src Source) *Hub {
-	return &Hub{src: src, streams: map[string]*stream{}, estimates: map[Writer]int{}}
+	return &Hub{src: src, streams: map[string]*stream{}, estimates: map[Writer]int{}, av1: map[Writer]bool{}}
+}
+
+// OnFallback 设置 AV1 编码器打不开或运行中出错、改用 H.264 时的回调（在新的 goroutine 上调用）。
+func (h *Hub) OnFallback(f func(error)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.onFallback = f
 }
 
 // Displays 返回显示器列表。
@@ -141,10 +180,16 @@ func (h *Hub) Attach(displayID string, w Writer) error {
 		}
 		st = &stream{viewers: map[Writer]*viewer{}, width: d.Width, height: d.Height}
 		h.streams[displayID] = st
+		// open 要等这里释放锁才开始，那时观看者和编码都已确定。
 		go h.open(displayID, st)
 	}
 	st.viewers[w] = &viewer{waitKey: true}
 	st.gen++
+	if ok {
+		h.recodec(displayID, st)
+	} else {
+		st.codec = h.wantCodec(st)
+	}
 	h.keyframe(st)
 	if w == h.lead {
 		h.retarget(displayID, st)
@@ -168,13 +213,20 @@ func (h *Hub) findDisplay(displayID string) (Display, error) {
 // open 在后台按当前画质打开采集。失败时（如屏幕录制权限被撤销）只要还有观看者就按退避重试，否则移除，下次 Attach 重新打开。
 func (h *Hub) open(displayID string, st *stream) {
 	h.mu.Lock()
-	epoch, q := st.epoch, h.encodeQuality(st)
+	epoch, q, codec := st.epoch, h.encodeQuality(st), st.codec
 	h.mu.Unlock()
-	s, err := h.src.Open(displayID, q, func(smp Sample) { h.write(st, epoch, smp) })
+	cfg := StreamConfig{Quality: q, Codec: codec, Fail: func(err error) { h.codecFailed(st, epoch, err) }}
+	s, err := h.src.Open(displayID, cfg, func(smp Sample) { h.write(st, epoch, codec, smp) })
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if err != nil {
 		if h.streams[displayID] != st || st.dead || h.closed {
+			return
+		}
+		if codec == CodecAV1 {
+			// AV1 编码器打不开：之后只用 H.264，马上重新打开（不等退避）。
+			h.disableAV1(err)
+			go h.open(displayID, st)
 			return
 		}
 		if len(st.viewers) == 0 {
@@ -235,6 +287,7 @@ func (h *Hub) Detach(displayID string, w Writer) {
 		h.retarget(displayID, st)
 	}
 	if len(st.viewers) > 0 {
+		h.recodec(displayID, st)
 		return
 	}
 	gen := st.gen
@@ -294,7 +347,7 @@ func (h *Hub) keyframe(st *stream) {
 }
 
 // write 把一帧写给所有观看者。时间戳按各自的实际间隔推进（画面不变时不出帧）。
-func (h *Hub) write(st *stream, epoch int, smp Sample) {
+func (h *Hub) write(st *stream, epoch int, codec Codec, smp Sample) {
 	type out struct {
 		w Writer
 		d time.Duration
@@ -320,7 +373,7 @@ func (h *Hub) write(st *stream, epoch int, smp Sample) {
 	}
 	h.mu.Unlock()
 	for _, o := range outs {
-		_ = o.w.WriteSample(media.Sample{Data: smp.Data, Duration: o.d})
+		_ = o.w.WriteFrame(string(codec), media.Sample{Data: smp.Data, Duration: o.d})
 	}
 }
 
@@ -363,6 +416,85 @@ func (h *Hub) reopen(id string, st *stream) {
 		old.Close()
 		h.open(id, st)
 	}()
+}
+
+// SetAV1 记录观看者 w 能否接收 AV1（协商出了 AV1、能硬件解码、没有选“仅 H.264”）。w 正在看的显示器按需切换编码。
+// 观看者离开 Portal 时应以 false 调用，释放记录。
+func (h *Hub) SetAV1(w Writer, ok bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if ok == h.av1[w] {
+		return
+	}
+	if ok {
+		h.av1[w] = true
+	} else {
+		delete(h.av1, w)
+	}
+	for id, st := range h.streams {
+		if st.viewers[w] != nil {
+			h.recodec(id, st)
+		}
+	}
+}
+
+// Codec 返回显示器当前的编码；没有在采集时返回空串。
+func (h *Hub) Codec(displayID string) Codec {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if st, ok := h.streams[displayID]; ok {
+		return st.codec
+	}
+	return ""
+}
+
+// wantCodec 返回显示器应该用的编码：Host 有硬件 AV1 编码器、AV1 没出过错，并且所有观看者都能接收时用 AV1。
+func (h *Hub) wantCodec(st *stream) Codec {
+	if a, ok := h.src.(AV1Source); !ok || !a.AV1() || h.av1Off || len(st.viewers) == 0 {
+		return CodecH264
+	}
+	for w := range st.viewers {
+		if !h.av1[w] {
+			return CodecH264
+		}
+	}
+	return CodecAV1
+}
+
+// recodec 在观看者变化后重新判断编码，需要切换时重新打开采集（观看者从新码流的关键帧开始接收）。
+func (h *Hub) recodec(id string, st *stream) {
+	if h.closed || st.dead || len(st.viewers) == 0 {
+		return
+	}
+	if c := h.wantCodec(st); c != st.codec {
+		st.codec = c
+		h.reopen(id, st)
+	}
+}
+
+// codecFailed 处理运行中的 AV1 编码器出错：只处理仍在使用的那一路采集。
+func (h *Hub) codecFailed(st *stream, epoch int, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed || st.dead || st.epoch != epoch || st.codec != CodecAV1 {
+		return
+	}
+	h.disableAV1(err)
+}
+
+// disableAV1 停用 AV1，把正在用 AV1 的显示器改为 H.264。
+func (h *Hub) disableAV1(err error) {
+	if h.av1Off {
+		return
+	}
+	h.av1Off = true
+	if f := h.onFallback; f != nil {
+		// 回调可能要等调用方的事件循环，而事件循环可能正等着 h.mu。
+		go f(err)
+	}
+	for id, st := range h.streams {
+		h.recodec(id, st)
+	}
 }
 
 // encodeQuality 返回显示器实际编码用的档位：自动档按当前状态取清晰或流畅。

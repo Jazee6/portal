@@ -306,13 +306,14 @@ type macStream struct {
 	output   objc.ID
 }
 
-func (macSource) Open(displayID string, q Quality, out func(Sample)) (Stream, error) {
+// Open 只编码 H.264：macOS 没有 AV1 编码器，macSource 不实现 AV1Source，cfg.Codec 总是 CodecH264。
+func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Stream, error) {
 	var id uint32
 	if _, err := fmt.Sscan(displayID, &id); err != nil {
 		return nil, fmt.Errorf("desktop: bad display %q", displayID)
 	}
 	pw, ph := pixelSize(id)
-	w, h, rate := encodeSize(q, pw, ph)
+	w, h, rate := encodeSize(cfg.Quality, pw, ph)
 	if w == 0 || h == 0 {
 		return nil, fmt.Errorf("desktop: display %q not found", displayID)
 	}

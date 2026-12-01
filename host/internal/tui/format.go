@@ -127,6 +127,8 @@ func noticeText(n *portal.Notice, v portal.View) string {
 		return i18n.T("notice.beaconOffline")
 	case portal.NoticeDriverRequested:
 		return i18n.T("notice.driverRequested", "Name", name(c))
+	case portal.NoticeAV1Fallback:
+		return i18n.T("notice.av1Fallback", "Err", n.Err)
 	case portal.NoticeError:
 		return i18n.T("notice.error", "Err", n.Err)
 	}
