@@ -20,6 +20,7 @@ message ControlRequest {
     RequestDriver request_driver = 8;
     ReleaseDriver release_driver = 9;
     SetQuality set_quality = 10;
+    SetVideoCodecs set_video_codecs = 11;
   }
 }
 
@@ -103,8 +104,8 @@ message ShellSessionExited {
 }
 
 // ===== Desktop =====
-// 画面走 WebRTC 视频轨（H.264）：Desktop 开放时 Host 的 offer 中带一个 sendonly 的视频段，
-// Controller 用 WatchDisplay 选择观看的显示器，Host 把该显示器的共享码流接到这条轨上，切换显示器不需要重新协商。
+// 画面走 WebRTC 视频轨（H.264，条件满足时 AV1）：Desktop 开放时 Host 的 offer 中带一个 sendonly 的视频段，
+// Controller 用 WatchDisplay 选择观看的显示器，Host 把该显示器的共享码流接到这条轨上，切换显示器和编码都不需要重新协商。
 
 message Display {
   string id = 1;
@@ -177,4 +178,17 @@ message SetQuality {
 // 当前画质。Controller 打开 control 通道后 Host 先推送一次，之后每次变化时推送。
 message QualityChanged {
   Quality quality = 1;
+}
+
+// 视频编码。
+enum VideoCodec {
+  VIDEO_CODEC_UNSPECIFIED = 0;
+  VIDEO_CODEC_H264 = 1;
+  VIDEO_CODEC_AV1 = 2;
+}
+
+// 上报本 Controller 除 H.264 之外还愿意接收的编码（View 与 Full 均可）。每次 P2P 连通后在 WatchDisplay 之前发送一次，
+// 偏好变化时再发送。没有发送过（如旧版网页）按只接收 H.264 处理。AV1 只在能硬件解码、且没有选“仅 H.264”时列出。
+message SetVideoCodecs {
+  repeated VideoCodec codecs = 1;
 }
