@@ -175,10 +175,11 @@ export function isMetaCode(code: string): boolean {
   );
 }
 
-// hostKeyCode：在 Mac 上操作 Windows / Linux 时，修饰键按键盘上的位置顺序映射：
-// ⌃ ⌥ ⌘ 依次发 Ctrl、Win、Alt，与 Windows 键盘左下角的 Ctrl、Win、Alt 对应。以后再加设置。
+// hostKeyCode：在 Mac 上操作 Windows / Linux 时，⌘ 与 ⌃ 都发 Ctrl，⌥ 发 Alt：
+// ⌘C、⌘V 符合 Mac 习惯（⌘V 还能触发粘贴前的剪贴板同步）；⌘W、⌘T 等被浏览器占用的组合可以改按 ⌃，⌃+Tab 就是 Ctrl+Tab。
+// Win 键从工具栏的快捷键菜单发送。以后再加设置（如按键盘位置映射）。
 // 只用于实体键盘；移动端修饰键条照常发送。
-export function remapsModifiers(clientMac: boolean, hostOs: string): boolean {
+function remapsModifiers(clientMac: boolean, hostOs: string): boolean {
   return clientMac && hostOs !== "" && hostOs !== "darwin";
 }
 
@@ -188,10 +189,8 @@ export function hostKeyCode(
   hostOs: string,
 ): string {
   if (!remapsModifiers(clientMac, hostOs)) return code;
-  if (code === "AltLeft") return "MetaLeft";
-  if (code === "AltRight") return "MetaRight";
-  if (code === "MetaLeft" || code === "OSLeft") return "AltLeft";
-  if (code === "MetaRight" || code === "OSRight") return "AltRight";
+  if (code === "MetaLeft" || code === "OSLeft") return "ControlLeft";
+  if (code === "MetaRight" || code === "OSRight") return "ControlRight";
   return code;
 }
 

@@ -1,7 +1,11 @@
 // Desktop：显示器列表、观看哪个显示器、输入权申请。视频本身是 PortalClient 的视频轨。
 // 只在 Desktop 视图打开期间观看（start / stop 计数），其余时间不占用带宽；每次 P2P 连通（含续连）后重新拉取并观看。
 import { Capability, ErrorCode } from "@portal/proto/common";
-import type { Display, DriverRequested } from "@portal/proto/control";
+import {
+  type Display,
+  type DriverRequested,
+  Quality,
+} from "@portal/proto/control";
 import type { PortalClient } from "./client";
 
 export interface DesktopSnapshot {
@@ -14,6 +18,8 @@ export interface DesktopSnapshot {
   requested: boolean;
   // 浏览器不支持 H.264，协商时没有视频段。
   unsupported: boolean;
+  // 画质，所有显示器共用，只有 Driver 能改。
+  quality: Quality;
 }
 
 export type DriverRequestListener = (r: DriverRequested) => void;
@@ -32,6 +38,7 @@ export class Desktop {
     displayId: "",
     requested: false,
     unsupported: false,
+    quality: Quality.CLEAR,
   };
   private listeners = new Set<() => void>();
   private requestListeners = new Set<DriverRequestListener>();
@@ -50,6 +57,8 @@ export class Desktop {
         for (const l of this.requestListeners) l(e.value);
       } else if (e.case === "driverChanged") {
         if (this.snapshot.requested) this.patch({ requested: false });
+      } else if (e.case === "qualityChanged") {
+        this.patch({ quality: e.value.quality || Quality.CLEAR });
       }
     });
     client.subscribe(() => this.onState());
@@ -97,6 +106,14 @@ export class Desktop {
       this.patch({ requested: false });
       throw e;
     }
+  }
+
+  // 修改画质（仅 Driver）。结果以 QualityChanged 推送。
+  async setQuality(quality: Quality): Promise<void> {
+    const r = await this.client.request({
+      request: { case: "setQuality", value: { quality } },
+    });
+    if (r.result.case !== "ack") throw desktopError(r.result);
   }
 
   // 让出输入权；to 为空时不交给任何人。

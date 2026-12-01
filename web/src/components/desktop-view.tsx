@@ -1,11 +1,13 @@
 import { AccessLevel } from "@portal/proto/common";
-import type { Display } from "@portal/proto/control";
+import { type Display, Quality } from "@portal/proto/control";
 import { MouseButton } from "@portal/proto/input";
 import {
   ClipboardIcon,
   EllipsisIcon,
+  GaugeIcon,
   HandIcon,
   KeyboardIcon,
+  CommandIcon,
   MaximizeIcon,
   MinimizeIcon,
   MonitorIcon,
@@ -26,9 +28,13 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -55,7 +61,6 @@ import { desktop } from "@/lib/portal/desktop";
 import {
   desktopInput,
   hostKeyCode,
-  remapsModifiers,
   isMetaCode,
   mouseButton,
   videoPoint,
@@ -273,6 +278,15 @@ export function DesktopView() {
               </Tooltip>
             </>
           )}
+          {inputOn && (
+            <ShortcutControls
+              mods={mods}
+              textRef={textRef}
+              coarse={coarse}
+              hostOs={state.phase === "admitted" ? state.hostOs : ""}
+            />
+          )}
+          <QualityControls quality={snap.quality} />
           <ClipboardControls canSend={inputOn} />
           <DriverControls requested={snap.requested} />
           {document.fullscreenEnabled && (
@@ -787,13 +801,7 @@ function Surface({
       }
       return;
     }
-    // 修饰键按位置映射时 ⌘V 不再是 Host 上的粘贴，⌃V 又没有本地 paste 事件，所以不拦截；本地剪贴板在页面获得焦点时同步。
-    if (
-      clip.available &&
-      !held.current &&
-      !remapsModifiers(mac, hostOs) &&
-      isPasteShortcut(e, mac)
-    ) {
+    if (clip.available && !held.current && isPasteShortcut(e, mac)) {
       // 不阻止默认行为，textarea 才会收到 paste 事件；paste 没有到达时照常转发。
       held.current = {
         keys: [() => input.key(code, true, repeat)],
@@ -1061,6 +1069,192 @@ function ClipboardControls({ canSend }: { canSend: boolean }) {
 }
 
 // 输入权：申请、让出与当前 Driver。
+// 快捷键菜单：Mac 键盘按不出或会被本机拦下的组合。
+type Shortcut = {
+  label: () => string;
+  keys: string[];
+  hint: string;
+  os?: "windows";
+};
+const SHORTCUTS: Shortcut[] = [
+  { label: () => m.desktop_shortcut_start(), keys: ["MetaLeft"], hint: "Win" },
+  {
+    label: () => m.desktop_shortcut_show_desktop(),
+    keys: ["MetaLeft", "KeyD"],
+    hint: "Win+D",
+  },
+  {
+    label: () => m.desktop_shortcut_explorer(),
+    keys: ["MetaLeft", "KeyE"],
+    hint: "Win+E",
+    os: "windows",
+  },
+  {
+    label: () => m.desktop_shortcut_screenshot(),
+    keys: ["MetaLeft", "ShiftLeft", "KeyS"],
+    hint: "Win+Shift+S",
+    os: "windows",
+  },
+  {
+    label: () => m.desktop_shortcut_task_manager(),
+    keys: ["ControlLeft", "ShiftLeft", "Escape"],
+    hint: "Ctrl+Shift+Esc",
+    os: "windows",
+  },
+  {
+    label: () => m.desktop_shortcut_switch_window(),
+    keys: ["AltLeft", "Tab"],
+    hint: "Alt+Tab",
+  },
+  {
+    label: () => m.desktop_shortcut_close_window(),
+    keys: ["AltLeft", "F4"],
+    hint: "Alt+F4",
+  },
+];
+
+// 快捷键菜单，只在操作 Windows / Linux 且自己是 Driver 时显示。
+// “Win + 下一个按键”借用粘滞修饰键：下一次按键或点击时带上 Win。
+function ShortcutControls({
+  mods,
+  textRef,
+  coarse,
+  hostOs,
+}: {
+  mods: StickyMods;
+  textRef: RefObject<HTMLTextAreaElement | null>;
+  coarse: boolean;
+  hostOs: string;
+}) {
+  const { client } = usePortal();
+  const input = desktopInput(client);
+  const modState = useSyncExternalStore(mods.subscribe, mods.getSnapshot);
+  if (!hostOs || hostOs === "darwin") return null;
+  const winHeld = modState.meta !== "off";
+  const send = (keys: string[]) => {
+    for (const k of keys) input.key(k, true);
+    for (const k of keys.toReversed()) input.key(k, false);
+  };
+  const label = winHeld
+    ? m.desktop_shortcut_win_waiting()
+    : m.desktop_shortcuts();
+  return (
+    <DropdownMenu>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant={winHeld ? "secondary" : "ghost"}
+                  size="icon"
+                  aria-label={label}
+                />
+              }
+            />
+          }
+        >
+          <CommandIcon />
+        </TooltipTrigger>
+        <TooltipContent>{label}</TooltipContent>
+      </Tooltip>
+      {/* 桌面端关闭菜单后把焦点还给画面，接着按键就能发出；触屏上不弹出软键盘。 */}
+      <DropdownMenuContent
+        align="end"
+        className="w-64"
+        finalFocus={coarse ? undefined : textRef}
+      >
+        {SHORTCUTS.filter((s) => !s.os || s.os === hostOs).map((s) => (
+          <DropdownMenuItem key={s.hint} onClick={() => send(s.keys)}>
+            {s.label()}
+            <DropdownMenuShortcut>{s.hint}</DropdownMenuShortcut>
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => mods.tap("meta")}>
+          {winHeld
+            ? m.desktop_shortcut_win_cancel()
+            : m.desktop_shortcut_win_next()}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+const QUALITIES = [Quality.NATIVE, Quality.CLEAR, Quality.SMOOTH];
+
+function qualityName(q: Quality): string {
+  if (q === Quality.NATIVE) return m.desktop_quality_native();
+  if (q === Quality.SMOOTH) return m.desktop_quality_smooth();
+  return m.desktop_quality_clear();
+}
+
+function qualityDescription(q: Quality): string {
+  if (q === Quality.NATIVE) return m.desktop_quality_native_description();
+  if (q === Quality.SMOOTH) return m.desktop_quality_smooth_description();
+  return m.desktop_quality_clear_description();
+}
+
+// 画质：所有人都能看到当前档位，只有 Driver 能改。
+function QualityControls({ quality }: { quality: Quality }) {
+  const { client, state } = usePortal();
+  const store = desktop(client);
+  const [busy, setBusy] = useState(false);
+  const canSet = !!state.driver?.you && state.rtc === "connected";
+
+  const change = async (q: Quality) => {
+    if (q === quality) return;
+    setBusy(true);
+    try {
+      await store.setQuality(q);
+    } catch {
+      toast.error(m.desktop_request_failed());
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={m.desktop_quality()}
+            disabled={busy}
+          />
+        }
+      >
+        {busy ? <Spinner /> : <GaugeIcon />}
+        <span className="hidden sm:inline">{qualityName(quality)}</span>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-64">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>
+            {canSet ? m.desktop_quality() : m.desktop_quality_driver_only()}
+          </DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={quality}
+            onValueChange={(v) => void change(v as Quality)}
+          >
+            {QUALITIES.map((q) => (
+              <DropdownMenuRadioItem key={q} value={q} disabled={!canSet}>
+                <div className="flex flex-col">
+                  <span>{qualityName(q)}</span>
+                  <span className="text-muted-foreground text-xs">
+                    {qualityDescription(q)}
+                  </span>
+                </div>
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function DriverControls({ requested }: { requested: boolean }) {
   const { client, state } = usePortal();
   const store = desktop(client);

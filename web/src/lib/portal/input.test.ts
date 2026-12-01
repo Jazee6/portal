@@ -72,13 +72,12 @@ describe("mouseButton", () => {
 });
 
 describe("hostKeyCode", () => {
-  it("Mac 操作 Windows / Linux 时按位置映射：⌃ ⌥ ⌘ 发 Ctrl、Win、Alt", () => {
+  it("Mac 操作 Windows / Linux 时 ⌘ 与 ⌃ 都发 Ctrl，⌥ 发 Alt", () => {
+    expect(hostKeyCode("MetaLeft", true, "windows")).toBe("ControlLeft");
+    expect(hostKeyCode("MetaRight", true, "linux")).toBe("ControlRight");
+    expect(hostKeyCode("OSLeft", true, "windows")).toBe("ControlLeft");
     expect(hostKeyCode("ControlLeft", true, "windows")).toBe("ControlLeft");
-    expect(hostKeyCode("AltLeft", true, "windows")).toBe("MetaLeft");
-    expect(hostKeyCode("AltRight", true, "linux")).toBe("MetaRight");
-    expect(hostKeyCode("MetaLeft", true, "windows")).toBe("AltLeft");
-    expect(hostKeyCode("MetaRight", true, "linux")).toBe("AltRight");
-    expect(hostKeyCode("OSLeft", true, "windows")).toBe("AltLeft");
+    expect(hostKeyCode("AltLeft", true, "windows")).toBe("AltLeft");
     expect(hostKeyCode("KeyC", true, "windows")).toBe("KeyC");
   });
   it("Host 是 macOS、本机不是 Mac 或还不知道 Host 时不换", () => {
