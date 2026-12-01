@@ -210,24 +210,26 @@ func (h *hdrState) release() {
 }
 
 // duplicate 建立 Desktop Duplication。允许 HDR 时用 DuplicateOutput1 并接受 FP16，桌面是 SDR 时系统仍给 BGRA。
-func (c *capture) duplicate(output com, allowHDR bool) error {
+// dup1 报告是否用上了 DuplicateOutput1：旧的 DuplicateOutput 在 HDR 桌面上 GetDesc 仍报 FP16，
+// 实际给的却是 8 位 BGRA，按 FP16 拷贝会静默失败、画面全黑，所以只有 dup1 为真时才能信 GetDesc 的格式。
+func (c *capture) duplicate(output com, allowHDR bool) (dup1 bool, err error) {
 	if allowHDR && !forceLegacyDuplication {
 		if output5, err := output.query(&iidIDXGIOutput5); err == nil {
 			formats := [2]uint32{dxgiFormatRGBA16F, dxgiFormatBGRA}
 			r := vcall(output5, output5DuplicateOutput1, uintptr(c.dev), 0, uintptr(len(formats)), uintptr(unsafe.Pointer(&formats[0])), uintptr(unsafe.Pointer(&c.dup)))
 			output5.release()
 			if check("DuplicateOutput1", r) == nil {
-				return nil
+				return true, nil
 			}
 			c.dup = 0
 		}
 	}
 	output1, err := output.query(&iidIDXGIOutput1)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer output1.release()
-	return check("DuplicateOutput", vcall(output1, output1Duplicate, uintptr(c.dev), uintptr(unsafe.Pointer(&c.dup))))
+	return false, check("DuplicateOutput", vcall(output1, output1Duplicate, uintptr(c.dev), uintptr(unsafe.Pointer(&c.dup))))
 }
 
 // setupHDR 准备 FP16 源纹理与色调映射管线，输出写进 c.copyTex（BGRA，必须已创建）。

@@ -451,7 +451,8 @@ func (c *capture) setup(display string, q Quality, out func(Sample)) error {
 	if err != nil {
 		return err
 	}
-	if err := c.duplicate(output, true); err != nil {
+	dup1, err := c.duplicate(output, true)
+	if err != nil {
 		return err
 	}
 	var dd outduplDesc
@@ -462,7 +463,7 @@ func (c *capture) setup(display string, q Quality, out func(Sample)) error {
 		return fmt.Errorf("desktop: bad display size %dx%d", c.w, c.h)
 	}
 	c.format = dd.Format
-	c.hdrOn = dd.Format == dxgiFormatRGBA16F
+	c.hdrOn = dup1 && dd.Format == dxgiFormatRGBA16F
 	if err := c.setupGPU(); err != nil || forceCPUConvert {
 		c.teardownGPU()
 		if c.staging, err = c.texture(c.w, c.h, dxgiFormatBGRA, d3d11UsageStaging, 0, d3d11CPUAccessRead); err != nil {
@@ -484,7 +485,7 @@ func (c *capture) setup(display string, q Quality, out func(Sample)) error {
 			c.hdr.release()
 			c.hdrOn = false
 			releaseAll(&c.dup)
-			if err := c.duplicate(output, false); err != nil {
+			if _, err := c.duplicate(output, false); err != nil {
 				return err
 			}
 			vcall(c.dup, dupGetDesc, uintptr(unsafe.Pointer(&dd)))
