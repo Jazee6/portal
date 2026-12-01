@@ -54,6 +54,9 @@ import {
 import { desktop } from "@/lib/portal/desktop";
 import {
   desktopInput,
+  hostKeyCode,
+  remapsModifiers,
+  isMetaCode,
   mouseButton,
   videoPoint,
   videoToClient,
@@ -449,6 +452,7 @@ function Surface({
   // 按下粘贴快捷键后，先把本地剪贴板发给 Host，Host 写入后再转发按键；期间的按键依次排队。
   const held = useRef<{ keys: (() => void)[]; timer: number } | null>(null);
   const [mac] = useState(isMac);
+  const hostOs = state.phase === "admitted" ? state.hostOs : "";
   // 本地视图的缩放与平移，以及触控板模式下的指针位置（归一化坐标）。直接改 DOM，不触发渲染。
   const view = useRef<View>(IDENTITY);
   const cursor = useRef({ x: 0.5, y: 0.5 });
@@ -772,7 +776,8 @@ function Surface({
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // 输入法组合中的按键交给输入法。
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    const { code, key, repeat } = e;
+    const { key, repeat } = e;
+    const code = hostKeyCode(e.code, mac, hostOs);
     // 软键盘的按键没有 code：功能键按 key 换算，文字交给 beforeinput。
     if (!code || key === "Unidentified") {
       const soft = SOFT_KEYS[key];
@@ -782,7 +787,13 @@ function Surface({
       }
       return;
     }
-    if (clip.available && !held.current && isPasteShortcut(e, mac)) {
+    // 修饰键按位置映射时 ⌘V 不再是 Host 上的粘贴，⌃V 又没有本地 paste 事件，所以不拦截；本地剪贴板在页面获得焦点时同步。
+    if (
+      clip.available &&
+      !held.current &&
+      !remapsModifiers(mac, hostOs) &&
+      isPasteShortcut(e, mac)
+    ) {
       // 不阻止默认行为，textarea 才会收到 paste 事件；paste 没有到达时照常转发。
       held.current = {
         keys: [() => input.key(code, true, repeat)],
@@ -796,13 +807,13 @@ function Surface({
       runKey(() => press(code));
       return;
     }
-    runKey(() => input.key(code, true, repeat));
+    runKey(() => input.key(code, true, repeat, mac && isMetaCode(e.code)));
   };
   const onKeyUp = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
     e.preventDefault();
-    const { code } = e;
-    runKey(() => input.key(code, false));
+    const code = hostKeyCode(e.code, mac, hostOs);
+    runKey(() => input.key(code, false, false, mac && isMetaCode(e.code)));
   };
   const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     e.preventDefault();

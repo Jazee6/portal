@@ -134,13 +134,19 @@ export class DesktopInput {
     this.send({ case: "wheel", value: { x, y, dx, dy } });
   }
 
-  key(code: string, down: boolean, repeat = false): void {
+  // cmd：这是本地的 Cmd 键（可能已经换成 Ctrl 发送，见 hostKeyCode）。
+  key(
+    code: string,
+    down: boolean,
+    repeat = false,
+    cmd = isMetaCode(code),
+  ): void {
     if (!code) return;
     if (down) this.keys.add(code);
     else if (!this.keys.delete(code)) return;
     this.send({ case: "key", value: { code, down, repeat } });
     // macOS 上的浏览器在按住 Cmd 时不触发其他键的 keyup：Cmd 松开时一并松开，避免 Host 卡键。
-    if (!down && (code === "MetaLeft" || code === "MetaRight")) {
+    if (!down && cmd) {
       for (const k of this.keys) {
         if (!MODIFIERS.has(k)) this.key(k, false);
       }
@@ -158,6 +164,35 @@ export class DesktopInput {
     this.buttons.clear();
     this.send({ case: "releaseAll", value: {} });
   }
+}
+
+export function isMetaCode(code: string): boolean {
+  return (
+    code === "MetaLeft" ||
+    code === "MetaRight" ||
+    code === "OSLeft" ||
+    code === "OSRight"
+  );
+}
+
+// hostKeyCode：在 Mac 上操作 Windows / Linux 时，修饰键按键盘上的位置顺序映射：
+// ⌃ ⌥ ⌘ 依次发 Ctrl、Win、Alt，与 Windows 键盘左下角的 Ctrl、Win、Alt 对应。以后再加设置。
+// 只用于实体键盘；移动端修饰键条照常发送。
+export function remapsModifiers(clientMac: boolean, hostOs: string): boolean {
+  return clientMac && hostOs !== "" && hostOs !== "darwin";
+}
+
+export function hostKeyCode(
+  code: string,
+  clientMac: boolean,
+  hostOs: string,
+): string {
+  if (!remapsModifiers(clientMac, hostOs)) return code;
+  if (code === "AltLeft") return "MetaLeft";
+  if (code === "AltRight") return "MetaRight";
+  if (code === "MetaLeft" || code === "OSLeft") return "AltLeft";
+  if (code === "MetaRight" || code === "OSRight") return "AltRight";
+  return code;
 }
 
 const stores = new WeakMap<PortalClient, DesktopInput>();

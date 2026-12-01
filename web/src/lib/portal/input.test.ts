@@ -1,6 +1,12 @@
 import { MouseButton } from "@portal/proto/input";
 import { describe, expect, it } from "vitest";
-import { mouseButton, videoPoint, videoToClient, wheelPixels } from "./input";
+import {
+  hostKeyCode,
+  mouseButton,
+  videoPoint,
+  videoToClient,
+  wheelPixels,
+} from "./input";
 
 describe("videoPoint", () => {
   // 1000×500 的元素里显示 1600×1000 的画面：按高度缩放到 800×500，左右各 100 黑边。
@@ -62,5 +68,22 @@ describe("mouseButton", () => {
     expect(mouseButton(2)).toBe(MouseButton.RIGHT);
     expect(mouseButton(4)).toBe(MouseButton.FORWARD);
     expect(mouseButton(7)).toBeNull();
+  });
+});
+
+describe("hostKeyCode", () => {
+  it("Mac 操作 Windows / Linux 时按位置映射：⌃ ⌥ ⌘ 发 Ctrl、Win、Alt", () => {
+    expect(hostKeyCode("ControlLeft", true, "windows")).toBe("ControlLeft");
+    expect(hostKeyCode("AltLeft", true, "windows")).toBe("MetaLeft");
+    expect(hostKeyCode("AltRight", true, "linux")).toBe("MetaRight");
+    expect(hostKeyCode("MetaLeft", true, "windows")).toBe("AltLeft");
+    expect(hostKeyCode("MetaRight", true, "linux")).toBe("AltRight");
+    expect(hostKeyCode("OSLeft", true, "windows")).toBe("AltLeft");
+    expect(hostKeyCode("KeyC", true, "windows")).toBe("KeyC");
+  });
+  it("Host 是 macOS、本机不是 Mac 或还不知道 Host 时不换", () => {
+    expect(hostKeyCode("MetaLeft", true, "darwin")).toBe("MetaLeft");
+    expect(hostKeyCode("MetaLeft", false, "windows")).toBe("MetaLeft");
+    expect(hostKeyCode("MetaLeft", true, "")).toBe("MetaLeft");
   });
 });
