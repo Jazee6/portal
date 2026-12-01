@@ -8,7 +8,7 @@ import {
   TerminalIcon,
   WifiOffIcon,
 } from "lucide-react";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { DriverRequestToasts } from "@/components/desktop-view";
 import { LanguageMenu } from "@/components/language-menu";
@@ -38,6 +38,8 @@ import {
 } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { accessName, capabilityName } from "@/lib/i18n";
+import { codecLabel } from "@/lib/portal/codecs";
+import { desktop } from "@/lib/portal/desktop";
 import { leave } from "@/lib/portal/registry";
 import { m } from "@/paraglide/messages.js";
 
@@ -59,7 +61,11 @@ export function viewAvailable(
   return capability === Capability.DESKTOP || state.access === AccessLevel.FULL;
 }
 
+// 连接方式；观看 Desktop 时附带当前的视频编码。
 function ConnectionBadge({ state }: { state: Admitted }) {
+  const { client } = usePortal();
+  const store = desktop(client);
+  const { codec } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   if (state.rtc !== "connected") {
     return (
       <Badge variant="outline">
@@ -73,6 +79,7 @@ function ConnectionBadge({ state }: { state: Admitted }) {
   return (
     <Badge variant="outline">
       {state.route === "relay" ? m.route_relay() : m.route_direct()}
+      {codec && ` · ${codecLabel(codec)}`}
     </Badge>
   );
 }

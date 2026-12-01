@@ -1,5 +1,5 @@
-// Desktop：显示器列表、观看哪个显示器、输入权申请。视频本身是 PortalClient 的视频轨。
-// 只在 Desktop 视图打开期间观看（start / stop 计数），其余时间不占用带宽；每次 P2P 连通（含续连）后重新拉取并观看。
+// Desktop：显示器列表、观看哪个显示器、输入权申请、编码偏好。视频本身是 PortalClient 的视频轨。
+// 只在 Desktop 视图打开期间观看（start / stop 计数），其余时间不占用带宽；每次 P2P 连通（含续连）后先上报编码，再重新拉取并观看。
 import { Capability, ErrorCode } from "@portal/proto/common";
 import {
   type Display,
@@ -7,6 +7,10 @@ import {
   Quality,
 } from "@portal/proto/control";
 import type { PortalClient } from "./client";
+import { av1Supported, type CodecPreference, reportedCodecs } from "./codecs";
+
+// 观看期间读取当前编码的间隔。
+const CODEC_POLL_MS = 2000;
 
 export interface DesktopSnapshot {
   // 第一次拉取完成之前为 false。
@@ -20,6 +24,12 @@ export interface DesktopSnapshot {
   unsupported: boolean;
   // 画质，所有显示器共用，只有 Driver 能改。
   quality: Quality;
+  // 本 Controller 的编码偏好，只保存在内存中。
+  codecPreference: CodecPreference;
+  // 能否硬件解码 AV1；查询完成之前为 null。
+  av1: boolean | null;
+  // 正在接收的编码（MIME 类型），没有在看时为 null。
+  codec: string | null;
 }
 
 export type DriverRequestListener = (r: DriverRequested) => void;
@@ -39,6 +49,9 @@ export class Desktop {
     requested: false,
     unsupported: false,
     quality: Quality.AUTO,
+    codecPreference: "auto",
+    av1: null,
+    codec: null,
   };
   private listeners = new Set<() => void>();
   private requestListeners = new Set<DriverRequestListener>();
@@ -46,8 +59,13 @@ export class Desktop {
   private usable = false;
   // Host 上当前在看的显示器（"" 表示没有）。
   private watching = "";
+  // 本次连通后的编码上报；WatchDisplay 要等它完成，Host 才能一开始就按正确的编码打开采集。
+  private reported: Promise<void> = Promise.resolve();
+  private readonly av1 = av1Supported();
+  private codecTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(private readonly client: PortalClient) {
+    void this.av1.then((av1) => this.patch({ av1 }));
     client.onControl((m) => {
       if (m.message.case !== "event") return;
       const e = m.message.value.event;
@@ -116,6 +134,13 @@ export class Desktop {
     if (r.result.case !== "ack") throw desktopError(r.result);
   }
 
+  // 修改本 Controller 的编码偏好，立即重新上报。
+  setCodecPreference(codecPreference: CodecPreference): void {
+    if (codecPreference === this.snapshot.codecPreference) return;
+    this.patch({ codecPreference });
+    if (this.usable) this.reported = this.reportCodecs();
+  }
+
   // 让出输入权；to 为空时不交给任何人。
   async releaseDriver(to = ""): Promise<void> {
     const r = await this.client.request({
@@ -149,8 +174,46 @@ export class Desktop {
       this.watching = "";
       if (this.snapshot.requested) this.patch({ requested: false });
     }
-    if (usable && !this.usable) void this.refresh();
+    if (usable && !this.usable) {
+      this.reported = this.reportCodecs();
+      void this.refresh();
+    }
     this.usable = usable;
+    this.pollCodec();
+  }
+
+  private async reportCodecs(): Promise<void> {
+    const codecs = reportedCodecs(
+      this.snapshot.codecPreference,
+      await this.av1,
+    );
+    try {
+      // 旧版 Host 不认识这个请求，返回错误，按只用 H.264 处理。
+      await this.client.request({
+        request: { case: "setVideoCodecs", value: { codecs } },
+      });
+    } catch {
+      // 断线：重新连通后再上报。
+    }
+  }
+
+  // 观看期间定时读取正在接收的编码。
+  private pollCodec() {
+    const on = this.usable && this.watching !== "";
+    if (!on) {
+      clearInterval(this.codecTimer);
+      this.codecTimer = undefined;
+      if (this.snapshot.codec !== null) this.patch({ codec: null });
+      return;
+    }
+    if (this.codecTimer !== undefined) return;
+    const read = async () => {
+      const codec = await this.client.videoCodec();
+      if (this.codecTimer !== undefined && codec !== this.snapshot.codec)
+        this.patch({ codec });
+    };
+    this.codecTimer = setInterval(() => void read(), CODEC_POLL_MS);
+    void read();
   }
 
   private async refresh(): Promise<void> {
@@ -168,9 +231,12 @@ export class Desktop {
   // 让 Host 上的观看状态与视图一致。
   private async sync(): Promise<void> {
     if (!this.usable) return;
+    await this.reported;
+    if (!this.usable) return;
     const want = this.active > 0 ? this.snapshot.displayId : "";
     if (want === this.watching) return;
     this.watching = want;
+    this.pollCodec();
     try {
       const r = await this.client.request({
         request: { case: "watchDisplay", value: { displayId: want } },
@@ -184,6 +250,7 @@ export class Desktop {
     } catch {
       if (this.watching === want) this.watching = "";
     }
+    this.pollCodec();
   }
 }
 

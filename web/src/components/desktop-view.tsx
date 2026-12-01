@@ -57,6 +57,7 @@ import {
   isMac,
   isPasteShortcut,
 } from "@/lib/portal/clipboard";
+import type { CodecPreference } from "@/lib/portal/codecs";
 import { desktop } from "@/lib/portal/desktop";
 import {
   desktopInput,
@@ -286,7 +287,11 @@ export function DesktopView() {
               hostOs={state.phase === "admitted" ? state.hostOs : ""}
             />
           )}
-          <QualityControls quality={snap.quality} />
+          <QualityControls
+            quality={snap.quality}
+            codecPreference={snap.codecPreference}
+            av1={snap.av1}
+          />
           <ClipboardControls canSend={inputOn} />
           <DriverControls requested={snap.requested} />
           {document.fullscreenEnabled && (
@@ -1203,8 +1208,32 @@ function qualityDescription(q: Quality): string {
   return m.desktop_quality_clear_description();
 }
 
-// 画质：所有人都能看到当前档位，只有 Driver 能改。
-function QualityControls({ quality }: { quality: Quality }) {
+const CODEC_PREFERENCES: CodecPreference[] = ["auto", "h264"];
+
+function codecPreferenceName(p: CodecPreference): string {
+  return p === "auto" ? m.desktop_codec_auto() : m.desktop_codec_h264();
+}
+
+function codecPreferenceDescription(
+  p: CodecPreference,
+  av1: boolean | null,
+): string {
+  if (p === "h264") return m.desktop_codec_h264_description();
+  return av1 === false
+    ? m.desktop_codec_auto_unsupported()
+    : m.desktop_codec_auto_description();
+}
+
+// 画质：所有人都能看到当前档位，只有 Driver 能改。编码偏好每个 Controller 自己设定。
+function QualityControls({
+  quality,
+  codecPreference,
+  av1,
+}: {
+  quality: Quality;
+  codecPreference: CodecPreference;
+  av1: boolean | null;
+}) {
   const { client, state } = usePortal();
   const store = desktop(client);
   const [busy, setBusy] = useState(false);
@@ -1252,6 +1281,27 @@ function QualityControls({ quality }: { quality: Quality }) {
                   <span>{qualityName(q)}</span>
                   <span className="text-muted-foreground text-xs">
                     {qualityDescription(q)}
+                  </span>
+                </div>
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>{m.desktop_codec()}</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={codecPreference}
+            onValueChange={(v) =>
+              store.setCodecPreference(v as CodecPreference)
+            }
+          >
+            {CODEC_PREFERENCES.map((p) => (
+              <DropdownMenuRadioItem key={p} value={p}>
+                <div className="flex flex-col">
+                  <span>{codecPreferenceName(p)}</span>
+                  <span className="text-muted-foreground text-xs">
+                    {codecPreferenceDescription(p, av1)}
                   </span>
                 </div>
               </DropdownMenuRadioItem>

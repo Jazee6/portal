@@ -34,6 +34,7 @@ import {
   SignalMessageSchema,
 } from "@portal/proto/signal";
 import { type Bytes, copy } from "./bytes";
+import { inboundVideoCodec } from "./codecs";
 import { Initiator, InvalidShareError } from "./cpace";
 import {
   aad,
@@ -944,6 +945,17 @@ export class PortalClient {
   // ===== 桌面视频 =====
 
   getVideo = (): MediaStream | null => this.video;
+
+  // 正在接收的视频编码（MIME 类型），没有视频或 getStats 不可用时为 null。
+  async videoCodec(): Promise<string | null> {
+    const pc = this.pc;
+    if (!pc) return null;
+    try {
+      return inboundVideoCodec(await pc.getStats());
+    } catch {
+      return null;
+    }
+  }
 
   onVideo = (listener: () => void): (() => void) => {
     this.videoListeners.add(listener);
