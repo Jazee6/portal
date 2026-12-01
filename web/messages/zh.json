@@ -199,6 +199,8 @@
   "desktop_more_keys": "更多按键",
   "desktop_quality": "画质",
   "desktop_quality_driver_only": "画质（只有控制者能修改）",
+  "desktop_quality_auto": "自动",
+  "desktop_quality_auto_description": "跟随网速，在 2560×1600 和 1920×1080 之间切换",
   "desktop_quality_native": "原生",
   "desktop_quality_native_description": "不缩放，最清楚，需要较好的网络",
   "desktop_quality_clear": "清晰",

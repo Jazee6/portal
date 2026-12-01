@@ -1181,15 +1181,17 @@ function ShortcutControls({
   );
 }
 
-const QUALITIES = [Quality.NATIVE, Quality.CLEAR, Quality.SMOOTH];
+const QUALITIES = [Quality.AUTO, Quality.NATIVE, Quality.CLEAR, Quality.SMOOTH];
 
 function qualityName(q: Quality): string {
+  if (q === Quality.AUTO) return m.desktop_quality_auto();
   if (q === Quality.NATIVE) return m.desktop_quality_native();
   if (q === Quality.SMOOTH) return m.desktop_quality_smooth();
   return m.desktop_quality_clear();
 }
 
 function qualityDescription(q: Quality): string {
+  if (q === Quality.AUTO) return m.desktop_quality_auto_description();
   if (q === Quality.NATIVE) return m.desktop_quality_native_description();
   if (q === Quality.SMOOTH) return m.desktop_quality_smooth_description();
   return m.desktop_quality_clear_description();

@@ -38,7 +38,7 @@ export class Desktop {
     displayId: "",
     requested: false,
     unsupported: false,
-    quality: Quality.CLEAR,
+    quality: Quality.AUTO,
   };
   private listeners = new Set<() => void>();
   private requestListeners = new Set<DriverRequestListener>();
@@ -58,7 +58,7 @@ export class Desktop {
       } else if (e.case === "driverChanged") {
         if (this.snapshot.requested) this.patch({ requested: false });
       } else if (e.case === "qualityChanged") {
-        this.patch({ quality: e.value.quality || Quality.CLEAR });
+        this.patch({ quality: e.value.quality || Quality.AUTO });
       }
     });
     client.subscribe(() => this.onState());

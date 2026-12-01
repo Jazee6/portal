@@ -199,6 +199,8 @@
   "desktop_more_keys": "More keys",
   "desktop_quality": "Quality",
   "desktop_quality_driver_only": "Quality (only the controller can change it)",
+  "desktop_quality_auto": "Auto",
+  "desktop_quality_auto_description": "Follows your connection, switching between 2560×1600 and 1920×1080",
   "desktop_quality_native": "Native",
   "desktop_quality_native_description": "Full resolution, sharpest, needs a good connection",
   "desktop_quality_clear": "Clear",
