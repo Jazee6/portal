@@ -96,7 +96,7 @@ export function Workspace({ children }: { children: ReactNode }) {
   );
 
   return (
-    <SidebarProvider>
+    <SidebarProvider className="h-svh">
       <Sidebar collapsible="icon">
         <SidebarHeader>
           <SidebarMenu>
@@ -154,7 +154,7 @@ export function Workspace({ children }: { children: ReactNode }) {
           </SidebarMenu>
         </SidebarFooter>
       </Sidebar>
-      <SidebarInset>
+      <SidebarInset className="min-h-0">
         <header className="flex h-14 shrink-0 items-center gap-2 border-b px-3">
           <SidebarTrigger />
           <h1 className="font-medium">
@@ -174,7 +174,7 @@ export function Workspace({ children }: { children: ReactNode }) {
             </Alert>
           </div>
         )}
-        <div className="flex flex-1 flex-col">{children}</div>
+        <div className="flex min-h-0 flex-1 flex-col">{children}</div>
         <DriverRequestToasts />
       </SidebarInset>
     </SidebarProvider>

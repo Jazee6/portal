@@ -204,7 +204,7 @@ export function DesktopView() {
   const current = snap.displays.find((d) => d.id === snap.displayId);
 
   return (
-    <div className="flex flex-1 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
         {snap.displays.length > 1 && current && (
           <DropdownMenu>
