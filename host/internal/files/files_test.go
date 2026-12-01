@@ -519,6 +519,129 @@ func TestUpload(t *testing.T) {
 	}
 }
 
+// saveOpen 是带 expected 的 UploadOpen（编辑保存）。
+func saveOpen(path string, size uint64, want *portalv1.FileVersion, resume string) *portalv1.FsRequest {
+	return &portalv1.FsRequest{Request: &portalv1.FsRequest_UploadOpen{UploadOpen: &portalv1.UploadOpen{
+		Path: path, Size: size, Expected: want, ResumeTransferId: resume,
+	}}}
+}
+
+func versionOf(t *testing.T, p string) *portalv1.FileVersion {
+	t.Helper()
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &portalv1.FileVersion{Size: uint64(fi.Size()), ModifiedAtUnixMs: fi.ModTime().UnixMilli()}
+}
+
+func TestUploadExpected(t *testing.T) {
+	s, dir := newService(t)
+	c := newClient(t, s)
+	p := filepath.Join(dir, "note.txt")
+	mustWrite(t, p, "old")
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(p, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v := versionOf(t, p)
+	save := func(data string, want *portalv1.FileVersion) *portalv1.FsResponse {
+		t.Helper()
+		r := c.do(saveOpen("/note.txt", uint64(len(data)), want, ""))
+		o := r.GetUploadOpened()
+		if o == nil {
+			return r
+		}
+		f, err := s.AttachFile("ctrl", o.GetTransferId(), newSink(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Write([]byte(data))
+		return c.do(commit(o.GetTransferId(), []byte(data)))
+	}
+
+	// 版本一致：覆盖，保留权限位；返回的新版本可以用于下一次保存。
+	e := save("new!", v).GetEntry()
+	if e == nil || e.GetSize() != 4 {
+		t.Fatalf("保存：%v", e)
+	}
+	if b, _ := os.ReadFile(p); string(b) != "new!" {
+		t.Fatalf("内容：%q", b)
+	}
+	if fi, _ := os.Stat(p); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Fatalf("权限位没有保留：%o", fi.Mode().Perm())
+	}
+	v2 := &portalv1.FileVersion{Size: e.GetSize(), ModifiedAtUnixMs: e.GetModifiedAtUnixMs()}
+	if e := save("again", v2).GetEntry(); e == nil {
+		t.Fatal("用返回的版本再次保存失败")
+	}
+
+	// 打开时版本已不一致（v 是旧版本）。
+	wantCode(t, "旧版本", errOf(save("x", v)), portalv1.ErrorCode_ERROR_CODE_FILE_CHANGED)
+
+	// 打开之后、提交之前文件被改：不覆盖。
+	v3 := versionOf(t, p)
+	o := c.do(saveOpen("/note.txt", 4, v3, "")).GetUploadOpened()
+	f, _ := s.AttachFile("ctrl", o.GetTransferId(), newSink(), 0)
+	f.Write([]byte("mine"))
+	mustWrite(t, p, "other")
+	later := time.UnixMilli(v3.GetModifiedAtUnixMs()).Add(time.Second)
+	if err := os.Chtimes(p, later, later); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, "提交前被修改", errOf(c.do(commit(o.GetTransferId(), []byte("mine")))), portalv1.ErrorCode_ERROR_CODE_FILE_CHANGED)
+	if b, _ := os.ReadFile(p); string(b) != "other" {
+		t.Fatalf("被覆盖了：%q", b)
+	}
+	if _, err := os.Stat(p + PartSuffix); !os.IsNotExist(err) {
+		t.Fatal("冲突后 .portal-part 应被删除")
+	}
+
+	// 续传沿用首次的 expected：续传请求不带 expected 也不能绕过检查。
+	v4 := versionOf(t, p)
+	o = c.do(saveOpen("/note.txt", 4, v4, "")).GetUploadOpened()
+	f, _ = s.AttachFile("ctrl", o.GetTransferId(), newSink(), 0)
+	f.Write([]byte("mi"))
+	f.Close()
+	if err := os.Chtimes(p, later.Add(time.Second), later.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	o2 := c.do(uploadOpen("/note.txt", 4, true, o.GetTransferId())).GetUploadOpened()
+	f, _ = s.AttachFile("ctrl", o2.GetTransferId(), newSink(), 0)
+	f.Write([]byte("ne"))
+	wantCode(t, "续传绕过", errOf(c.do(commit(o.GetTransferId(), []byte("mine")))), portalv1.ErrorCode_ERROR_CODE_FILE_CHANGED)
+
+	// 目标被删除。
+	v5 := versionOf(t, p)
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, "已删除", errOf(save("x", v5)), portalv1.ErrorCode_ERROR_CODE_FILE_CHANGED)
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Fatal("被删除的文件不应被重新创建")
+	}
+
+	// 符号链接：不允许编辑保存。
+	if runtime.GOOS != "windows" {
+		mustWrite(t, filepath.Join(dir, "real.txt"), "abc")
+		if err := os.Symlink("real.txt", filepath.Join(dir, "link.txt")); err != nil {
+			t.Fatal(err)
+		}
+		lv := versionOf(t, filepath.Join(dir, "real.txt"))
+		r := c.do(saveOpen("/link.txt", 1, lv, ""))
+		wantCode(t, "符号链接", errOf(r), portalv1.ErrorCode_ERROR_CODE_FILE_CHANGED)
+	}
+}
+
+// errOf 把错误响应转成 error，便于 wantCode。
+func errOf(r *portalv1.FsResponse) error {
+	if e := r.GetError(); e != nil {
+		return errorf(e.GetCode(), "%s", e.GetMessage())
+	}
+	return nil
+}
+
 func TestUploadCancelAndTakeover(t *testing.T) {
 	s, dir := newService(t)
 	c := newClient(t, s)

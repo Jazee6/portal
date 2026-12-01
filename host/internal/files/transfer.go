@@ -37,6 +37,9 @@ type upload struct {
 	part   loc
 	size   uint64
 
+	// expected 不为 nil 时是编辑保存：目标必须仍是这个版本（见 checkVersion）。
+	expected *portalv1.FileVersion
+
 	mu        sync.Mutex
 	overwrite bool
 	state     uploadState
@@ -66,7 +69,11 @@ func (s *Service) uploadOpen(c *Conn, req *portalv1.UploadOpen) (*portalv1.Uploa
 	if target.protected {
 		return nil, protectedError(target)
 	}
-	if err := checkTarget(target, req.GetOverwrite()); err != nil {
+	if req.GetExpected() != nil {
+		if _, err := checkVersion(target, req.GetExpected()); err != nil {
+			return nil, err
+		}
+	} else if err := checkTarget(target, req.GetOverwrite()); err != nil {
 		return nil, err
 	}
 	dir, err := s.fs.resolve(parent(target.virtual))
@@ -120,10 +127,26 @@ func (s *Service) uploadOpen(c *Conn, req *portalv1.UploadOpen) (*portalv1.Uploa
 	}
 	u := &upload{
 		id: newID(), target: target, part: part, size: req.GetSize(), overwrite: req.GetOverwrite(),
-		f: f, h: sha256.New(), notify: c, changed: make(chan struct{}),
+		expected: req.GetExpected(), f: f, h: sha256.New(), notify: c, changed: make(chan struct{}),
 	}
 	s.transfers[u.id] = u
 	return &portalv1.UploadOpened{TransferId: u.id}, nil
+}
+
+// checkVersion 检查编辑保存的目标仍是 want 这个版本的普通文件，返回它的权限位。
+// 不跟随符号链接：链接会被保存替换成普通文件，所以不允许。
+func checkVersion(target loc, want *portalv1.FileVersion) (fs.FileMode, error) {
+	fi, err := target.b.Lstat(target.name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, errorf(portalv1.ErrorCode_ERROR_CODE_FILE_CHANGED, "%s no longer exists", target.virtual)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if !fi.Mode().IsRegular() || uint64(fi.Size()) != want.GetSize() || fi.ModTime().UnixMilli() != want.GetModifiedAtUnixMs() {
+		return 0, errorf(portalv1.ErrorCode_ERROR_CODE_FILE_CHANGED, "%s", target.virtual)
+	}
+	return fi.Mode().Perm(), nil
 }
 
 // checkTarget 检查上传目标：不能是目录；不覆盖时不能已存在。
@@ -314,12 +337,24 @@ func (u *upload) waitComplete(timeout time.Duration, done <-chan struct{}) error
 func (u *upload) finish(fsys *FS, sum []byte) (*portalv1.FileEntry, error) {
 	u.state = stateDone
 	u.broadcast()
-	err := u.f.Close()
-	if err == nil && !bytes.Equal(u.h.Sum(nil), sum) {
+	var err error
+	if !bytes.Equal(u.h.Sum(nil), sum) {
 		err = errorf(portalv1.ErrorCode_ERROR_CODE_CHECKSUM_MISMATCH, "sha256 mismatch")
 	}
-	if err == nil {
+	switch {
+	case err != nil:
+	case u.expected != nil:
+		// 编辑保存：上传期间目标被改过则不覆盖；保留原来的权限位（.portal-part 按 0644 创建）。
+		var mode fs.FileMode
+		mode, err = checkVersion(u.target, u.expected)
+		if err == nil && !fsys.windows {
+			err = u.f.Chmod(mode)
+		}
+	default:
 		err = checkTarget(u.target, u.overwrite)
+	}
+	if cerr := u.f.Close(); err == nil {
+		err = cerr
 	}
 	if err == nil {
 		err = u.part.b.Rename(u.part.name, u.target.name)

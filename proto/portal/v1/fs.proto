@@ -109,6 +109,8 @@ message FsDelete {
 //    通道在写够之前关闭时返回 CANCELLED；校验失败返回 CHECKSUM_MISMATCH，并删除 .portal-part、作废该传输。
 // 断点续传：在同一标签页内用 resume_transfer_id 重新 UploadOpen（path、size 须与首次一致），
 // 从返回的 offset 续写；Host 先断开该传输原有的通道。写入出错时 Host 推送 TransferFinished 并关闭通道，可以续传。
+// 编辑保存：带上 expected（打开时的版本）。UploadOpen 与 UploadCommit 时目标都必须仍是普通文件且大小、修改时间一致，
+// 否则返回 FILE_CHANGED（目标被删除或变成符号链接也是）；通过时覆盖目标并保留它的权限位。续传沿用首次的 expected。
 
 message UploadOpen {
   string path = 1;
@@ -117,6 +119,14 @@ message UploadOpen {
   bool overwrite = 3;
   // 续传之前的传输。
   string resume_transfer_id = 4;
+  // 编辑保存时目标应有的版本；设置时隐含覆盖。
+  FileVersion expected = 5;
+}
+
+// 文件的版本：大小与修改时间（毫秒）。
+message FileVersion {
+  uint64 size = 1;
+  int64 modified_at_unix_ms = 2;
 }
 
 message UploadOpened {
