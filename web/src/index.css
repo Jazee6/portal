@@ -2,6 +2,7 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@xterm/xterm/css/xterm.css";
+@import "./typeset.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -126,4 +127,27 @@
   html {
     @apply font-sans;
   }
+}
+
+/* Markdown 预览的 Typeset 预设。 */
+.typeset-portal {
+  --typeset-font-heading: inherit;
+  --typeset-font-mono: var(--font-mono, ui-monospace, monospace);
+  --typeset-size: 15px;
+}
+
+/* 编辑器语法高亮（code-editor.tsx）。 */
+:root {
+  --code-keyword: #cf222e;
+  --code-string: #0a3069;
+  --code-number: #0550ae;
+  --code-function: #8250df;
+  --code-type: #953800;
+}
+.dark {
+  --code-keyword: #ff7b72;
+  --code-string: #a5d6ff;
+  --code-number: #79c0ff;
+  --code-function: #d2a8ff;
+  --code-type: #ffa657;
 }

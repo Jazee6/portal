@@ -91,6 +91,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { startDownload } from "@/lib/download";
 import { formatBytes, formatTime, fsErrorText } from "@/lib/files-format";
 import {
   collect,
@@ -99,13 +100,6 @@ import {
   type Picked,
 } from "@/lib/portal/drop";
 import { fsClient, joinPath, pathSegments } from "@/lib/portal/files";
-import {
-  isAbort,
-  pickTargets,
-  type SaveTarget,
-  streamTarget,
-  supportsFsa,
-} from "@/lib/portal/save";
 import { transfers } from "@/lib/portal/transfers";
 import { m } from "@/paraglide/messages.js";
 import { getLocale } from "@/paraglide/runtime.js";
@@ -180,7 +174,7 @@ function NameCell({ r }: { r: Row }) {
       <span className="truncate">{r.name}</span>
     </>
   );
-  return r.dir ? (
+  return (
     <Button
       variant="link"
       size="sm"
@@ -189,8 +183,6 @@ function NameCell({ r }: { r: Row }) {
     >
       {label}
     </Button>
-  ) : (
-    <span className="flex min-w-0 items-center gap-2">{label}</span>
   );
 }
 
@@ -210,12 +202,10 @@ function ActionsCell({ r }: { r: Row }) {
         <MoreHorizontalIcon />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {r.dir && (
-          <DropdownMenuItem onClick={() => actions.open(r)}>
-            <FolderIcon />
-            {m.files_open()}
-          </DropdownMenuItem>
-        )}
+        <DropdownMenuItem onClick={() => actions.open(r)}>
+          {r.dir ? <FolderIcon /> : <FileIcon />}
+          {m.files_open()}
+        </DropdownMenuItem>
         <DropdownMenuItem onClick={() => actions.download([r])}>
           <DownloadIcon />
           {m.files_download()}
@@ -314,7 +304,7 @@ function sortRows(rows: Row[], sorting: SortingState): Row[] {
   });
 }
 
-function ToolButton({
+export function ToolButton({
   label,
   onClick,
   disabled,
@@ -412,9 +402,11 @@ function PathBreadcrumb({
 export function FilesView({
   path,
   onNavigate,
+  onOpenFile,
 }: {
   path: string;
   onNavigate: (path: string) => void;
+  onOpenFile: (path: string) => void;
 }) {
   const { client, state } = usePortal();
   const fs = fsClient(client);
@@ -492,26 +484,10 @@ export function FilesView({
     [listing, sorting],
   );
 
-  const download = (items: Row[]) => {
-    const names = items.map((r) => (r.dir ? `${r.name}.zip` : r.name));
-    const enqueue = (targets: SaveTarget[]) =>
-      queue.download(
-        items.map((r, i) => ({
-          path: r.path,
-          name: names[i],
-          archive: r.dir,
-          target: targets[i],
-        })),
-      );
-    if (!supportsFsa()) return enqueue(names.map((n) => streamTarget(n)));
-    // 保存对话框必须在点击的同一个任务里打开。
-    pickTargets(names).then(enqueue, (e) => {
-      if (!isAbort(e)) toast.error(m.files_error_failed());
-    });
-  };
+  const download = (items: Row[]) => startDownload(queue, items);
 
   const actions: Actions = {
-    open: (r) => onNavigate(r.path),
+    open: (r) => (r.dir ? onNavigate(r.path) : onOpenFile(r.path)),
     download,
     rename: (r) => setRenaming(r),
     remove: (rs) => setDeleting(rs),
@@ -638,9 +614,7 @@ export function FilesView({
             <TableRow
               key={row.id}
               data-state={row.getIsSelected() ? "selected" : undefined}
-              onDoubleClick={() =>
-                row.original.dir && onNavigate(row.original.path)
-              }
+              onDoubleClick={() => actions.open(row.original)}
             >
               {row.getAllCells().map((cell) => (
                 <TableCell

@@ -423,7 +423,7 @@ function isActive(s: TransferStatus): boolean {
   return s === "queued" || s === "running" || s === "waiting";
 }
 
-function closeChannel(dc: RTCDataChannel | null) {
+export function closeChannel(dc: RTCDataChannel | null) {
   try {
     dc?.close();
   } catch {
@@ -431,7 +431,7 @@ function closeChannel(dc: RTCDataChannel | null) {
   }
 }
 
-function send(dc: RTCDataChannel, b: Uint8Array) {
+export function send(dc: RTCDataChannel, b: Uint8Array) {
   try {
     dc.send(b as Uint8Array<ArrayBuffer>);
   } catch {
@@ -440,7 +440,7 @@ function send(dc: RTCDataChannel, b: Uint8Array) {
 }
 
 // 发送缓冲高于上水位时等它降到下水位。
-function drain(dc: RTCDataChannel): Promise<void> {
+export function drain(dc: RTCDataChannel): Promise<void> {
   if (dc.readyState !== "open")
     return Promise.reject(new RequestError("disconnected"));
   if (dc.bufferedAmount <= HIGH_WATER) return Promise.resolve();

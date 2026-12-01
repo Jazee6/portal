@@ -11,6 +11,7 @@ import type { PortalClient, State } from "./client";
 import { FsClient, pathSegments } from "./files";
 import type { SaveTarget } from "./save";
 import { hashFile, Transfers } from "./transfers";
+import { readFile, saveFile, TooLargeError } from "./content";
 
 type ResultInit = MessageInitShape<typeof FsResponseSchema>["result"];
 
@@ -184,6 +185,7 @@ class FakeHost {
   >();
   downloads = new Map<string, { data: Uint8Array; offset: number }>();
   commits: Uint8Array[] = [];
+  opens: { overwrite: boolean; expected?: { size: bigint } }[] = [];
   // 上传通道收到这么多字节后断开（模拟断线）。
   cutUploadAt = -1;
   // 续传时 Host 的 offset 比实际写入的少（模拟最后几块还在缓冲中）。
@@ -211,6 +213,7 @@ class FakeHost {
     switch (r.case) {
       case "uploadOpen": {
         const v = r.value;
+        this.opens.push(v);
         const old = v.resumeTransferId
           ? this.uploads.get(v.resumeTransferId)
           : undefined;
@@ -416,4 +419,38 @@ describe("Transfers", () => {
       expect(target2.closed).toBe(2);
     },
   );
+});
+
+describe("readFile / saveFile", () => {
+  test("读进内存：TransferFinished 先于最后的数据到达", async () => {
+    const { c, fs } = setup();
+    const host = new FakeHost(c);
+    const data = new Uint8Array(20000).map((_, i) => i % 251);
+    host.files.set("/a.bin", data);
+    const r = await readFile(fs, "/a.bin", 1 << 20);
+    expect(r.bytes).toEqual(data);
+    expect(r.version.size).toBe(20000n);
+    await expect(readFile(fs, "/a.bin", 100)).rejects.toBeInstanceOf(
+      TooLargeError,
+    );
+  });
+
+  test("保存：带 expected 时不设 overwrite，内容与哈希一致", async () => {
+    const { c, fs } = setup();
+    const host = new FakeHost(c);
+    const data = new TextEncoder().encode("x".repeat(40000));
+    await saveFile(fs, "/b.txt", data, {
+      size: 3n,
+      modifiedAtUnixMs: 7n,
+    } as never);
+    expect(host.files.get("/b.txt")).toEqual(data);
+    expect(host.commits[0]).toEqual(await hashFile(new Blob([data])));
+    expect(host.opens[0]).toMatchObject({
+      overwrite: false,
+      expected: { size: 3n },
+    });
+    await saveFile(fs, "/b.txt", new Uint8Array());
+    expect(host.opens[1].overwrite).toBe(true);
+    expect(host.files.get("/b.txt")).toEqual(new Uint8Array());
+  });
 });

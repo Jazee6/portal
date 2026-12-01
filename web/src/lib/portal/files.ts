@@ -11,6 +11,7 @@ import { AccessLevel, ErrorCode } from "@portal/proto/common";
 import {
   type DownloadOpened,
   type FileEntry,
+  type FileVersion,
   type FsDirectory,
   FsRequestSchema,
   type FsResponse,
@@ -238,6 +239,7 @@ export class FsClient {
     size: bigint;
     overwrite?: boolean;
     resumeTransferId?: string;
+    expected?: FileVersion;
   }): Promise<UploadOpened> {
     return this.expect("uploadOpened", { case: "uploadOpen", value });
   }
