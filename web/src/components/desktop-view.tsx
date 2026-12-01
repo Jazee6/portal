@@ -461,6 +461,10 @@ function Surface({
   const clipboard = desktopClipboard(client);
   const clip = useSyncExternalStore(clipboard.subscribe, clipboard.getSnapshot);
   const coarse = useCoarsePointer();
+  const modState = useSyncExternalStore(mods.subscribe, mods.getSnapshot);
+  // 物理键盘上有粘滞修饰键（如“Win + 下一个按键”）时，textarea 设为只读，本地输入法不接管下一次按键；
+  // 触屏上不这样做，只读会收起软键盘。
+  const imeOff = !coarse && Object.values(modState).some((s) => s !== "off");
   const surfaceRef = useRef<HTMLDivElement>(null);
   const cursorRef = useRef<HTMLDivElement>(null);
   // 按下粘贴快捷键后，先把本地剪贴板发给 Host，Host 写入后再转发按键；期间的按键依次排队。
@@ -866,6 +870,7 @@ function Surface({
             autoComplete="off"
             autoCorrect="off"
             spellCheck={false}
+            readOnly={imeOff}
             className="pointer-events-none absolute top-0 left-0 size-px resize-none text-base opacity-0"
             onKeyDown={onKeyDown}
             onKeyUp={onKeyUp}
