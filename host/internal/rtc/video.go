@@ -1,0 +1,126 @@
+package rtc
+
+import (
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pion/rtp"
+	"github.com/pion/rtp/codecs"
+	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media"
+)
+
+// videoMTU 与 Pion 的 TrackLocalStaticSample 相同。
+const videoMTU = 1200
+
+// ErrCodecNotNegotiated 表示对端没有协商这种编码。
+var ErrCodecNotNegotiated = errors.New("rtc: codec not negotiated")
+
+// VideoTrack 是 Desktop 的视频轨。只有一个 SSRC，RTP 序号与时间戳连续；每帧按自己的编码选择 payloader，
+// 并写上协商出的 payload type。所以 H.264 与 AV1 之间切换不需要重新协商，也不换轨（见 ADR-0008）。
+type VideoTrack struct {
+	mu sync.Mutex
+	w  webrtc.TrackLocalWriter
+	// ssrc 与 pt 在 Bind 时取得；pt 的键是小写的 MIME 类型。
+	ssrc      uint32
+	pt        map[string]uint8
+	payloader map[string]rtp.Payloader
+	seq       rtp.Sequencer
+	ts        uint32
+	// rem 是不足一个时钟周期的余数（单位：1/90000 纳秒）。
+	rem int64
+}
+
+func newVideoTrack() *VideoTrack {
+	return &VideoTrack{
+		seq: rtp.NewRandomSequencer(),
+		ts:  rand.Uint32(), //nolint:gosec // RTP 时间戳的初值只要求不可预测，不用于安全目的
+		payloader: map[string]rtp.Payloader{
+			strings.ToLower(webrtc.MimeTypeH264): &codecs.H264Payloader{},
+			strings.ToLower(webrtc.MimeTypeAV1):  &codecs.AV1Payloader{},
+		},
+	}
+}
+
+// Bind 记下协商出的各编码的 payload type，返回 H.264（没有时返回 AV1）作为这条轨的“主”编码。
+// 两种编码都是 90 kHz、RTCP 反馈相同，interceptor 按哪一个处理都一样。
+func (t *VideoTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParameters, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	pt := map[string]uint8{}
+	chosen := map[string]webrtc.RTPCodecParameters{}
+	for _, c := range ctx.CodecParameters() {
+		m := strings.ToLower(c.MimeType)
+		if _, ok := t.payloader[m]; !ok {
+			continue
+		}
+		if prev, seen := chosen[m]; seen && !preferH264(m, prev, c) {
+			continue
+		}
+		chosen[m] = c
+		pt[m] = uint8(c.PayloadType)
+	}
+	main, ok := chosen[strings.ToLower(webrtc.MimeTypeH264)]
+	if !ok {
+		if main, ok = chosen[strings.ToLower(webrtc.MimeTypeAV1)]; !ok {
+			return webrtc.RTPCodecParameters{}, webrtc.ErrUnsupportedCodec
+		}
+	}
+	t.w, t.ssrc, t.pt = ctx.WriteStream(), uint32(ctx.SSRC()), pt
+	return main, nil
+}
+
+// preferH264 报告 c 是否比已选的 prev 更合适：H.264 有两个条目，优先 Constrained Baseline（42e01f），与编码器的输出一致。
+func preferH264(mime string, prev, c webrtc.RTPCodecParameters) bool {
+	const constrained = "42e01f"
+	return mime == strings.ToLower(webrtc.MimeTypeH264) &&
+		!strings.Contains(prev.SDPFmtpLine, constrained) && strings.Contains(c.SDPFmtpLine, constrained)
+}
+
+// Unbind 在轨道停止时调用。
+func (t *VideoTrack) Unbind(webrtc.TrackLocalContext) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.w = nil
+	return nil
+}
+
+func (t *VideoTrack) ID() string                { return "desktop" }
+func (t *VideoTrack) RID() string               { return "" }
+func (t *VideoTrack) StreamID() string          { return "portal" }
+func (t *VideoTrack) Kind() webrtc.RTPCodecType { return webrtc.RTPCodecTypeVideo }
+
+// WriteFrame 发送一帧。mime 是这一帧的编码（webrtc.MimeTypeH264 或 webrtc.MimeTypeAV1）：H.264 为 Annex B，
+// AV1 为带 obu_size 的 OBU 序列。时间戳按 s.Duration 推进。绑定之前写入的帧被丢弃。
+func (t *VideoTrack) WriteFrame(mime string, s media.Sample) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.w == nil {
+		return nil
+	}
+	m := strings.ToLower(mime)
+	pt, ok := t.pt[m]
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrCodecNotNegotiated, mime)
+	}
+	total := int64(s.Duration)*90000 + t.rem
+	ticks := uint32(total / int64(time.Second))
+	t.rem = total % int64(time.Second)
+	payloads := t.payloader[m].Payload(videoMTU-12, s.Data)
+	var errs []error
+	for i, p := range payloads {
+		h := rtp.Header{
+			Version: 2, Marker: i == len(payloads)-1, PayloadType: pt,
+			SequenceNumber: t.seq.NextSequenceNumber(), Timestamp: t.ts, SSRC: t.ssrc,
+		}
+		if _, err := t.w.WriteRTP(&h, p); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	t.ts += ticks
+	return errors.Join(errs...)
+}

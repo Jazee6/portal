@@ -5,6 +5,7 @@ package rtc
 import (
 	"cmp"
 	"errors"
+	"strings"
 	"sync"
 
 	"github.com/pion/interceptor"
@@ -83,7 +84,14 @@ var H264 = webrtc.RTPCodecCapability{
 	RTCPFeedback: videoFeedback,
 }
 
-// NewAPI 返回只协商 H.264 视频的 Pion API（含 NACK、RTCP 报告等默认 interceptor），不做带宽估计。
+// AV1 是两端都有硬件编解码时使用的编码（Main profile，见 ADR-0008）。不注册 RTX。
+var AV1 = webrtc.RTPCodecCapability{
+	MimeType: webrtc.MimeTypeAV1, ClockRate: 90000,
+	SDPFmtpLine:  "level-idx=5;profile=0;tier=0",
+	RTCPFeedback: videoFeedback,
+}
+
+// NewAPI 返回协商 H.264 与 AV1 视频的 Pion API（含 NACK、RTCP 报告等默认 interceptor），不做带宽估计。
 func NewAPI() (*webrtc.API, error) { return newAPI(nil, nil) }
 
 // newAPI 在 bwe 非 nil 时加上 GCC 发送端带宽估计与 TWCC 序号；估计器在创建 PeerConnection 时交给 bwe，
@@ -97,6 +105,8 @@ func newAPI(bwe *gccOptions, settings *webrtc.SettingEngine) (*webrtc.API, error
 			SDPFmtpLine:  "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f",
 			RTCPFeedback: videoFeedback,
 		}, PayloadType: 102},
+		// H.264 排在前面：浏览器的 answer 不含 AV1 时照常可用。
+		{RTPCodecCapability: AV1, PayloadType: 45},
 	}
 	for _, c := range codecs {
 		if err := m.RegisterCodec(c, webrtc.RTPCodecTypeVideo); err != nil {
@@ -144,8 +154,10 @@ type Peer struct {
 	pc      *webrtc.PeerConnection
 	control *webrtc.DataChannel
 	video   *webrtc.RTPSender
-	track   *webrtc.TrackLocalStaticSample
-	h       Handlers
+	track   *VideoTrack
+	// av1 表示 answer 中协商出了 AV1。
+	av1 bool
+	h   Handlers
 
 	// bweDone 在 Close 时关闭，结束 watchBandwidth 的 goroutine。
 	bweDone chan struct{}
@@ -198,12 +210,10 @@ func NewPeer(api *webrtc.API, servers []webrtc.ICEServer, opts Options, h Handle
 		p.control.OnOpen(h.ControlOpen)
 	}
 	if opts.Video {
-		// 每个 Peer 一条自己的轨道：切换显示器只换写入的码流，RTP 序号与时间戳保持连续。
-		p.track, err = webrtc.NewTrackLocalStaticSample(H264, "desktop", "portal")
+		// 每个 Peer 一条自己的轨道：切换显示器或编码只换写入的码流，RTP 序号与时间戳保持连续。
+		p.track = newVideoTrack()
 		var t *webrtc.RTPTransceiver
-		if err == nil {
-			t, err = pc.AddTransceiverFromTrack(p.track, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionSendonly})
-		}
+		t, err = pc.AddTransceiverFromTrack(p.track, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionSendonly})
 		if err != nil {
 			_ = pc.Close()
 			return nil, err
@@ -297,6 +307,11 @@ func (p *Peer) HandleSignal(m *portalv1.SignalMessage) error {
 				return err
 			}
 			p.track = nil
+		}
+		if p.track != nil {
+			p.mu.Lock()
+			p.av1 = videoHasCodec(answer, "AV1")
+			p.mu.Unlock()
 		}
 		if err := p.pc.SetRemoteDescription(answer); err != nil {
 			return err
@@ -403,8 +418,40 @@ func videoRejected(answer webrtc.SessionDescription) bool {
 	return true
 }
 
+// videoHasCodec 报告 answer 的视频段是否协商出了某种编码（rtpmap 中的名称，不区分大小写）。
+func videoHasCodec(answer webrtc.SessionDescription, name string) bool {
+	parsed, err := answer.Unmarshal()
+	if err != nil {
+		return false
+	}
+	for _, md := range parsed.MediaDescriptions {
+		if md.MediaName.Media != "video" || md.MediaName.Port.Value == 0 {
+			continue
+		}
+		for _, a := range md.Attributes {
+			if a.Key != "rtpmap" {
+				continue
+			}
+			// "45 AV1/90000"
+			_, enc, ok := strings.Cut(a.Value, " ")
+			if codec, _, _ := strings.Cut(enc, "/"); ok && strings.EqualFold(codec, name) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
 // Video 返回视频轨；没有视频段（Options.Video 为 false），或对端不支持 H.264 时返回 nil。
-func (p *Peer) Video() *webrtc.TrackLocalStaticSample { return p.track }
+func (p *Peer) Video() *VideoTrack { return p.track }
+
+// AV1 报告 answer 中是否协商出了 AV1（收到 answer 之前为 false）。
+func (p *Peer) AV1() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.av1
+}
 
 // SendControl 在 control 通道上发送一条消息。
 func (p *Peer) SendControl(m *portalv1.ControlHostMessage) error {
