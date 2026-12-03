@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package portal.v1;
+
+// 光标由浏览器本地绘制，不画进画面（见 ADR-0009）。
+// `cursor` DataChannel（无序、maxRetransmits=0）由 Controller 在 P2P 连通后打开，View 与 Full 均可；
+// Host → Controller 发送 CursorUpdate，只发 Controller 正在观看（WatchDisplay）的显示器。
+// 形状经 control 的 CursorShape 推送。不推送光标的 Host（旧版，或光标仍画进画面的平台）从不发送 CursorUpdate，
+// 网页收到之前不绘制光标。
+
+message CursorUpdate {
+  // 每条通道从 1 开始递增；Controller 丢弃不比已收到的更新的消息（通道无序）。
+  uint32 seq = 1;
+  string display_id = 2;
+  // 热点位置，相对显示器归一化到 [0,1]，(0,0) 为左上角；可能略超出范围（光标在显示器边缘）。
+  float x = 3;
+  float y = 4;
+  bool visible = 5;
+  // CursorShape.id；0 表示还没有形状。
+  uint32 shape_id = 6;
+}

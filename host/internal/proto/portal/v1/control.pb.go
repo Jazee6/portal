@@ -583,6 +583,7 @@ type ControlEvent struct {
 	//	*ControlEvent_DriverChanged
 	//	*ControlEvent_DriverRequested
 	//	*ControlEvent_QualityChanged
+	//	*ControlEvent_CursorShape
 	Event         isControlEvent_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -688,6 +689,15 @@ func (x *ControlEvent) GetQualityChanged() *QualityChanged {
 	return nil
 }
 
+func (x *ControlEvent) GetCursorShape() *CursorShape {
+	if x != nil {
+		if x, ok := x.Event.(*ControlEvent_CursorShape); ok {
+			return x.CursorShape
+		}
+	}
+	return nil
+}
+
 type isControlEvent_Event interface {
 	isControlEvent_Event()
 }
@@ -720,6 +730,10 @@ type ControlEvent_QualityChanged struct {
 	QualityChanged *QualityChanged `protobuf:"bytes,7,opt,name=quality_changed,json=qualityChanged,proto3,oneof"`
 }
 
+type ControlEvent_CursorShape struct {
+	CursorShape *CursorShape `protobuf:"bytes,8,opt,name=cursor_shape,json=cursorShape,proto3,oneof"`
+}
+
 func (*ControlEvent_AccessLevelChanged) isControlEvent_Event() {}
 
 func (*ControlEvent_ShellSessionsChanged) isControlEvent_Event() {}
@@ -733,6 +747,8 @@ func (*ControlEvent_DriverChanged) isControlEvent_Event() {}
 func (*ControlEvent_DriverRequested) isControlEvent_Event() {}
 
 func (*ControlEvent_QualityChanged) isControlEvent_Event() {}
+
+func (*ControlEvent_CursorShape) isControlEvent_Event() {}
 
 type AccessLevelChanged struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1664,6 +1680,94 @@ func (x *QualityChanged) GetQuality() Quality {
 	return Quality_QUALITY_UNSPECIFIED
 }
 
+// 光标形状（见 cursor.proto）。Host 在第一次推送引用它的 CursorUpdate 之前经 control 推送；同一 id 的内容不变，
+// Controller 按 id 缓存，每个 Controller 每个 id 只推送一次。
+type CursorShape struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Id    uint32                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	// PNG（RGBA，非预乘），尺寸为 Host 显示器的物理像素。反色像素已换成黑色并加白色描边。
+	Png    []byte `protobuf:"bytes,2,opt,name=png,proto3" json:"png,omitempty"`
+	Width  uint32 `protobuf:"varint,3,opt,name=width,proto3" json:"width,omitempty"`
+	Height uint32 `protobuf:"varint,4,opt,name=height,proto3" json:"height,omitempty"`
+	// 热点相对图像左上角的像素位置。
+	HotX          uint32 `protobuf:"varint,5,opt,name=hot_x,json=hotX,proto3" json:"hot_x,omitempty"`
+	HotY          uint32 `protobuf:"varint,6,opt,name=hot_y,json=hotY,proto3" json:"hot_y,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CursorShape) Reset() {
+	*x = CursorShape{}
+	mi := &file_portal_v1_control_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CursorShape) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CursorShape) ProtoMessage() {}
+
+func (x *CursorShape) ProtoReflect() protoreflect.Message {
+	mi := &file_portal_v1_control_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CursorShape.ProtoReflect.Descriptor instead.
+func (*CursorShape) Descriptor() ([]byte, []int) {
+	return file_portal_v1_control_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *CursorShape) GetId() uint32 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *CursorShape) GetPng() []byte {
+	if x != nil {
+		return x.Png
+	}
+	return nil
+}
+
+func (x *CursorShape) GetWidth() uint32 {
+	if x != nil {
+		return x.Width
+	}
+	return 0
+}
+
+func (x *CursorShape) GetHeight() uint32 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *CursorShape) GetHotX() uint32 {
+	if x != nil {
+		return x.HotX
+	}
+	return 0
+}
+
+func (x *CursorShape) GetHotY() uint32 {
+	if x != nil {
+		return x.HotY
+	}
+	return 0
+}
+
 // 上报本 Controller 除 H.264 之外还愿意接收的编码（View 与 Full 均可）。每次 P2P 连通后在 WatchDisplay 之前发送一次，
 // 偏好变化时再发送。没有发送过（如旧版网页）按只接收 H.264 处理。AV1 只在能硬件解码、且没有选“仅 H.264”时列出。
 type SetVideoCodecs struct {
@@ -1675,7 +1779,7 @@ type SetVideoCodecs struct {
 
 func (x *SetVideoCodecs) Reset() {
 	*x = SetVideoCodecs{}
-	mi := &file_portal_v1_control_proto_msgTypes[22]
+	mi := &file_portal_v1_control_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1687,7 +1791,7 @@ func (x *SetVideoCodecs) String() string {
 func (*SetVideoCodecs) ProtoMessage() {}
 
 func (x *SetVideoCodecs) ProtoReflect() protoreflect.Message {
-	mi := &file_portal_v1_control_proto_msgTypes[22]
+	mi := &file_portal_v1_control_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1700,7 +1804,7 @@ func (x *SetVideoCodecs) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetVideoCodecs.ProtoReflect.Descriptor instead.
 func (*SetVideoCodecs) Descriptor() ([]byte, []int) {
-	return file_portal_v1_control_proto_rawDescGZIP(), []int{22}
+	return file_portal_v1_control_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *SetVideoCodecs) GetCodecs() []VideoCodec {
@@ -1741,7 +1845,7 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"\x0eshell_sessions\x18\x04 \x01(\v2\x1b.portal.v1.ShellSessionListH\x00R\rshellSessions\x12>\n" +
 	"\rshell_session\x18\x05 \x01(\v2\x17.portal.v1.ShellSessionH\x00R\fshellSession\x124\n" +
 	"\bdisplays\x18\x06 \x01(\v2\x16.portal.v1.DisplayListH\x00R\bdisplaysB\b\n" +
-	"\x06result\"\xa9\x04\n" +
+	"\x06result\"\xe6\x04\n" +
 	"\fControlEvent\x12Q\n" +
 	"\x14access_level_changed\x18\x01 \x01(\v2\x1d.portal.v1.AccessLevelChangedH\x00R\x12accessLevelChanged\x12S\n" +
 	"\x16shell_sessions_changed\x18\x02 \x01(\v2\x1b.portal.v1.ShellSessionListH\x00R\x14shellSessionsChanged\x12Q\n" +
@@ -1749,7 +1853,8 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"\x10displays_changed\x18\x04 \x01(\v2\x16.portal.v1.DisplayListH\x00R\x0fdisplaysChanged\x12A\n" +
 	"\x0edriver_changed\x18\x05 \x01(\v2\x18.portal.v1.DriverChangedH\x00R\rdriverChanged\x12G\n" +
 	"\x10driver_requested\x18\x06 \x01(\v2\x1a.portal.v1.DriverRequestedH\x00R\x0fdriverRequested\x12D\n" +
-	"\x0fquality_changed\x18\a \x01(\v2\x19.portal.v1.QualityChangedH\x00R\x0equalityChangedB\a\n" +
+	"\x0fquality_changed\x18\a \x01(\v2\x19.portal.v1.QualityChangedH\x00R\x0equalityChanged\x12;\n" +
+	"\fcursor_shape\x18\b \x01(\v2\x16.portal.v1.CursorShapeH\x00R\vcursorShapeB\a\n" +
 	"\x05event\"O\n" +
 	"\x12AccessLevelChanged\x129\n" +
 	"\faccess_level\x18\x01 \x01(\x0e2\x16.portal.v1.AccessLevelR\vaccessLevel\"\xa5\x01\n" +
@@ -1808,7 +1913,14 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"SetQuality\x12,\n" +
 	"\aquality\x18\x01 \x01(\x0e2\x12.portal.v1.QualityR\aquality\">\n" +
 	"\x0eQualityChanged\x12,\n" +
-	"\aquality\x18\x01 \x01(\x0e2\x12.portal.v1.QualityR\aquality\"?\n" +
+	"\aquality\x18\x01 \x01(\x0e2\x12.portal.v1.QualityR\aquality\"\x87\x01\n" +
+	"\vCursorShape\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\rR\x02id\x12\x10\n" +
+	"\x03png\x18\x02 \x01(\fR\x03png\x12\x14\n" +
+	"\x05width\x18\x03 \x01(\rR\x05width\x12\x16\n" +
+	"\x06height\x18\x04 \x01(\rR\x06height\x12\x13\n" +
+	"\x05hot_x\x18\x05 \x01(\rR\x04hotX\x12\x13\n" +
+	"\x05hot_y\x18\x06 \x01(\rR\x04hotY\"?\n" +
 	"\x0eSetVideoCodecs\x12-\n" +
 	"\x06codecs\x18\x01 \x03(\x0e2\x15.portal.v1.VideoCodecR\x06codecs*o\n" +
 	"\aQuality\x12\x17\n" +
@@ -1838,7 +1950,7 @@ func file_portal_v1_control_proto_rawDescGZIP() []byte {
 }
 
 var file_portal_v1_control_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_portal_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
+var file_portal_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_portal_v1_control_proto_goTypes = []any{
 	(Quality)(0),               // 0: portal.v1.Quality
 	(VideoCodec)(0),            // 1: portal.v1.VideoCodec
@@ -1864,10 +1976,11 @@ var file_portal_v1_control_proto_goTypes = []any{
 	(*DriverRequested)(nil),    // 21: portal.v1.DriverRequested
 	(*SetQuality)(nil),         // 22: portal.v1.SetQuality
 	(*QualityChanged)(nil),     // 23: portal.v1.QualityChanged
-	(*SetVideoCodecs)(nil),     // 24: portal.v1.SetVideoCodecs
-	(*Error)(nil),              // 25: portal.v1.Error
-	(*Ack)(nil),                // 26: portal.v1.Ack
-	(AccessLevel)(0),           // 27: portal.v1.AccessLevel
+	(*CursorShape)(nil),        // 24: portal.v1.CursorShape
+	(*SetVideoCodecs)(nil),     // 25: portal.v1.SetVideoCodecs
+	(*Error)(nil),              // 26: portal.v1.Error
+	(*Ack)(nil),                // 27: portal.v1.Ack
+	(AccessLevel)(0),           // 28: portal.v1.AccessLevel
 }
 var file_portal_v1_control_proto_depIdxs = []int32{
 	9,  // 0: portal.v1.ControlRequest.list_shell_sessions:type_name -> portal.v1.ListShellSessions
@@ -1879,11 +1992,11 @@ var file_portal_v1_control_proto_depIdxs = []int32{
 	18, // 6: portal.v1.ControlRequest.request_driver:type_name -> portal.v1.RequestDriver
 	19, // 7: portal.v1.ControlRequest.release_driver:type_name -> portal.v1.ReleaseDriver
 	22, // 8: portal.v1.ControlRequest.set_quality:type_name -> portal.v1.SetQuality
-	24, // 9: portal.v1.ControlRequest.set_video_codecs:type_name -> portal.v1.SetVideoCodecs
+	25, // 9: portal.v1.ControlRequest.set_video_codecs:type_name -> portal.v1.SetVideoCodecs
 	4,  // 10: portal.v1.ControlHostMessage.response:type_name -> portal.v1.ControlResponse
 	5,  // 11: portal.v1.ControlHostMessage.event:type_name -> portal.v1.ControlEvent
-	25, // 12: portal.v1.ControlResponse.error:type_name -> portal.v1.Error
-	26, // 13: portal.v1.ControlResponse.ack:type_name -> portal.v1.Ack
+	26, // 12: portal.v1.ControlResponse.error:type_name -> portal.v1.Error
+	27, // 13: portal.v1.ControlResponse.ack:type_name -> portal.v1.Ack
 	8,  // 14: portal.v1.ControlResponse.shell_sessions:type_name -> portal.v1.ShellSessionList
 	7,  // 15: portal.v1.ControlResponse.shell_session:type_name -> portal.v1.ShellSession
 	15, // 16: portal.v1.ControlResponse.displays:type_name -> portal.v1.DisplayList
@@ -1894,17 +2007,18 @@ var file_portal_v1_control_proto_depIdxs = []int32{
 	20, // 21: portal.v1.ControlEvent.driver_changed:type_name -> portal.v1.DriverChanged
 	21, // 22: portal.v1.ControlEvent.driver_requested:type_name -> portal.v1.DriverRequested
 	23, // 23: portal.v1.ControlEvent.quality_changed:type_name -> portal.v1.QualityChanged
-	27, // 24: portal.v1.AccessLevelChanged.access_level:type_name -> portal.v1.AccessLevel
-	7,  // 25: portal.v1.ShellSessionList.sessions:type_name -> portal.v1.ShellSession
-	14, // 26: portal.v1.DisplayList.displays:type_name -> portal.v1.Display
-	0,  // 27: portal.v1.SetQuality.quality:type_name -> portal.v1.Quality
-	0,  // 28: portal.v1.QualityChanged.quality:type_name -> portal.v1.Quality
-	1,  // 29: portal.v1.SetVideoCodecs.codecs:type_name -> portal.v1.VideoCodec
-	30, // [30:30] is the sub-list for method output_type
-	30, // [30:30] is the sub-list for method input_type
-	30, // [30:30] is the sub-list for extension type_name
-	30, // [30:30] is the sub-list for extension extendee
-	0,  // [0:30] is the sub-list for field type_name
+	24, // 24: portal.v1.ControlEvent.cursor_shape:type_name -> portal.v1.CursorShape
+	28, // 25: portal.v1.AccessLevelChanged.access_level:type_name -> portal.v1.AccessLevel
+	7,  // 26: portal.v1.ShellSessionList.sessions:type_name -> portal.v1.ShellSession
+	14, // 27: portal.v1.DisplayList.displays:type_name -> portal.v1.Display
+	0,  // 28: portal.v1.SetQuality.quality:type_name -> portal.v1.Quality
+	0,  // 29: portal.v1.QualityChanged.quality:type_name -> portal.v1.Quality
+	1,  // 30: portal.v1.SetVideoCodecs.codecs:type_name -> portal.v1.VideoCodec
+	31, // [31:31] is the sub-list for method output_type
+	31, // [31:31] is the sub-list for method input_type
+	31, // [31:31] is the sub-list for extension type_name
+	31, // [31:31] is the sub-list for extension extendee
+	0,  // [0:31] is the sub-list for field type_name
 }
 
 func init() { file_portal_v1_control_proto_init() }
@@ -1944,6 +2058,7 @@ func file_portal_v1_control_proto_init() {
 		(*ControlEvent_DriverChanged)(nil),
 		(*ControlEvent_DriverRequested)(nil),
 		(*ControlEvent_QualityChanged)(nil),
+		(*ControlEvent_CursorShape)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1951,7 +2066,7 @@ func file_portal_v1_control_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_portal_v1_control_proto_rawDesc), len(file_portal_v1_control_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   23,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

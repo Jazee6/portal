@@ -52,6 +52,7 @@ message ControlEvent {
     DriverChanged driver_changed = 5;
     DriverRequested driver_requested = 6;
     QualityChanged quality_changed = 7;
+    CursorShape cursor_shape = 8;
   }
 }
 
@@ -178,6 +179,19 @@ message SetQuality {
 // 当前画质。Controller 打开 control 通道后 Host 先推送一次，之后每次变化时推送。
 message QualityChanged {
   Quality quality = 1;
+}
+
+// 光标形状（见 cursor.proto）。Host 在第一次推送引用它的 CursorUpdate 之前经 control 推送；同一 id 的内容不变，
+// Controller 按 id 缓存，每个 Controller 每个 id 只推送一次。
+message CursorShape {
+  uint32 id = 1;
+  // PNG（RGBA，非预乘），尺寸为 Host 显示器的物理像素。反色像素已换成黑色并加白色描边。
+  bytes png = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  // 热点相对图像左上角的像素位置。
+  uint32 hot_x = 5;
+  uint32 hot_y = 6;
 }
 
 // 视频编码。
