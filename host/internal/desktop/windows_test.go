@@ -105,7 +105,7 @@ func TestWinEncoders(t *testing.T) {
 			samples = append(samples, s)
 			outAt = append(outAt, time.Now())
 			mu.Unlock()
-		}, nil)
+		}, nil, 0)
 		if err != nil {
 			t.Logf("✗ %s hardware=%v: 打开失败: %v", info.Name, info.Hardware, err)
 			continue
@@ -182,7 +182,7 @@ func TestWinAV1Encoder(t *testing.T) {
 			mu.Lock()
 			failed = err
 			mu.Unlock()
-		})
+		}, 0)
 		if err != nil {
 			t.Errorf("%s：打开失败：%v", info.Name, err)
 			continue
@@ -228,11 +228,12 @@ func TestWinCapture(t *testing.T) {
 	ds, _ := src.Displays()
 	dir := diagDir(t)
 	hdr := map[int]bool{}
-	for _, cpu := range []bool{false, true} {
+	// zerocopy：纹理直接送编码器；gpu：视频处理器转换后回读系统内存；cpu：CPU 转换。
+	for _, mode := range []string{"zerocopy", "gpu", "cpu"} {
 		for i, d := range ds {
-			name := fmt.Sprintf("display%d-%s", i+1, map[bool]string{false: "gpu", true: "cpu"}[cpu])
+			name := fmt.Sprintf("display%d-%s", i+1, mode)
 			t.Run(name, func(t *testing.T) {
-				if captureOne(t, src, d, cpu, filepath.Join(dir, name)).Format == dxgiFormatRGBA16F {
+				if captureOne(t, src, d, mode, filepath.Join(dir, name)).Format == dxgiFormatRGBA16F {
 					hdr[i] = true
 				}
 			})
@@ -247,14 +248,16 @@ func TestWinCapture(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			forceLegacyDuplication = true
 			defer func() { forceLegacyDuplication = false }()
-			captureOne(t, src, d, false, filepath.Join(dir, name))
+			captureOne(t, src, d, "gpu", filepath.Join(dir, name))
 		})
 	}
 }
 
-func captureOne(t *testing.T, src Source, d Display, cpu bool, base string) captureDiag {
+func captureOne(t *testing.T, src Source, d Display, mode string, base string) captureDiag {
+	cpu := mode == "cpu"
 	forceCPUConvert = cpu
-	defer func() { forceCPUConvert = false }()
+	zeroCopyOff = mode != "zerocopy"
+	defer func() { forceCPUConvert, zeroCopyOff = false, false }()
 	var mu sync.Mutex
 	var samples []Sample
 	var times []time.Time
@@ -265,6 +268,8 @@ func captureOne(t *testing.T, src Source, d Display, cpu bool, base string) capt
 		defer mu.Unlock()
 		if snap == nil {
 			snap, sw, sh = slices.Clone(f), w, h
+			// 只取第一帧：零拷贝路径上有钩子就要回读，后面的帧不再回读，计时才准。
+			snapshotHook = nil
 		}
 	}
 	defer func() { snapshotHook = nil }()
@@ -342,6 +347,13 @@ func captureOne(t *testing.T, src Source, d Display, cpu bool, base string) capt
 	}
 	t.Logf("open=%v size=%s output=%s gpu=%v encoder=%s rebuilds=%d lastErr=%q",
 		openTime, diag.Size, diag.Output, diag.GPU, diag.Encoder, diag.Rebuilds, diag.LastErr)
+	t.Logf("zeroCopy=%v note=%q slotsBusy=%d", diag.ZeroCopy, diag.ZeroCopyNote, diag.SlotsBusy)
+	if mode == "zerocopy" && !diag.ZeroCopy {
+		t.Logf("注意：没有用上零拷贝（%s），走的是系统内存路径", diag.ZeroCopyNote)
+	}
+	if mode != "zerocopy" && diag.ZeroCopy {
+		t.Error("关掉零拷贝后仍然是零拷贝")
+	}
 	t.Logf("format=%d hdr=%v sdrWhite=%.2f（%.0f 尼特） hdrNote=%q", diag.Format, diag.HDR, diag.White, diag.White*80, diag.HDRNote)
 	t.Logf("acquired=%d emitted=%d samples=%d keyframes=%d bytes=%d keyframeAfterAsk=%v",
 		diag.Acquired, diag.Emitted, len(samples), keys, h264.Len(), keyAfterAsk)

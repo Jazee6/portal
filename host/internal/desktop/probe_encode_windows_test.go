@@ -18,8 +18,6 @@ import (
 // 第二轮探测：AV1 码率控制、编码中途改 QP、真实的 10 bit 编码、直接送 GPU 纹理编码。只记录，不判失败。
 
 var (
-	procMFCreateDXGISurfaceBuffer = modMFPlat.NewProc("MFCreateDXGISurfaceBuffer")
-
 	codecMaxBitRate = windows.GUID{Data1: 0x9651eae4, Data2: 0x39b9, Data3: 0x4ebf, Data4: [8]byte{0x85, 0xef, 0xd7, 0xf4, 0x44, 0xec, 0x74, 0x65}}
 )
 
@@ -29,8 +27,6 @@ const (
 	d3d11BindShaderRes     = 0x8
 	d3d11CPUAccessWrite    = 0x10000
 	d3d11MapWrite          = 2
-	bufSetCurrentLength    = 6 // IMFMediaBuffer::SetCurrentLength
-	bufGetMaxLength        = 7
 )
 
 // probeOpts 描述 openProbe 怎样配置编码器；与 openEncoder 的区别是每一步都能换，并记下 ICodecAPI 设置的 HRESULT。
@@ -481,26 +477,6 @@ func newTexture(dev com, w, h int, format, usage, bind, cpu uint32) (com, error)
 	d := texture2DDesc{Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1, Format: format, SampleCount: 1, Usage: usage, BindFlags: bind, CPUAccessFlags: cpu}
 	var t com
 	return t, check("CreateTexture2D", vcall(dev, devCreateTexture2D, uintptr(unsafe.Pointer(&d)), 0, uintptr(unsafe.Pointer(&t))))
-}
-
-// textureSample 把一张 GPU 纹理包成 IMFSample（不复制像素）。
-func textureSample(tex com) (com, error) {
-	var buf, s com
-	r, _, _ := procMFCreateDXGISurfaceBuffer.Call(uintptr(unsafe.Pointer(&iidID3D11Texture2D)), uintptr(tex), 0, 0, uintptr(unsafe.Pointer(&buf)))
-	if err := check("MFCreateDXGISurfaceBuffer", r); err != nil {
-		return 0, err
-	}
-	defer buf.release()
-	var n uint32
-	if check("GetMaxLength", vcall(buf, bufGetMaxLength, uintptr(unsafe.Pointer(&n)))) == nil {
-		vcall(buf, bufSetCurrentLength, uintptr(n))
-	}
-	r, _, _ = procMFCreateSample.Call(uintptr(unsafe.Pointer(&s)))
-	if err := check("MFCreateSample", r); err != nil {
-		return 0, err
-	}
-	vcall(s, 42, uintptr(buf))
-	return s, nil
 }
 
 // probeZeroCopy 把 NV12 画面放进 GPU 纹理，直接以纹理样本送给绑定了 DXGI 设备管理器的编码器，码流写进 portal-diag 供检查画面。

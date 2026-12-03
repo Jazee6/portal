@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,8 +15,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Windows：DXGI Desktop Duplication 采集 → D3D11 视频处理器缩放并转成 NV12（失败时回落到 CPU 转换）→ 回读系统内存 →
-// Media Foundation H.264 / AV1。Desktop Duplication 的画面里没有光标，光标的形状与位置单独推送，由浏览器绘制（见 ADR-0009）。
+// Windows：DXGI Desktop Duplication 采集 → D3D11 视频处理器缩放并转成 NV12（失败时回落到 CPU 转换）→ 硬件 MFT 接受
+// DXGI 设备管理器时直接送纹理（零拷贝，见 zerocopy_windows.go），否则回读系统内存 → Media Foundation H.264 / AV1。Desktop Duplication 的画面里没有光标，光标的形状与位置单独推送，由浏览器绘制（见 ADR-0009）。
 // HDR 显示器的 FP16 画面先在 GPU 上色调映射成 SDR（见 hdr_windows.go）。所有 D3D 调用都在同一个锁定的系统线程上。已知限制：旋转的显示器未处理；UAC / 锁屏的安全桌面采集不到（期间画面停住）。
 
 const (
@@ -222,6 +223,8 @@ var (
 	encoderPrefer   string
 	forceCPUConvert bool
 	snapshotHook    func(nv12 []byte, w, h int)
+	// zeroCopyOff 关闭 GPU 零拷贝（PORTAL_ZEROCOPY=0，对比 CPU 占用用）。
+	zeroCopyOff = os.Getenv("PORTAL_ZEROCOPY") == "0"
 )
 
 type winStream struct {
@@ -232,10 +235,12 @@ type winStream struct {
 	// wantRate、wantFPS 是 SetRate 要求的码率与帧率，由采集循环取用。
 	wantRate atomic.Int64
 	wantFPS  atomic.Int32
-	start    chan struct{}
-	quit     chan struct{}
-	done     chan struct{}
-	once     sync.Once
+	// noZeroCopy：零拷贝路径持续出错过，这一路之后只走系统内存。
+	noZeroCopy atomic.Bool
+	start      chan struct{}
+	quit       chan struct{}
+	done       chan struct{}
+	once       sync.Once
 
 	mu   sync.Mutex
 	diag captureDiag
@@ -254,6 +259,9 @@ type captureDiag struct {
 	HDR               bool    // 是否走了 HDR 色调映射
 	White             float32 // SDR 白点（scRGB，1.0 = 80 尼特）
 	HDRNote           string  // HDR 相关的回落原因
+	ZeroCopy          bool    // 纹理直接送进编码器
+	ZeroCopyNote      string  // 没有用零拷贝的原因
+	SlotsBusy         int     // 纹理都在编码器手里、延后出帧的次数
 	Convert, Total    durations
 }
 
@@ -325,6 +333,11 @@ type capture struct {
 	hdrOn      bool // 画面是 FP16，经 hdr 色调映射到 copyTex
 	hdr        hdrState
 	hdrNote    string
+	// zeroCopy：编码器绑定了设备管理器 mgr，纹理池 zc 里的纹理直接送进编码器。
+	mgr          com
+	zc           []*zcSlot
+	zeroCopy     bool
+	zeroCopyNote string
 }
 
 func (s *winStream) run(ready chan<- error) {
@@ -332,7 +345,7 @@ func (s *winStream) run(ready chan<- error) {
 	defer comThread()()
 	c := &capture{}
 	defer c.teardown()
-	if err := c.setup(s.display, s.cfg, s.emit, s.cursor); err != nil {
+	if err := c.setup(s.display, s.cfg, s.emit, s.cursor, s.zeroCopy()); err != nil {
 		ready <- err
 		return
 	}
@@ -386,16 +399,35 @@ func (s *winStream) run(ready chan<- error) {
 		}
 		if (pending || key) && c.haveImage && time.Since(lastEmit) >= frameGap {
 			t0 := time.Now()
-			conv := c.emit(key)
+			conv, err := c.emit(key)
 			lastEmit = time.Now()
-			pending, key = false, false
 			s.mu.Lock()
-			s.diag.Emitted++
-			if conv > 0 {
-				s.diag.Convert.add(conv)
+			switch {
+			case errors.Is(err, errSlotsBusy):
+				// 纹理都还在编码器手里：下一轮再出这一帧。
+				s.diag.SlotsBusy++
+			case err != nil:
+				s.diag.LastErr = err.Error()
+				pending, key = false, false
+			default:
+				pending, key = false, false
+				s.diag.Emitted++
+				if conv > 0 {
+					s.diag.Convert.add(conv)
+				}
+				s.diag.Total.add(lastEmit.Sub(t0))
 			}
-			s.diag.Total.add(lastEmit.Sub(t0))
 			s.mu.Unlock()
+			if c.zeroCopy && c.enc.GPUFailed() {
+				// 零拷贝路径上编码器持续出错：改走系统内存重建。
+				s.noZeroCopy.Store(true)
+				s.setErr(fmt.Errorf("desktop: zero-copy encoding failed, using system memory: %v", c.enc.lastError()))
+				if !s.rebuild(c) {
+					return
+				}
+				key = true
+				rate = c.enc.bitRate
+			}
 		}
 	}
 }
@@ -407,6 +439,9 @@ func (s *winStream) emit(smp Sample) {
 	default:
 	}
 }
+
+// zeroCopy 报告这一路是否尝试零拷贝。
+func (s *winStream) zeroCopy() bool { return !zeroCopyOff && !s.noZeroCopy.Load() }
 
 // cursor 推送光标变化；Open 返回之前（start 关闭之前）不推送。
 func (s *winStream) cursor(c Cursor) {
@@ -429,6 +464,7 @@ func (s *winStream) noteSetup(c *capture) {
 	s.diag.Encoder = c.enc.info.Name
 	s.diag.BitRate, s.diag.FPS = c.enc.bitRate, int(s.wantFPS.Load())
 	s.diag.Format, s.diag.HDR, s.diag.White, s.diag.HDRNote = c.format, c.hdrOn, c.hdr.white, c.hdrNote
+	s.diag.ZeroCopy, s.diag.ZeroCopyNote = c.zeroCopy, c.zeroCopyNote
 }
 
 // rebuild 在采集失效（分辨率变化、桌面切换、安全桌面）后按退避重建整条管线，直到成功或关闭。
@@ -444,7 +480,7 @@ func (s *winStream) rebuild(c *capture) bool {
 			return false
 		case <-time.After(delay):
 		}
-		err := c.setup(s.display, s.cfg, s.emit, s.cursor)
+		err := c.setup(s.display, s.cfg, s.emit, s.cursor, s.zeroCopy())
 		s.mu.Lock()
 		s.diag.Rebuilds++
 		s.mu.Unlock()
@@ -461,7 +497,7 @@ func (s *winStream) rebuild(c *capture) bool {
 	}
 }
 
-func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), cursor func(Cursor)) error {
+func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), cursor func(Cursor), zeroCopy bool) error {
 	adapter, output, err := findOutput(display)
 	if err != nil {
 		return err
@@ -483,6 +519,7 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), curs
 	if err != nil {
 		return err
 	}
+	protectDevice(c.dev)
 	dup1, err := c.duplicate(output, true)
 	if err != nil {
 		return err
@@ -529,8 +566,30 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), curs
 	}
 	c.clean = make([]byte, c.ow*c.oh*3/2)
 	codec := cmp.Or(cfg.Codec, CodecH264)
-	c.enc, err = newEncoder(codec, c.ow, c.oh, c.bitRate, encoderPrefer, out, cfg.Fail)
-	return err
+	switch {
+	case !zeroCopy:
+		c.zeroCopyNote = "off"
+	case !c.gpu:
+		c.zeroCopyNote = "no video processor"
+	default:
+		if c.mgr, err = newDeviceManager(c.dev); err != nil {
+			c.zeroCopyNote = err.Error()
+		}
+	}
+	c.enc, err = newEncoder(codec, c.ow, c.oh, c.bitRate, encoderPrefer, out, cfg.Fail, c.mgr)
+	if err != nil {
+		return err
+	}
+	c.zeroCopy = c.enc.gpu
+	if !c.zeroCopy {
+		releaseAll(&c.mgr)
+		if c.enc.gpuNote != "" {
+			c.zeroCopyNote = c.enc.gpuNote
+		} else if c.zeroCopyNote == "" {
+			c.zeroCopyNote = "no hardware encoder"
+		}
+	}
+	return nil
 }
 
 func (c *capture) texture(w, h int, format, usage, bind, cpu uint32) (com, error) {
@@ -596,6 +655,8 @@ func (c *capture) teardown() {
 		c.enc.Close()
 		c.enc = nil
 	}
+	// 编码器关闭之后才释放它可能还拿着的纹理和设备管理器。
+	c.teardownZeroCopy()
 	c.hdr.release()
 	c.teardownGPU()
 	releaseAll(&c.dup, &c.ctx, &c.dev)
@@ -665,8 +726,13 @@ func (c *capture) acquire(wait time.Duration) (bool, error) {
 	return changed, nil
 }
 
-// emit 转换（如有新画面）并编码，返回转换耗时。
-func (c *capture) emit(key bool) time.Duration {
+// emit 转换（如有新画面）并编码，返回转换耗时。零拷贝时每次都从 copyTex 转换一张纹理；纹理都被占用时返回 errSlotsBusy。
+func (c *capture) emit(key bool) (time.Duration, error) {
+	if c.zeroCopy {
+		t0 := time.Now()
+		err := c.emitGPU(key)
+		return time.Since(t0), err
+	}
 	var conv time.Duration
 	if c.dirty {
 		t0 := time.Now()
@@ -679,7 +745,7 @@ func (c *capture) emit(key bool) time.Duration {
 		snapshotHook(c.clean, c.ow, c.oh)
 	}
 	c.enc.Encode(c.clean, key)
-	return conv
+	return conv, nil
 }
 
 // convert 把最新画面转换为 NV12 写进 c.clean。
@@ -696,6 +762,7 @@ func (c *capture) convert() error {
 			return err
 		}
 		vcall(c.ctx, ctxCopyResource, uintptr(c.staging), uintptr(c.nv12Tex))
+		return c.readStaging()
 	}
 	var m mappedSubresource
 	if err := check("Map", vcall(c.ctx, ctxMap, uintptr(c.staging), 0, d3d11MapRead, 0, uintptr(unsafe.Pointer(&m)))); err != nil {
@@ -703,10 +770,18 @@ func (c *capture) convert() error {
 	}
 	defer vcall(c.ctx, ctxUnmap, uintptr(c.staging), 0)
 	pitch := int(m.RowPitch)
-	if !c.gpu {
-		bgraToNV12(c.clean, c.ow, c.oh, unsafe.Slice((*byte)(cPtr(m.Data)), pitch*c.h), c.w, c.h, pitch)
-		return nil
+	bgraToNV12(c.clean, c.ow, c.oh, unsafe.Slice((*byte)(cPtr(m.Data)), pitch*c.h), c.w, c.h, pitch)
+	return nil
+}
+
+// readStaging 把 NV12 暂存纹理回读进 c.clean。
+func (c *capture) readStaging() error {
+	var m mappedSubresource
+	if err := check("Map", vcall(c.ctx, ctxMap, uintptr(c.staging), 0, d3d11MapRead, 0, uintptr(unsafe.Pointer(&m)))); err != nil {
+		return err
 	}
+	defer vcall(c.ctx, ctxUnmap, uintptr(c.staging), 0)
+	pitch := int(m.RowPitch)
 	// NV12 的 UV 平面紧跟在 Y 平面（RowPitch × 高度）之后。
 	src := unsafe.Slice((*byte)(cPtr(m.Data)), pitch*c.oh*3/2)
 	for y := range c.oh * 3 / 2 {

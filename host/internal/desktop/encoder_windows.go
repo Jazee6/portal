@@ -16,7 +16,7 @@ import (
 )
 
 // Media Foundation 编码。H.264 优先硬件 MFT（通常是异步的），不可用时回落到微软的软件编码器；AV1 只用硬件 MFT（见 ADR-0008）。
-// 输入是系统内存中的 NV12。
+// 输入是系统内存中的 NV12，或者（硬件 MFT 接受 DXGI 设备管理器时）GPU 上的 NV12 纹理，见 zerocopy_windows.go。
 
 const (
 	mftEnumFlagSyncMFT       = 0x01
@@ -197,10 +197,13 @@ type mfEncoder struct {
 	codec    com // ICodecAPI，可能没有
 	events   com // IMFMediaEventGenerator（异步 MFT）
 	provides bool
-	outSize  uint32
-	out      func(Sample)
-	start    time.Time
-	done     chan struct{}
+	// gpu：绑定了 DXGI 设备管理器，输入是纹理样本；gpuNote 是没能绑定的原因。
+	gpu     bool
+	gpuNote string
+	outSize uint32
+	out     func(Sample)
+	start   time.Time
+	done    chan struct{}
 
 	mu         sync.Mutex
 	seqHeader  []byte
@@ -208,9 +211,10 @@ type mfEncoder struct {
 	pending    com
 	pendingKey bool
 	closed     bool
-	// errRun 是连续出错的次数，出帧后清零；failed：已经调用过 fail。
-	errRun int
-	failed bool
+	// errRun 是连续出错的次数，出帧后清零；failed：已经调用过 fail；gpuFailed：零拷贝路径上持续出错。
+	errRun    int
+	failed    bool
+	gpuFailed bool
 	// 诊断计数。
 	inputs, outputs int
 	lastErr         error
@@ -220,8 +224,29 @@ type mfEncoder struct {
 var errNoEncoder = errors.New("desktop: no usable encoder")
 
 // newEncoder 依次尝试各个编码器，返回第一个能按要求配置的。prefer 非空时只用名字包含它的编码器（诊断用）。
-// fail 在 AV1 编码器运行中持续出错时调用一次（H.264 不调用），可以为 nil。
-func newEncoder(codec Codec, w, h, bitRate int, prefer string, out func(Sample), fail func(error)) (*mfEncoder, error) {
+// fail 在 AV1 编码器运行中持续出错时调用一次（H.264 不调用），可以为 nil。mgr 非 0 时让硬件编码器绑定这个 DXGI 设备管理器，
+// 先找接受它的编码器，都不接受时再按系统内存输入打开（见 mfEncoder.gpu）。
+func newEncoder(codec Codec, w, h, bitRate int, prefer string, out func(Sample), fail func(error), mgr com) (*mfEncoder, error) {
+	if mgr != 0 {
+		var notes []string
+		enc, err := pickEncoder(codec, w, h, bitRate, prefer, out, fail, mgr, &notes)
+		if err == nil && enc.gpu {
+			return enc, nil
+		}
+		if enc != nil {
+			enc.Close()
+		}
+		enc, err = pickEncoder(codec, w, h, bitRate, prefer, out, fail, 0, nil)
+		if enc != nil {
+			enc.gpuNote = strings.Join(notes, "; ")
+		}
+		return enc, err
+	}
+	return pickEncoder(codec, w, h, bitRate, prefer, out, fail, 0, nil)
+}
+
+// pickEncoder 返回第一个能按要求配置的编码器。mgr 非 0 时只要接受设备管理器的硬件编码器，不接受的原因记进 notes。
+func pickEncoder(codec Codec, w, h, bitRate int, prefer string, out func(Sample), fail func(error), mgr com, notes *[]string) (*mfEncoder, error) {
 	list := enumEncoders(codec)
 	var errs []string
 	var enc *mfEncoder
@@ -230,7 +255,16 @@ func newEncoder(codec Codec, w, h, bitRate int, prefer string, out func(Sample),
 			info.act.release()
 			continue
 		}
-		e, err := openEncoder(info, codec, w, h, bitRate, out, fail)
+		if mgr != 0 && !info.Hardware {
+			info.act.release()
+			continue
+		}
+		e, err := openEncoder(info, codec, w, h, bitRate, out, fail, mgr)
+		if err == nil && mgr != 0 && !e.gpu {
+			*notes = append(*notes, fmt.Sprintf("%s: %s", info.Name, e.gpuNote))
+			e.Close()
+			continue
+		}
 		if err != nil {
 			// openEncoder 失败时已经释放了 info.act。
 			errs = append(errs, fmt.Sprintf("%s: %v", info.Name, err))
@@ -247,7 +281,7 @@ func newEncoder(codec Codec, w, h, bitRate int, prefer string, out func(Sample),
 	return enc, nil
 }
 
-func openEncoder(info encoderInfo, codec Codec, w, h, bitRate int, out func(Sample), fail func(error)) (e *mfEncoder, err error) {
+func openEncoder(info encoderInfo, codec Codec, w, h, bitRate int, out func(Sample), fail func(error), mgr com) (e *mfEncoder, err error) {
 	e = &mfEncoder{info: info, kind: codec, fail: fail, w: w, h: h, bitRate: bitRate, out: out, start: time.Now(), done: make(chan struct{})}
 	defer func() {
 		if err != nil {
@@ -266,6 +300,14 @@ func openEncoder(info encoderInfo, codec Codec, w, h, bitRate int, out func(Samp
 		}
 		_ = setUINT32(attrs, &mfLowLatency, 1)
 		attrs.release()
+	}
+	if mgr != 0 {
+		// 设备管理器必须和编码器在同一块显卡上：属于别的显卡的 MFT 在这里就拒绝（见 roadmap 的零拷贝实测）。
+		if err := check("SET_D3D_MANAGER", vcall(e.mft, mftProcessMessage, mftMessageSetD3DManager, uintptr(mgr))); err != nil {
+			e.gpuNote = err.Error()
+		} else {
+			e.gpu = true
+		}
 	}
 	e.codec, _ = e.mft.query(&iidICodecAPI)
 	e.setCodec(&codecRateControlMode, vtUI4, rateControlCBR)
@@ -442,6 +484,24 @@ func (e *mfEncoder) Encode(frame []byte, key bool) {
 		e.mu.Unlock()
 		return
 	}
+	e.submit(s, key)
+}
+
+// EncodeSample 提交一个现成的样本（零拷贝路径的纹理样本），接管调用方的一个引用。
+func (e *mfEncoder) EncodeSample(s com, key bool) {
+	vcall(s, 36, uintptr(time.Since(e.start)/100))
+	vcall(s, 38, frameDuration100ns)
+	e.submit(s, key)
+}
+
+// GPUFailed 报告零拷贝路径上编码器是否持续出错（之后应改走系统内存）。
+func (e *mfEncoder) GPUFailed() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.gpuFailed
+}
+
+func (e *mfEncoder) submit(s com, key bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
@@ -528,10 +588,15 @@ func (e *mfEncoder) outputLocked() bool {
 	return true
 }
 
-// errLocked 记下错误。AV1 编码器连续出错 av1FailAfter 次时调用一次 fail，由 Hub 改用 H.264。
+// errLocked 记下错误。零拷贝路径上连续出错 zeroCopyFailAfter 次时先标记 gpuFailed（由采集改走系统内存重建）；
+// 系统内存路径上 AV1 编码器连续出错 av1FailAfter 次时调用一次 fail，由 Hub 改用 H.264。
 func (e *mfEncoder) errLocked(err error) {
 	e.lastErr = err
 	e.errRun++
+	if e.gpu {
+		e.gpuFailed = e.gpuFailed || e.errRun >= zeroCopyFailAfter
+		return
+	}
 	if e.kind == CodecAV1 && e.fail != nil && !e.failed && e.errRun >= av1FailAfter {
 		e.failed = true
 		go e.fail(err)
@@ -655,6 +720,13 @@ func (e *mfEncoder) eventLoop() {
 	}
 }
 
+// lastError 返回最近一次错误。
+func (e *mfEncoder) lastError() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.lastErr
+}
+
 // stats 返回诊断信息。
 func (e *mfEncoder) stats() string {
 	e.mu.Lock()
@@ -666,6 +738,9 @@ func (e *mfEncoder) stats() string {
 	mode := "sync"
 	if e.async {
 		mode = "async"
+	}
+	if e.gpu {
+		mode += ", zero-copy"
 	}
 	s := fmt.Sprintf("%s %s (%s, %s) %dx%d inputs=%d outputs=%d", e.kind, e.info.Name, kind, mode, e.w, e.h, e.inputs, e.outputs)
 	if e.lastErr != nil {
