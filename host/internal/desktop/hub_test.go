@@ -67,13 +67,16 @@ type countWriter struct {
 	mu   sync.Mutex
 	n    int
 	mime string
+	// at 是最近一帧带的采集时刻。
+	at time.Time
 }
 
-func (w *countWriter) WriteFrame(mime string, _ media.Sample) error {
+func (w *countWriter) WriteFrame(mime string, s media.Sample) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.n++
 	w.mime = mime
+	w.at = s.Timestamp
 	return nil
 }
 

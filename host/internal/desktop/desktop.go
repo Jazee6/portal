@@ -51,6 +51,9 @@ const (
 type Sample struct {
 	Data     []byte
 	Keyframe bool
+	// 延迟测量（见 Hub.Timing）：Captured 是画面的采集时刻（画面静止时重新编码的帧为重新编码的时刻），同一路严格递增；
+	// Submitted 是交给编码器的时刻，Encoded 是编码器输出的时刻。取不到时为零。
+	Captured, Submitted, Encoded time.Time
 }
 
 // StreamConfig 是打开采集时的设置。
@@ -146,12 +149,16 @@ type stream struct {
 	rate          rateState
 	// codec 是当前（或正在打开的）采集的编码。
 	codec Codec
+	// timing 是 Host 内各段耗时（延迟测量）。
+	timing streamTiming
 }
 
 type viewer struct {
 	last time.Time
 	// waitKey：刚接入的观看者从关键帧开始接收，避免解码出花屏。
 	waitKey bool
+	// send 是编码器输出到写进这个观看者 RTP 层的耗时。
+	send durRing
 }
 
 // NewHub 创建 Hub。
@@ -371,6 +378,15 @@ func (h *Hub) write(st *stream, epoch int, codec Codec, smp Sample) {
 	}
 	now := time.Now()
 	st.rate.sent(now, len(smp.Data))
+	st.timing.frame(smp)
+	if smp.Encoded.IsZero() {
+		smp.Encoded = now
+	}
+	// RTP 时间戳由采集时刻算出（见 rtc.VideoTrack），取不到时按现在。
+	captured := smp.Captured
+	if captured.IsZero() {
+		captured = now
+	}
 	outs := make([]out, 0, len(st.viewers))
 	for w, v := range st.viewers {
 		if v.waitKey && !smp.Keyframe {
@@ -384,9 +400,33 @@ func (h *Hub) write(st *stream, epoch int, codec Codec, smp Sample) {
 		outs = append(outs, out{w, d})
 	}
 	h.mu.Unlock()
-	for _, o := range outs {
-		_ = o.w.WriteFrame(string(codec), media.Sample{Data: smp.Data, Duration: o.d})
+	// 每个观看者：编码器输出到 Hub 收到，加上写给自己的时间（不含写给排在前面的观看者的时间）。
+	wait := now.Sub(smp.Encoded)
+	sent := make([]time.Duration, len(outs))
+	for i, o := range outs {
+		t0 := time.Now()
+		_ = o.w.WriteFrame(string(codec), media.Sample{Data: smp.Data, Duration: o.d, Timestamp: captured})
+		sent[i] = wait + time.Since(t0)
 	}
+	h.mu.Lock()
+	for i, o := range outs {
+		if v := st.viewers[o.w]; v != nil {
+			v.send.add(sent[i])
+		}
+	}
+	h.mu.Unlock()
+}
+
+// Timing 返回 w 正在观看的显示器的 Host 内各段耗时；没有在观看时 ok 为假。
+func (h *Hub) Timing(w Writer) (t Timing, ok bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, st := range h.streams {
+		if v := st.viewers[w]; v != nil {
+			return Timing{Queue: st.timing.queue.percentiles(), Encode: st.timing.encode.percentiles(), Send: v.send.percentiles()}, true
+		}
+	}
+	return Timing{}, false
 }
 
 // cursor 转发光标变化；已经关闭或被新画质取代的采集不再转发。

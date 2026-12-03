@@ -157,6 +157,33 @@ func TestDesktopWatch(t *testing.T) {
 	waitFor(t, "无人观看后停止采集", func() bool { return src.openCount() == 0 })
 }
 
+// 延迟测量：观看后能取到视频时钟映射与 Host 内耗时。
+func TestVideoTiming(t *testing.T) {
+	h, _ := startDesktop(t, nil)
+	a := h.connected("Alice")
+	timing := func() *portalv1.VideoTiming {
+		r := a.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_GetVideoTiming{GetVideoTiming: &portalv1.GetVideoTiming{}}})
+		if r.GetVideoTiming() == nil {
+			t.Fatalf("GetVideoTiming: %v", r)
+		}
+		return r.GetVideoTiming()
+	}
+	if v := timing(); v.GetHasClock() || v.GetHostTimeUs() == 0 {
+		t.Fatalf("没观看时：%v", v)
+	}
+	if r := watch(t, a, "1"); r.GetAck() == nil {
+		t.Fatalf("WatchDisplay: %v", r)
+	}
+	waitFor(t, "收到视频 RTP", func() bool { return a.rtp.Load() > 5 })
+	v := timing()
+	if !v.GetHasClock() || v.GetSend().GetFrames() == 0 {
+		t.Fatalf("观看后：%v", v)
+	}
+	if d := v.GetHostTimeUs() - v.GetCapturedUs(); d < 0 || d > 5_000_000 {
+		t.Fatalf("采集时刻 %d 与 Host 时刻 %d 相差 %d µs", v.GetCapturedUs(), v.GetHostTimeUs(), d)
+	}
+}
+
 // 浏览器协商不出 H.264 时视频段被拒绝，control、Shell、Files 仍要可用。
 func TestDesktopWithoutH264(t *testing.T) {
 	h, _ := startDesktop(t, nil)

@@ -147,7 +147,7 @@ func (c *capture) teardownZeroCopy() {
 }
 
 // emitGPU 把最新画面经视频处理器转进一张空闲纹理，直接送进编码器。画面静止时（关键帧请求）同样从 copyTex 重新转换。
-func (c *capture) emitGPU(key bool) error {
+func (c *capture) emitGPU(key bool, captured time.Time) error {
 	if c.dirty && c.hdrOn {
 		c.toneMap(c.display)
 	}
@@ -169,6 +169,6 @@ func (c *capture) emitGPU(key bool) error {
 		}
 	}
 	vcall(s.sample, 1) // 编码器的引用，提交后由它释放
-	c.enc.EncodeSample(s.sample, key)
+	c.enc.EncodeSample(s.sample, key, captured)
 	return nil
 }

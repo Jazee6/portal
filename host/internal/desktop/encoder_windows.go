@@ -218,6 +218,9 @@ type mfEncoder struct {
 	// 诊断计数。
 	inputs, outputs int
 	lastErr         error
+	// lastIn 是最近一个输入样本的时间（100 ns，相对 start），严格递增；submitted 按样本时间记下交给编码器的时刻。
+	lastIn    int64
+	submitted map[int64]time.Time
 }
 
 // errNoEncoder 表示没有能用的编码器。
@@ -470,13 +473,14 @@ func (e *mfEncoder) newSample(frame []byte) (com, error) {
 		return 0, err
 	}
 	vcall(s, 42, uintptr(buf))
-	vcall(s, 36, uintptr(time.Since(e.start)/100))
-	vcall(s, 38, frameDuration100ns)
 	return s, nil
 }
 
-// Encode 提交一帧。异步编码器还没要输入时只保留最新的一帧。
-func (e *mfEncoder) Encode(frame []byte, key bool) {
+// Encode 提交一帧，采集时刻按现在算（诊断与测试用）。
+func (e *mfEncoder) Encode(frame []byte, key bool) { e.EncodeAt(frame, key, time.Time{}) }
+
+// EncodeAt 提交一帧，captured 是画面的采集时刻（为零时按现在算）。异步编码器还没要输入时只保留最新的一帧。
+func (e *mfEncoder) EncodeAt(frame []byte, key bool, captured time.Time) {
 	s, err := e.newSample(frame)
 	if err != nil {
 		e.mu.Lock()
@@ -484,14 +488,53 @@ func (e *mfEncoder) Encode(frame []byte, key bool) {
 		e.mu.Unlock()
 		return
 	}
-	e.submit(s, key)
+	e.submit(s, key, captured)
 }
 
 // EncodeSample 提交一个现成的样本（零拷贝路径的纹理样本），接管调用方的一个引用。
-func (e *mfEncoder) EncodeSample(s com, key bool) {
-	vcall(s, 36, uintptr(time.Since(e.start)/100))
+func (e *mfEncoder) EncodeSample(s com, key bool, captured time.Time) {
+	e.submit(s, key, captured)
+}
+
+// stampLocked 把采集时刻写进样本时间（编码器原样带到输出上，由 outputLocked 读回），保证严格递增。
+func (e *mfEncoder) stampLocked(s com, captured time.Time) {
+	now := time.Now()
+	if captured.IsZero() {
+		captured = now
+	}
+	t := int64(captured.Sub(e.start) / 100)
+	if t <= e.lastIn {
+		t = e.lastIn + 1
+	}
+	e.lastIn = t
+	vcall(s, 36, uintptr(t))
 	vcall(s, 38, frameDuration100ns)
-	e.submit(s, key)
+	if e.submitted == nil {
+		e.submitted = map[int64]time.Time{}
+	}
+	if len(e.submitted) >= 64 {
+		// 编码器丢掉的帧不会有输出：只留较新的一半。
+		for k := range e.submitted {
+			if k < t-int64(time.Second/100) {
+				delete(e.submitted, k)
+			}
+		}
+	}
+	e.submitted[t] = now
+}
+
+// timesLocked 由输出样本的时间取回采集与提交时刻。
+func (e *mfEncoder) timesLocked(s com) (captured, submitted time.Time) {
+	var t int64
+	if check("GetSampleTime", vcall(s, 35, uintptr(unsafe.Pointer(&t)))) != nil {
+		return
+	}
+	submitted = e.submitted[t]
+	delete(e.submitted, t)
+	if submitted.IsZero() {
+		return time.Time{}, time.Time{}
+	}
+	return e.start.Add(time.Duration(t) * 100), submitted
 }
 
 // GPUFailed 报告零拷贝路径上编码器是否持续出错（之后应改走系统内存）。
@@ -501,13 +544,14 @@ func (e *mfEncoder) GPUFailed() bool {
 	return e.gpuFailed
 }
 
-func (e *mfEncoder) submit(s com, key bool) {
+func (e *mfEncoder) submit(s com, key bool, captured time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {
 		s.release()
 		return
 	}
+	e.stampLocked(s, captured)
 	if e.pending != 0 {
 		e.pending.release()
 	}
@@ -580,10 +624,11 @@ func (e *mfEncoder) outputLocked() bool {
 	if check("GetUINT32", vcall(db.Sample, attrGetUINT32, uintptr(unsafe.Pointer(&mfSampleCleanPoint)), uintptr(unsafe.Pointer(&clean)))) != nil {
 		clean = 0
 	}
+	captured, submitted := e.timesLocked(db.Sample)
 	db.Sample.release()
 	if len(data) > 0 {
 		e.errRun = 0
-		e.emitLocked(data, clean != 0)
+		e.emitLocked(Sample{Data: data, Keyframe: clean != 0, Captured: captured, Submitted: submitted, Encoded: time.Now()})
 	}
 	return true
 }
@@ -636,19 +681,20 @@ func sampleBytes(s com) []byte {
 	return slices.Clone(unsafe.Slice((*byte)(cPtr(p)), cur))
 }
 
-// emitLocked 输出一帧。clean 是编码器的 CleanPoint 标记。
-func (e *mfEncoder) emitLocked(data []byte, clean bool) {
+// emitLocked 输出一帧。smp.Keyframe 先是编码器的 CleanPoint 标记。
+func (e *mfEncoder) emitLocked(smp Sample) {
 	if e.kind == CodecAV1 {
-		e.emitAV1Locked(data, clean)
+		e.emitAV1Locked(smp)
 		return
 	}
-	e.emitH264Locked(data)
+	e.emitH264Locked(smp)
 }
 
 // emitAV1Locked 输出 AV1：每个关键帧前都带 sequence header。码流里带了就记下来，没带时补上（来自码流或输出类型的序列头）。
-func (e *mfEncoder) emitAV1Locked(data []byte, clean bool) {
+func (e *mfEncoder) emitAV1Locked(smp Sample) {
 	e.outputs++
-	key := clean || av1Keyframe(data)
+	data := smp.Data
+	key := smp.Keyframe || av1Keyframe(data)
 	if av1HasOBU(data, obuSequenceHeader) {
 		e.seqHeader = av1SequenceHeader(data)
 	} else if key {
@@ -657,12 +703,14 @@ func (e *mfEncoder) emitAV1Locked(data []byte, clean bool) {
 		}
 		data = append(slices.Clone(e.seqHeader), data...)
 	}
-	e.out(Sample{Data: data, Keyframe: key})
+	smp.Data, smp.Keyframe = data, key
+	e.out(smp)
 }
 
 // emitH264Locked 输出 Annex B：关键帧前缺少 SPS / PPS 时，从输出类型的序列头补上。
-func (e *mfEncoder) emitH264Locked(data []byte) {
+func (e *mfEncoder) emitH264Locked(smp Sample) {
 	e.outputs++
+	data := smp.Data
 	key := isKeyframe(data)
 	if key && !slices.Contains(nalTypes(data), nalSPS) {
 		if e.seqHeader == nil {
@@ -670,7 +718,8 @@ func (e *mfEncoder) emitH264Locked(data []byte) {
 		}
 		data = append(slices.Clone(e.seqHeader), data...)
 	}
-	e.out(Sample{Data: data, Keyframe: key})
+	smp.Data, smp.Keyframe = data, key
+	e.out(smp)
 }
 
 func (e *mfEncoder) sequenceHeader() []byte {

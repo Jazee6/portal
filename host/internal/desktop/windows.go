@@ -323,6 +323,8 @@ type capture struct {
 	enc                       *mfEncoder
 	clean                     []byte
 	haveImage, dirty          bool
+	// capturedAt 是最新画面的采集时刻（AcquireNextFrame 拿到变化的时刻）。
+	capturedAt time.Time
 	// cur 是最近一次推送的光标；curX、curY 是光标图像左上角在源画面中的位置。
 	cur        Cursor
 	curX, curY int
@@ -392,6 +394,7 @@ func (s *winStream) run(ready chan<- error) {
 		}
 		if changed {
 			pending = true
+			c.capturedAt = time.Now()
 			s.mu.Lock()
 			s.diag.Acquired++
 			s.mu.Unlock()
@@ -401,7 +404,12 @@ func (s *winStream) run(ready chan<- error) {
 		}
 		if (pending || key) && c.haveImage && time.Since(lastEmit) >= frameGap {
 			t0 := time.Now()
-			conv, err := c.emit(key)
+			// 画面静止时只为关键帧重新编码：这一帧代表现在的画面。
+			captured := time.Now()
+			if pending {
+				captured = c.capturedAt
+			}
+			conv, err := c.emit(key, captured)
 			lastEmit = time.Now()
 			s.mu.Lock()
 			switch {
@@ -742,10 +750,10 @@ func (c *capture) acquire(wait time.Duration) (bool, error) {
 }
 
 // emit 转换（如有新画面）并编码，返回转换耗时。零拷贝时每次都从 copyTex 转换一张纹理；纹理都被占用时返回 errSlotsBusy。
-func (c *capture) emit(key bool) (time.Duration, error) {
+func (c *capture) emit(key bool, captured time.Time) (time.Duration, error) {
 	if c.zeroCopy {
 		t0 := time.Now()
-		err := c.emitGPU(key)
+		err := c.emitGPU(key, captured)
 		return time.Since(t0), err
 	}
 	var conv time.Duration
@@ -759,7 +767,7 @@ func (c *capture) emit(key bool) (time.Duration, error) {
 	if snapshotHook != nil {
 		snapshotHook(c.clean, c.ow, c.oh)
 	}
-	c.enc.Encode(c.clean, key)
+	c.enc.EncodeAt(c.clean, key, captured)
 	return conv, nil
 }
 

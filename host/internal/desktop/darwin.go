@@ -301,6 +301,12 @@ type macStream struct {
 	lastEncode time.Time
 	// dirty：last 还没编码（帧率限制时延后）；trailing：已安排延后编码。
 	dirty, trailing bool
+	// lastCaptured 是 last 的采集时刻；lastPTS 是最近提交的帧的 PTS（相对 start），严格递增。
+	lastCaptured time.Time
+	lastPTS      time.Duration
+	// submitted 按 PTS 记下交给编码器的时刻（在编码回调里取回，用 tmu 保护：回调不拿 mu）。
+	tmu       sync.Mutex
+	submitted map[time.Duration]time.Time
 
 	scStream objc.ID
 	output   objc.ID
@@ -504,6 +510,7 @@ func onCapturedFrame(self objc.ID, _ objc.SEL, _ objc.ID, sampleBuffer uintptr, 
 		cvPixelBufferRelease(s.last)
 	}
 	s.last = pb
+	s.lastCaptured = time.Now()
 	s.dirty = true
 	// 帧率限制：间隔不够时延后编码最新的一帧，画面停下时最后一帧也会发出去。
 	gap := time.Second / time.Duration(max(s.wantFPS.Load(), 1))
@@ -516,14 +523,14 @@ func onCapturedFrame(self objc.ID, _ objc.SEL, _ objc.ID, sampleBuffer uintptr, 
 					defer s.mu.Unlock()
 					s.trailing = false
 					if s.dirty && s.last != 0 && !s.closed {
-						s.encodeLocked(s.last)
+						s.encodeLocked(s.last, s.lastCaptured)
 					}
 				})
 			})
 		}
 		return
 	}
-	s.encodeLocked(pb)
+	s.encodeLocked(pb, s.lastCaptured)
 }
 
 // frameComplete 检查 SCStreamFrameInfoStatus：画面没有变化时 ScreenCaptureKit 也会回调（Idle），不需要编码。
@@ -542,23 +549,44 @@ func (s *macStream) SetRate(bitRate, fps int) {
 	s.wantFPS.Store(int32(fps))
 }
 
-func (s *macStream) encodeLocked(pb uintptr) {
+// encodeLocked 提交一帧，captured 是这一帧的采集时刻（PTS 由它算出，经 sourceFrameRefCon 带到编码回调）。
+func (s *macStream) encodeLocked(pb uintptr, captured time.Time) {
 	if r := int(s.wantRate.Load()); r > 0 && r != s.rate {
 		s.rate = r
 		vtSessionSetProperty(s.session, vtKeys["kVTCompressionPropertyKey_AverageBitRate"], uintptr(nsNumberInt(r)))
 	}
-	s.lastEncode, s.dirty = time.Now(), false
-	pts := cmTime{Value: int64(time.Since(s.start)), Timescale: 1_000_000_000, Flags: cmTimeValid}
+	now := time.Now()
+	s.lastEncode, s.dirty = now, false
+	d := captured.Sub(s.start)
+	if d <= s.lastPTS {
+		d = s.lastPTS + 1
+	}
+	s.lastPTS = d
+	s.tmu.Lock()
+	if s.submitted == nil {
+		s.submitted = map[time.Duration]time.Time{}
+	}
+	if len(s.submitted) >= 64 {
+		// 编码器丢掉的帧不会回调：清掉一秒以前的。
+		for k := range s.submitted {
+			if k < d-time.Second {
+				delete(s.submitted, k)
+			}
+		}
+	}
+	s.submitted[d] = now
+	s.tmu.Unlock()
+	pts := cmTime{Value: int64(d), Timescale: 1_000_000_000, Flags: cmTimeValid}
 	var props uintptr
 	if s.forceKey {
 		s.forceKey = false
 		props = uintptr(class("NSDictionary").Send(sel("dictionaryWithObject:forKey:"), objc.ID(kCFBooleanTrue), objc.ID(vtKeys["kVTEncodeFrameOptionKey_ForceKeyFrame"])))
 	}
-	vtCompressionSessionEncodeFrame(s.session, pb, pts, cmTime{}, props, 0, nil)
+	vtCompressionSessionEncodeFrame(s.session, pb, pts, cmTime{}, props, uintptr(d), nil)
 }
 
 // onEncodedFrame 是 VTCompressionOutputCallback。
-func onEncodedFrame(refcon, _ uintptr, status int32, _ uint32, sb uintptr) {
+func onEncodedFrame(refcon, frameRefcon uintptr, status int32, _ uint32, sb uintptr) {
 	if status != 0 || sb == 0 {
 		return
 	}
@@ -568,7 +596,16 @@ func onEncodedFrame(refcon, _ uintptr, status int32, _ uint32, sb uintptr) {
 	if s == nil {
 		return
 	}
-	if smp, ok := annexB(sb); ok {
+	pts := time.Duration(frameRefcon)
+	s.tmu.Lock()
+	sub, ok := s.submitted[pts]
+	delete(s.submitted, pts)
+	s.tmu.Unlock()
+	if smp, ok2 := annexB(sb); ok2 {
+		smp.Encoded = time.Now()
+		if ok {
+			smp.Captured, smp.Submitted = s.start.Add(pts), sub
+		}
 		s.out(smp)
 	}
 }
@@ -650,7 +687,8 @@ func (s *macStream) Keyframe() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			if s.forceKey && s.last != 0 && !s.closed {
-				s.encodeLocked(s.last)
+				// 画面静止：重新编码的这一帧代表现在的画面。
+				s.encodeLocked(s.last, time.Now())
 			}
 		})
 	})

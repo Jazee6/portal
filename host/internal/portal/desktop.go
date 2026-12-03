@@ -256,6 +256,8 @@ func (p *Portal) handleDesktop(c *controller, id uint32, req any) *portalv1.Cont
 		c.av1 = slices.Contains(r.SetVideoCodecs.GetCodecs(), portalv1.VideoCodec_VIDEO_CODEC_AV1)
 		p.syncAV1(c)
 		return ack
+	case *portalv1.ControlRequest_GetVideoTiming:
+		return controlResponse(&portalv1.ControlResponse{Id: id, Result: &portalv1.ControlResponse_VideoTiming{VideoTiming: p.videoTiming(c)}})
 	case *portalv1.ControlRequest_SetQuality:
 		if !p.isDriver(c) {
 			return controlError(id, portalv1.ErrorCode_ERROR_CODE_PERMISSION_DENIED, "")
@@ -271,6 +273,26 @@ func (p *Portal) handleDesktop(c *controller, id uint32, req any) *portalv1.Cont
 		return ack
 	}
 	return controlError(id, portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unknown request")
+}
+
+// videoTiming 汇总 c 的视频时钟映射与 Host 内各段耗时（延迟测量）。
+func (p *Portal) videoTiming(c *controller) *portalv1.VideoTiming {
+	t := &portalv1.VideoTiming{HostTimeUs: time.Now().UnixMicro()}
+	if c.peer == nil || c.peer.Video() == nil {
+		return t
+	}
+	v := c.peer.Video()
+	if ts, at, ok := v.Clock(); ok {
+		t.HasClock, t.RtpTimestamp, t.CapturedUs = true, ts, at.UnixMicro()
+	}
+	if tm, ok := p.desktop.Timing(v); ok {
+		t.Queue, t.Encode, t.Send = durationStats(tm.Queue), durationStats(tm.Encode), durationStats(tm.Send)
+	}
+	return t
+}
+
+func durationStats(p desktop.Percentiles) *portalv1.DurationStats {
+	return &portalv1.DurationStats{P50Us: uint32(p.P50.Microseconds()), P95Us: uint32(p.P95.Microseconds()), Frames: uint32(p.N)}
 }
 
 // syncAV1 把 c 能否接收 AV1 交给 Hub：Controller 上报了愿意接收，并且 answer 中协商出了 AV1。

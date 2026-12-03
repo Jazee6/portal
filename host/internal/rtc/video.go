@@ -33,6 +33,13 @@ type VideoTrack struct {
 	ts        uint32
 	// rem 是不足一个时钟周期的余数（单位：1/90000 纳秒）。
 	rem int64
+	// anchorTS、anchorAt：带采集时刻的帧按 anchorTS + 90 kHz ×（采集时刻 − anchorAt）直接算出时间戳，与采集时刻严格线性。
+	anchorTS uint32
+	anchorAt time.Time
+	// sentTS 是最近写出的一帧的时间戳；sentAt 是它的采集时刻（没有时为零）。
+	sentTS uint32
+	sentAt time.Time
+	wrote  bool
 }
 
 func newVideoTrack() *VideoTrack {
@@ -89,13 +96,29 @@ func (t *VideoTrack) Unbind(webrtc.TrackLocalContext) error {
 	return nil
 }
 
+// rtpTicks 把时长换成 90 kHz 时钟周期（按微秒计算，不会溢出），可以为负。
+func rtpTicks(d time.Duration) uint32 {
+	return uint32(d.Microseconds() * 9 / 100)
+}
+
+// Clock 返回最近写出的一帧的 RTP 时间戳与采集时刻；还没有写出过带采集时刻的帧时 ok 为假。
+func (t *VideoTrack) Clock() (ts uint32, captured time.Time, ok bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.wrote || t.sentAt.IsZero() {
+		return 0, time.Time{}, false
+	}
+	return t.sentTS, t.sentAt, true
+}
+
 func (t *VideoTrack) ID() string                { return "desktop" }
 func (t *VideoTrack) RID() string               { return "" }
 func (t *VideoTrack) StreamID() string          { return "portal" }
 func (t *VideoTrack) Kind() webrtc.RTPCodecType { return webrtc.RTPCodecTypeVideo }
 
 // WriteFrame 发送一帧。mime 是这一帧的编码（webrtc.MimeTypeH264 或 webrtc.MimeTypeAV1）：H.264 为 Annex B，
-// AV1 为带 obu_size 的 OBU 序列。时间戳按 s.Duration 推进。绑定之前写入的帧被丢弃。
+// AV1 为带 obu_size 的 OBU 序列。s.Timestamp（采集时刻）不为零时，时间戳由它直接算出（与采集时刻线性，严格递增）；
+// 为零时按 s.Duration 推进。绑定之前写入的帧被丢弃。
 func (t *VideoTrack) WriteFrame(mime string, s media.Sample) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -107,20 +130,35 @@ func (t *VideoTrack) WriteFrame(mime string, s media.Sample) error {
 	if !ok {
 		return fmt.Errorf("%w: %s", ErrCodecNotNegotiated, mime)
 	}
-	total := int64(s.Duration)*90000 + t.rem
-	ticks := uint32(total / int64(time.Second))
-	t.rem = total % int64(time.Second)
+	var frameTS uint32
+	if s.Timestamp.IsZero() {
+		total := int64(s.Duration)*90000 + t.rem
+		frameTS = t.ts
+		t.ts += uint32(total / int64(time.Second))
+		t.rem = total % int64(time.Second)
+		t.anchorAt, t.sentAt = time.Time{}, time.Time{}
+	} else {
+		if t.anchorAt.IsZero() {
+			t.anchorTS, t.anchorAt = t.ts, s.Timestamp
+		}
+		frameTS = t.anchorTS + rtpTicks(s.Timestamp.Sub(t.anchorAt))
+		if t.wrote && int32(frameTS-t.sentTS) <= 0 {
+			// 时间戳必须严格递增（重新编码同一时刻、或采集时刻倒退时）。
+			frameTS = t.sentTS + 1
+		}
+		t.ts, t.sentAt = frameTS+1, s.Timestamp
+	}
+	t.sentTS, t.wrote = frameTS, true
 	payloads := t.payloader[m].Payload(videoMTU-12, s.Data)
 	var errs []error
 	for i, p := range payloads {
 		h := rtp.Header{
 			Version: 2, Marker: i == len(payloads)-1, PayloadType: pt,
-			SequenceNumber: t.seq.NextSequenceNumber(), Timestamp: t.ts, SSRC: t.ssrc,
+			SequenceNumber: t.seq.NextSequenceNumber(), Timestamp: frameTS, SSRC: t.ssrc,
 		}
 		if _, err := t.w.WriteRTP(&h, p); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	t.ts += ticks
 	return errors.Join(errs...)
 }

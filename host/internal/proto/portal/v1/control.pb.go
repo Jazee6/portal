@@ -148,6 +148,7 @@ type ControlRequest struct {
 	//	*ControlRequest_ReleaseDriver
 	//	*ControlRequest_SetQuality
 	//	*ControlRequest_SetVideoCodecs
+	//	*ControlRequest_GetVideoTiming
 	Request       isControlRequest_Request `protobuf_oneof:"request"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -287,6 +288,15 @@ func (x *ControlRequest) GetSetVideoCodecs() *SetVideoCodecs {
 	return nil
 }
 
+func (x *ControlRequest) GetGetVideoTiming() *GetVideoTiming {
+	if x != nil {
+		if x, ok := x.Request.(*ControlRequest_GetVideoTiming); ok {
+			return x.GetVideoTiming
+		}
+	}
+	return nil
+}
+
 type isControlRequest_Request interface {
 	isControlRequest_Request()
 }
@@ -331,6 +341,10 @@ type ControlRequest_SetVideoCodecs struct {
 	SetVideoCodecs *SetVideoCodecs `protobuf:"bytes,11,opt,name=set_video_codecs,json=setVideoCodecs,proto3,oneof"`
 }
 
+type ControlRequest_GetVideoTiming struct {
+	GetVideoTiming *GetVideoTiming `protobuf:"bytes,12,opt,name=get_video_timing,json=getVideoTiming,proto3,oneof"`
+}
+
 func (*ControlRequest_ListShellSessions) isControlRequest_Request() {}
 
 func (*ControlRequest_CreateShellSession) isControlRequest_Request() {}
@@ -350,6 +364,8 @@ func (*ControlRequest_ReleaseDriver) isControlRequest_Request() {}
 func (*ControlRequest_SetQuality) isControlRequest_Request() {}
 
 func (*ControlRequest_SetVideoCodecs) isControlRequest_Request() {}
+
+func (*ControlRequest_GetVideoTiming) isControlRequest_Request() {}
 
 type ControlHostMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -443,6 +459,7 @@ type ControlResponse struct {
 	//	*ControlResponse_ShellSessions
 	//	*ControlResponse_ShellSession
 	//	*ControlResponse_Displays
+	//	*ControlResponse_VideoTiming
 	Result        isControlResponse_Result `protobuf_oneof:"result"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -537,6 +554,15 @@ func (x *ControlResponse) GetDisplays() *DisplayList {
 	return nil
 }
 
+func (x *ControlResponse) GetVideoTiming() *VideoTiming {
+	if x != nil {
+		if x, ok := x.Result.(*ControlResponse_VideoTiming); ok {
+			return x.VideoTiming
+		}
+	}
+	return nil
+}
+
 type isControlResponse_Result interface {
 	isControlResponse_Result()
 }
@@ -561,6 +587,10 @@ type ControlResponse_Displays struct {
 	Displays *DisplayList `protobuf:"bytes,6,opt,name=displays,proto3,oneof"`
 }
 
+type ControlResponse_VideoTiming struct {
+	VideoTiming *VideoTiming `protobuf:"bytes,7,opt,name=video_timing,json=videoTiming,proto3,oneof"`
+}
+
 func (*ControlResponse_Error) isControlResponse_Result() {}
 
 func (*ControlResponse_Ack) isControlResponse_Result() {}
@@ -570,6 +600,8 @@ func (*ControlResponse_ShellSessions) isControlResponse_Result() {}
 func (*ControlResponse_ShellSession) isControlResponse_Result() {}
 
 func (*ControlResponse_Displays) isControlResponse_Result() {}
+
+func (*ControlResponse_VideoTiming) isControlResponse_Result() {}
 
 // Host 主动推送。
 type ControlEvent struct {
@@ -1814,11 +1846,209 @@ func (x *SetVideoCodecs) GetCodecs() []VideoCodec {
 	return nil
 }
 
+// ===== 延迟测量 =====
+// 调试面板打开期间 Controller 每秒请求一次（View 与 Full 均可）。这个请求同时用来估算两端时钟差：
+// Controller 在发送前后各记一次本地时刻 t0、t1，时钟差 ≈ host_time_us − (t0 + t1) / 2，取往返最短的一次。
+// Host 视频轨的 RTP 时间戳由采集时刻直接算出（90 kHz，与采集时刻线性），所以一组 (rtp_timestamp, captured_us)
+// 就能把任一帧的 RTP 时间戳换回采集时刻：captured_us + (rtp − rtp_timestamp) / 90 × 1000（按 32 位有符号差计算）。
+type GetVideoTiming struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetVideoTiming) Reset() {
+	*x = GetVideoTiming{}
+	mi := &file_portal_v1_control_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetVideoTiming) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetVideoTiming) ProtoMessage() {}
+
+func (x *GetVideoTiming) ProtoReflect() protoreflect.Message {
+	mi := &file_portal_v1_control_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetVideoTiming.ProtoReflect.Descriptor instead.
+func (*GetVideoTiming) Descriptor() ([]byte, []int) {
+	return file_portal_v1_control_proto_rawDescGZIP(), []int{24}
+}
+
+type VideoTiming struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Host 处理这个请求时的时刻（Unix 微秒）。
+	HostTimeUs int64 `protobuf:"varint,1,opt,name=host_time_us,json=hostTimeUs,proto3" json:"host_time_us,omitempty"`
+	// 最近写给这个 Controller 的一帧的 RTP 时间戳与采集时刻（Unix 微秒）；还没有时 has_clock 为假。
+	HasClock     bool   `protobuf:"varint,2,opt,name=has_clock,json=hasClock,proto3" json:"has_clock,omitempty"`
+	RtpTimestamp uint32 `protobuf:"varint,3,opt,name=rtp_timestamp,json=rtpTimestamp,proto3" json:"rtp_timestamp,omitempty"`
+	CapturedUs   int64  `protobuf:"varint,4,opt,name=captured_us,json=capturedUs,proto3" json:"captured_us,omitempty"`
+	// Host 内各段耗时（最近 120 帧）：采集到交给编码器（等帧率间隔、颜色转换），交给编码器到编码输出，
+	// 编码输出到写进这个 Controller 的 RTP 层（打包、加密、交给 ICE；不含网络）。
+	Queue         *DurationStats `protobuf:"bytes,5,opt,name=queue,proto3" json:"queue,omitempty"`
+	Encode        *DurationStats `protobuf:"bytes,6,opt,name=encode,proto3" json:"encode,omitempty"`
+	Send          *DurationStats `protobuf:"bytes,7,opt,name=send,proto3" json:"send,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *VideoTiming) Reset() {
+	*x = VideoTiming{}
+	mi := &file_portal_v1_control_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VideoTiming) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VideoTiming) ProtoMessage() {}
+
+func (x *VideoTiming) ProtoReflect() protoreflect.Message {
+	mi := &file_portal_v1_control_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VideoTiming.ProtoReflect.Descriptor instead.
+func (*VideoTiming) Descriptor() ([]byte, []int) {
+	return file_portal_v1_control_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *VideoTiming) GetHostTimeUs() int64 {
+	if x != nil {
+		return x.HostTimeUs
+	}
+	return 0
+}
+
+func (x *VideoTiming) GetHasClock() bool {
+	if x != nil {
+		return x.HasClock
+	}
+	return false
+}
+
+func (x *VideoTiming) GetRtpTimestamp() uint32 {
+	if x != nil {
+		return x.RtpTimestamp
+	}
+	return 0
+}
+
+func (x *VideoTiming) GetCapturedUs() int64 {
+	if x != nil {
+		return x.CapturedUs
+	}
+	return 0
+}
+
+func (x *VideoTiming) GetQueue() *DurationStats {
+	if x != nil {
+		return x.Queue
+	}
+	return nil
+}
+
+func (x *VideoTiming) GetEncode() *DurationStats {
+	if x != nil {
+		return x.Encode
+	}
+	return nil
+}
+
+func (x *VideoTiming) GetSend() *DurationStats {
+	if x != nil {
+		return x.Send
+	}
+	return nil
+}
+
+type DurationStats struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	P50Us uint32                 `protobuf:"varint,1,opt,name=p50_us,json=p50Us,proto3" json:"p50_us,omitempty"`
+	P95Us uint32                 `protobuf:"varint,2,opt,name=p95_us,json=p95Us,proto3" json:"p95_us,omitempty"`
+	// 样本数，0 表示没有数据。
+	Frames        uint32 `protobuf:"varint,3,opt,name=frames,proto3" json:"frames,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DurationStats) Reset() {
+	*x = DurationStats{}
+	mi := &file_portal_v1_control_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DurationStats) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DurationStats) ProtoMessage() {}
+
+func (x *DurationStats) ProtoReflect() protoreflect.Message {
+	mi := &file_portal_v1_control_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DurationStats.ProtoReflect.Descriptor instead.
+func (*DurationStats) Descriptor() ([]byte, []int) {
+	return file_portal_v1_control_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *DurationStats) GetP50Us() uint32 {
+	if x != nil {
+		return x.P50Us
+	}
+	return 0
+}
+
+func (x *DurationStats) GetP95Us() uint32 {
+	if x != nil {
+		return x.P95Us
+	}
+	return 0
+}
+
+func (x *DurationStats) GetFrames() uint32 {
+	if x != nil {
+		return x.Frames
+	}
+	return 0
+}
+
 var File_portal_v1_control_proto protoreflect.FileDescriptor
 
 const file_portal_v1_control_proto_rawDesc = "" +
 	"\n" +
-	"\x17portal/v1/control.proto\x12\tportal.v1\x1a\x16portal/v1/common.proto\"\xf2\x05\n" +
+	"\x17portal/v1/control.proto\x12\tportal.v1\x1a\x16portal/v1/common.proto\"\xb9\x06\n" +
 	"\x0eControlRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\rR\x02id\x12N\n" +
 	"\x13list_shell_sessions\x18\x02 \x01(\v2\x1c.portal.v1.ListShellSessionsH\x00R\x11listShellSessions\x12Q\n" +
@@ -1832,19 +2062,21 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"\vset_quality\x18\n" +
 	" \x01(\v2\x15.portal.v1.SetQualityH\x00R\n" +
 	"setQuality\x12E\n" +
-	"\x10set_video_codecs\x18\v \x01(\v2\x19.portal.v1.SetVideoCodecsH\x00R\x0esetVideoCodecsB\t\n" +
+	"\x10set_video_codecs\x18\v \x01(\v2\x19.portal.v1.SetVideoCodecsH\x00R\x0esetVideoCodecs\x12E\n" +
+	"\x10get_video_timing\x18\f \x01(\v2\x19.portal.v1.GetVideoTimingH\x00R\x0egetVideoTimingB\t\n" +
 	"\arequest\"\x8a\x01\n" +
 	"\x12ControlHostMessage\x128\n" +
 	"\bresponse\x18\x01 \x01(\v2\x1a.portal.v1.ControlResponseH\x00R\bresponse\x12/\n" +
 	"\x05event\x18\x02 \x01(\v2\x17.portal.v1.ControlEventH\x00R\x05eventB\t\n" +
-	"\amessage\"\xb5\x02\n" +
+	"\amessage\"\xf2\x02\n" +
 	"\x0fControlResponse\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\rR\x02id\x12(\n" +
 	"\x05error\x18\x02 \x01(\v2\x10.portal.v1.ErrorH\x00R\x05error\x12\"\n" +
 	"\x03ack\x18\x03 \x01(\v2\x0e.portal.v1.AckH\x00R\x03ack\x12D\n" +
 	"\x0eshell_sessions\x18\x04 \x01(\v2\x1b.portal.v1.ShellSessionListH\x00R\rshellSessions\x12>\n" +
 	"\rshell_session\x18\x05 \x01(\v2\x17.portal.v1.ShellSessionH\x00R\fshellSession\x124\n" +
-	"\bdisplays\x18\x06 \x01(\v2\x16.portal.v1.DisplayListH\x00R\bdisplaysB\b\n" +
+	"\bdisplays\x18\x06 \x01(\v2\x16.portal.v1.DisplayListH\x00R\bdisplays\x12;\n" +
+	"\fvideo_timing\x18\a \x01(\v2\x16.portal.v1.VideoTimingH\x00R\vvideoTimingB\b\n" +
 	"\x06result\"\xe6\x04\n" +
 	"\fControlEvent\x12Q\n" +
 	"\x14access_level_changed\x18\x01 \x01(\v2\x1d.portal.v1.AccessLevelChangedH\x00R\x12accessLevelChanged\x12S\n" +
@@ -1922,7 +2154,22 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"\x05hot_x\x18\x05 \x01(\rR\x04hotX\x12\x13\n" +
 	"\x05hot_y\x18\x06 \x01(\rR\x04hotY\"?\n" +
 	"\x0eSetVideoCodecs\x12-\n" +
-	"\x06codecs\x18\x01 \x03(\x0e2\x15.portal.v1.VideoCodecR\x06codecs*o\n" +
+	"\x06codecs\x18\x01 \x03(\x0e2\x15.portal.v1.VideoCodecR\x06codecs\"\x10\n" +
+	"\x0eGetVideoTiming\"\xa2\x02\n" +
+	"\vVideoTiming\x12 \n" +
+	"\fhost_time_us\x18\x01 \x01(\x03R\n" +
+	"hostTimeUs\x12\x1b\n" +
+	"\thas_clock\x18\x02 \x01(\bR\bhasClock\x12#\n" +
+	"\rrtp_timestamp\x18\x03 \x01(\rR\frtpTimestamp\x12\x1f\n" +
+	"\vcaptured_us\x18\x04 \x01(\x03R\n" +
+	"capturedUs\x12.\n" +
+	"\x05queue\x18\x05 \x01(\v2\x18.portal.v1.DurationStatsR\x05queue\x120\n" +
+	"\x06encode\x18\x06 \x01(\v2\x18.portal.v1.DurationStatsR\x06encode\x12,\n" +
+	"\x04send\x18\a \x01(\v2\x18.portal.v1.DurationStatsR\x04send\"U\n" +
+	"\rDurationStats\x12\x15\n" +
+	"\x06p50_us\x18\x01 \x01(\rR\x05p50Us\x12\x15\n" +
+	"\x06p95_us\x18\x02 \x01(\rR\x05p95Us\x12\x16\n" +
+	"\x06frames\x18\x03 \x01(\rR\x06frames*o\n" +
 	"\aQuality\x12\x17\n" +
 	"\x13QUALITY_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eQUALITY_NATIVE\x10\x01\x12\x11\n" +
@@ -1950,7 +2197,7 @@ func file_portal_v1_control_proto_rawDescGZIP() []byte {
 }
 
 var file_portal_v1_control_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_portal_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
+var file_portal_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
 var file_portal_v1_control_proto_goTypes = []any{
 	(Quality)(0),               // 0: portal.v1.Quality
 	(VideoCodec)(0),            // 1: portal.v1.VideoCodec
@@ -1978,9 +2225,12 @@ var file_portal_v1_control_proto_goTypes = []any{
 	(*QualityChanged)(nil),     // 23: portal.v1.QualityChanged
 	(*CursorShape)(nil),        // 24: portal.v1.CursorShape
 	(*SetVideoCodecs)(nil),     // 25: portal.v1.SetVideoCodecs
-	(*Error)(nil),              // 26: portal.v1.Error
-	(*Ack)(nil),                // 27: portal.v1.Ack
-	(AccessLevel)(0),           // 28: portal.v1.AccessLevel
+	(*GetVideoTiming)(nil),     // 26: portal.v1.GetVideoTiming
+	(*VideoTiming)(nil),        // 27: portal.v1.VideoTiming
+	(*DurationStats)(nil),      // 28: portal.v1.DurationStats
+	(*Error)(nil),              // 29: portal.v1.Error
+	(*Ack)(nil),                // 30: portal.v1.Ack
+	(AccessLevel)(0),           // 31: portal.v1.AccessLevel
 }
 var file_portal_v1_control_proto_depIdxs = []int32{
 	9,  // 0: portal.v1.ControlRequest.list_shell_sessions:type_name -> portal.v1.ListShellSessions
@@ -1993,32 +2243,37 @@ var file_portal_v1_control_proto_depIdxs = []int32{
 	19, // 7: portal.v1.ControlRequest.release_driver:type_name -> portal.v1.ReleaseDriver
 	22, // 8: portal.v1.ControlRequest.set_quality:type_name -> portal.v1.SetQuality
 	25, // 9: portal.v1.ControlRequest.set_video_codecs:type_name -> portal.v1.SetVideoCodecs
-	4,  // 10: portal.v1.ControlHostMessage.response:type_name -> portal.v1.ControlResponse
-	5,  // 11: portal.v1.ControlHostMessage.event:type_name -> portal.v1.ControlEvent
-	26, // 12: portal.v1.ControlResponse.error:type_name -> portal.v1.Error
-	27, // 13: portal.v1.ControlResponse.ack:type_name -> portal.v1.Ack
-	8,  // 14: portal.v1.ControlResponse.shell_sessions:type_name -> portal.v1.ShellSessionList
-	7,  // 15: portal.v1.ControlResponse.shell_session:type_name -> portal.v1.ShellSession
-	15, // 16: portal.v1.ControlResponse.displays:type_name -> portal.v1.DisplayList
-	6,  // 17: portal.v1.ControlEvent.access_level_changed:type_name -> portal.v1.AccessLevelChanged
-	8,  // 18: portal.v1.ControlEvent.shell_sessions_changed:type_name -> portal.v1.ShellSessionList
-	13, // 19: portal.v1.ControlEvent.shell_session_exited:type_name -> portal.v1.ShellSessionExited
-	15, // 20: portal.v1.ControlEvent.displays_changed:type_name -> portal.v1.DisplayList
-	20, // 21: portal.v1.ControlEvent.driver_changed:type_name -> portal.v1.DriverChanged
-	21, // 22: portal.v1.ControlEvent.driver_requested:type_name -> portal.v1.DriverRequested
-	23, // 23: portal.v1.ControlEvent.quality_changed:type_name -> portal.v1.QualityChanged
-	24, // 24: portal.v1.ControlEvent.cursor_shape:type_name -> portal.v1.CursorShape
-	28, // 25: portal.v1.AccessLevelChanged.access_level:type_name -> portal.v1.AccessLevel
-	7,  // 26: portal.v1.ShellSessionList.sessions:type_name -> portal.v1.ShellSession
-	14, // 27: portal.v1.DisplayList.displays:type_name -> portal.v1.Display
-	0,  // 28: portal.v1.SetQuality.quality:type_name -> portal.v1.Quality
-	0,  // 29: portal.v1.QualityChanged.quality:type_name -> portal.v1.Quality
-	1,  // 30: portal.v1.SetVideoCodecs.codecs:type_name -> portal.v1.VideoCodec
-	31, // [31:31] is the sub-list for method output_type
-	31, // [31:31] is the sub-list for method input_type
-	31, // [31:31] is the sub-list for extension type_name
-	31, // [31:31] is the sub-list for extension extendee
-	0,  // [0:31] is the sub-list for field type_name
+	26, // 10: portal.v1.ControlRequest.get_video_timing:type_name -> portal.v1.GetVideoTiming
+	4,  // 11: portal.v1.ControlHostMessage.response:type_name -> portal.v1.ControlResponse
+	5,  // 12: portal.v1.ControlHostMessage.event:type_name -> portal.v1.ControlEvent
+	29, // 13: portal.v1.ControlResponse.error:type_name -> portal.v1.Error
+	30, // 14: portal.v1.ControlResponse.ack:type_name -> portal.v1.Ack
+	8,  // 15: portal.v1.ControlResponse.shell_sessions:type_name -> portal.v1.ShellSessionList
+	7,  // 16: portal.v1.ControlResponse.shell_session:type_name -> portal.v1.ShellSession
+	15, // 17: portal.v1.ControlResponse.displays:type_name -> portal.v1.DisplayList
+	27, // 18: portal.v1.ControlResponse.video_timing:type_name -> portal.v1.VideoTiming
+	6,  // 19: portal.v1.ControlEvent.access_level_changed:type_name -> portal.v1.AccessLevelChanged
+	8,  // 20: portal.v1.ControlEvent.shell_sessions_changed:type_name -> portal.v1.ShellSessionList
+	13, // 21: portal.v1.ControlEvent.shell_session_exited:type_name -> portal.v1.ShellSessionExited
+	15, // 22: portal.v1.ControlEvent.displays_changed:type_name -> portal.v1.DisplayList
+	20, // 23: portal.v1.ControlEvent.driver_changed:type_name -> portal.v1.DriverChanged
+	21, // 24: portal.v1.ControlEvent.driver_requested:type_name -> portal.v1.DriverRequested
+	23, // 25: portal.v1.ControlEvent.quality_changed:type_name -> portal.v1.QualityChanged
+	24, // 26: portal.v1.ControlEvent.cursor_shape:type_name -> portal.v1.CursorShape
+	31, // 27: portal.v1.AccessLevelChanged.access_level:type_name -> portal.v1.AccessLevel
+	7,  // 28: portal.v1.ShellSessionList.sessions:type_name -> portal.v1.ShellSession
+	14, // 29: portal.v1.DisplayList.displays:type_name -> portal.v1.Display
+	0,  // 30: portal.v1.SetQuality.quality:type_name -> portal.v1.Quality
+	0,  // 31: portal.v1.QualityChanged.quality:type_name -> portal.v1.Quality
+	1,  // 32: portal.v1.SetVideoCodecs.codecs:type_name -> portal.v1.VideoCodec
+	28, // 33: portal.v1.VideoTiming.queue:type_name -> portal.v1.DurationStats
+	28, // 34: portal.v1.VideoTiming.encode:type_name -> portal.v1.DurationStats
+	28, // 35: portal.v1.VideoTiming.send:type_name -> portal.v1.DurationStats
+	36, // [36:36] is the sub-list for method output_type
+	36, // [36:36] is the sub-list for method input_type
+	36, // [36:36] is the sub-list for extension type_name
+	36, // [36:36] is the sub-list for extension extendee
+	0,  // [0:36] is the sub-list for field type_name
 }
 
 func init() { file_portal_v1_control_proto_init() }
@@ -2038,6 +2293,7 @@ func file_portal_v1_control_proto_init() {
 		(*ControlRequest_ReleaseDriver)(nil),
 		(*ControlRequest_SetQuality)(nil),
 		(*ControlRequest_SetVideoCodecs)(nil),
+		(*ControlRequest_GetVideoTiming)(nil),
 	}
 	file_portal_v1_control_proto_msgTypes[1].OneofWrappers = []any{
 		(*ControlHostMessage_Response)(nil),
@@ -2049,6 +2305,7 @@ func file_portal_v1_control_proto_init() {
 		(*ControlResponse_ShellSessions)(nil),
 		(*ControlResponse_ShellSession)(nil),
 		(*ControlResponse_Displays)(nil),
+		(*ControlResponse_VideoTiming)(nil),
 	}
 	file_portal_v1_control_proto_msgTypes[3].OneofWrappers = []any{
 		(*ControlEvent_AccessLevelChanged)(nil),
@@ -2066,7 +2323,7 @@ func file_portal_v1_control_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_portal_v1_control_proto_rawDesc), len(file_portal_v1_control_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   24,
+			NumMessages:   27,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
