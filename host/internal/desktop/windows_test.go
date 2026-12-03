@@ -403,6 +403,113 @@ func TestWinInput(t *testing.T) {
 	in.ReleaseAll()
 }
 
+// TestWinCursor 移动鼠标，核对采集推送的光标：热点位置（DXGI 给的是图像左上角，要加上热点）、形状与是否可见；
+// 再关掉采集重新打开（鼠标不动），看新的采集会不会推送形状（重建采集之后观看者要能看到光标）。
+func TestWinCursor(t *testing.T) {
+	if os.Getenv("PORTAL_DIAG_INPUT") != "1" {
+		t.Skip("设置 PORTAL_DIAG_INPUT=1 后运行（会移动鼠标）")
+	}
+	src, err := NewSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := NewInput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	getCursorPos := modUser32.NewProc("GetCursorPos")
+	ds, _ := src.Displays()
+	for _, d := range ds {
+		var mu sync.Mutex
+		var got []Cursor
+		cfg := StreamConfig{Quality: QualityClear, Cursor: func(c Cursor) {
+			mu.Lock()
+			got = append(got, c)
+			mu.Unlock()
+		}}
+		// wait 等到有满足 ok 的推送，返回它（超时返回 nil）；since 之前的推送不算。
+		wait := func(since int, ok func(Cursor) bool) *Cursor {
+			deadline := time.Now().Add(time.Second)
+			for time.Now().Before(deadline) {
+				mu.Lock()
+				for i := since; i < len(got); i++ {
+					if ok(got[i]) {
+						c := got[i]
+						mu.Unlock()
+						return &c
+					}
+				}
+				mu.Unlock()
+				time.Sleep(20 * time.Millisecond)
+			}
+			return nil
+		}
+		count := func() int {
+			mu.Lock()
+			defer mu.Unlock()
+			return len(got)
+		}
+		in.Move(d.ID, 0.5, 0.5)
+		time.Sleep(100 * time.Millisecond)
+		s, err := src.Open(d.ID, cfg, func(Sample) {})
+		if err != nil {
+			t.Errorf("%s: Open: %v", d.ID, err)
+			continue
+		}
+		r := monitorRects()[d.ID]
+		w, h := float64(r.Right-r.Left), float64(r.Bottom-r.Top)
+		for _, p := range [][2]float64{{0.5, 0.5}, {0.2, 0.8}, {0.9, 0.1}} {
+			n := count()
+			in.Move(d.ID, p[0], p[1])
+			var pt struct{ X, Y int32 }
+			time.Sleep(50 * time.Millisecond)
+			_, _, _ = getCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+			wx, wy := (float64(pt.X)-float64(r.Left))/w, (float64(pt.Y)-float64(r.Top))/h
+			c := wait(n, func(c Cursor) bool {
+				return c.Visible && c.Shape != nil && abs(c.X-wx)*w <= 2 && abs(c.Y-wy)*h <= 2
+			})
+			if c == nil {
+				mu.Lock()
+				last := Cursor{}
+				if len(got) > 0 {
+					last = got[len(got)-1]
+				}
+				mu.Unlock()
+				t.Errorf("✗ %s (%.1f,%.1f)：光标在 (%d,%d)，期望推送 (%.4f,%.4f)，最后一次推送 %+v", d.ID, p[0], p[1], pt.X, pt.Y, wx, wy, cursorLine(last))
+				continue
+			}
+			t.Logf("✓ %s (%.1f,%.1f)：推送 %s", d.ID, p[0], p[1], cursorLine(*c))
+		}
+		s.Close()
+
+		// 鼠标不动，重新打开采集。
+		mu.Lock()
+		got = nil
+		mu.Unlock()
+		s, err = src.Open(d.ID, cfg, func(Sample) {})
+		if err != nil {
+			t.Errorf("%s: 重新 Open: %v", d.ID, err)
+			continue
+		}
+		if c := wait(0, func(c Cursor) bool { return c.Shape != nil }); c == nil {
+			t.Errorf("✗ %s：重新打开采集后 1 秒内没有推送形状（鼠标不动时观看者会看不到光标）", d.ID)
+		} else {
+			t.Logf("✓ %s：重新打开后推送 %s", d.ID, cursorLine(*c))
+		}
+		s.Close()
+	}
+}
+
+func abs(v float64) float64 { return max(v, -v) }
+
+func cursorLine(c Cursor) string {
+	shape := "无形状"
+	if s := c.Shape; s != nil {
+		shape = fmt.Sprintf("形状 %dx%d 热点 (%d,%d)", s.W, s.H, s.HotX, s.HotY)
+	}
+	return fmt.Sprintf("visible=%v (%.4f,%.4f) %s", c.Visible, c.X, c.Y, shape)
+}
+
 func TestWinClipboard(t *testing.T) {
 	if os.Getenv("PORTAL_DIAG_CLIPBOARD") != "1" {
 		t.Skip("设置 PORTAL_DIAG_CLIPBOARD=1 后运行（会临时改写剪贴板）")
