@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file portal/v1/control.proto.
  */
 export const file_portal_v1_control: GenFile = /*@__PURE__*/
-  fileDesc("Chdwb3J0YWwvdjEvY29udHJvbC5wcm90bxIJcG9ydGFsLnYxIswECg5Db250cm9sUmVxdWVzdBIKCgJpZBgBIAEoDRI7ChNsaXN0X3NoZWxsX3Nlc3Npb25zGAIgASgLMhwucG9ydGFsLnYxLkxpc3RTaGVsbFNlc3Npb25zSAASPQoUY3JlYXRlX3NoZWxsX3Nlc3Npb24YAyABKAsyHS5wb3J0YWwudjEuQ3JlYXRlU2hlbGxTZXNzaW9uSAASNwoRZW5kX3NoZWxsX3Nlc3Npb24YBCABKAsyGi5wb3J0YWwudjEuRW5kU2hlbGxTZXNzaW9uSAASPQoUcmVzaXplX3NoZWxsX3Nlc3Npb24YBSABKAsyHS5wb3J0YWwudjEuUmVzaXplU2hlbGxTZXNzaW9uSAASMAoNbGlzdF9kaXNwbGF5cxgGIAEoCzIXLnBvcnRhbC52MS5MaXN0RGlzcGxheXNIABIwCg13YXRjaF9kaXNwbGF5GAcgASgLMhcucG9ydGFsLnYxLldhdGNoRGlzcGxheUgAEjIKDnJlcXVlc3RfZHJpdmVyGAggASgLMhgucG9ydGFsLnYxLlJlcXVlc3REcml2ZXJIABIyCg5yZWxlYXNlX2RyaXZlchgJIAEoCzIYLnBvcnRhbC52MS5SZWxlYXNlRHJpdmVySAASLAoLc2V0X3F1YWxpdHkYCiABKAsyFS5wb3J0YWwudjEuU2V0UXVhbGl0eUgAEjUKEHNldF92aWRlb19jb2RlY3MYCyABKAsyGS5wb3J0YWwudjEuU2V0VmlkZW9Db2RlY3NIAEIJCgdyZXF1ZXN0InkKEkNvbnRyb2xIb3N0TWVzc2FnZRIuCghyZXNwb25zZRgBIAEoCzIaLnBvcnRhbC52MS5Db250cm9sUmVzcG9uc2VIABIoCgVldmVudBgCIAEoCzIXLnBvcnRhbC52MS5Db250cm9sRXZlbnRIAEIJCgdtZXNzYWdlIv4BCg9Db250cm9sUmVzcG9uc2USCgoCaWQYASABKA0SIQoFZXJyb3IYAiABKAsyEC5wb3J0YWwudjEuRXJyb3JIABIdCgNhY2sYAyABKAsyDi5wb3J0YWwudjEuQWNrSAASNQoOc2hlbGxfc2Vzc2lvbnMYBCABKAsyGy5wb3J0YWwudjEuU2hlbGxTZXNzaW9uTGlzdEgAEjAKDXNoZWxsX3Nlc3Npb24YBSABKAsyFy5wb3J0YWwudjEuU2hlbGxTZXNzaW9uSAASKgoIZGlzcGxheXMYBiABKAsyFi5wb3J0YWwudjEuRGlzcGxheUxpc3RIAEIICgZyZXN1bHQi2gMKDENvbnRyb2xFdmVudBI9ChRhY2Nlc3NfbGV2ZWxfY2hhbmdlZBgBIAEoCzIdLnBvcnRhbC52MS5BY2Nlc3NMZXZlbENoYW5nZWRIABI9ChZzaGVsbF9zZXNzaW9uc19jaGFuZ2VkGAIgASgLMhsucG9ydGFsLnYxLlNoZWxsU2Vzc2lvbkxpc3RIABI9ChRzaGVsbF9zZXNzaW9uX2V4aXRlZBgDIAEoCzIdLnBvcnRhbC52MS5TaGVsbFNlc3Npb25FeGl0ZWRIABIyChBkaXNwbGF5c19jaGFuZ2VkGAQgASgLMhYucG9ydGFsLnYxLkRpc3BsYXlMaXN0SAASMgoOZHJpdmVyX2NoYW5nZWQYBSABKAsyGC5wb3J0YWwudjEuRHJpdmVyQ2hhbmdlZEgAEjYKEGRyaXZlcl9yZXF1ZXN0ZWQYBiABKAsyGi5wb3J0YWwudjEuRHJpdmVyUmVxdWVzdGVkSAASNAoPcXVhbGl0eV9jaGFuZ2VkGAcgASgLMhkucG9ydGFsLnYxLlF1YWxpdHlDaGFuZ2VkSAASLgoMY3Vyc29yX3NoYXBlGAggASgLMhYucG9ydGFsLnYxLkN1cnNvclNoYXBlSABCBwoFZXZlbnQiQgoSQWNjZXNzTGV2ZWxDaGFuZ2VkEiwKDGFjY2Vzc19sZXZlbBgBIAEoDjIWLnBvcnRhbC52MS5BY2Nlc3NMZXZlbCJzCgxTaGVsbFNlc3Npb24SCgoCaWQYASABKAkSDQoFc2hlbGwYAiABKAkSGgoSY3JlYXRlZF9hdF91bml4X21zGAMgASgDEgwKBGNvbHMYBCABKA0SDAoEcm93cxgFIAEoDRIQCghhdHRhY2hlZBgGIAEoDSI9ChBTaGVsbFNlc3Npb25MaXN0EikKCHNlc3Npb25zGAEgAygLMhcucG9ydGFsLnYxLlNoZWxsU2Vzc2lvbiITChFMaXN0U2hlbGxTZXNzaW9ucyIwChJDcmVhdGVTaGVsbFNlc3Npb24SDAoEY29scxgBIAEoDRIMCgRyb3dzGAIgASgNIiUKD0VuZFNoZWxsU2Vzc2lvbhISCgpzZXNzaW9uX2lkGAEgASgJIkQKElJlc2l6ZVNoZWxsU2Vzc2lvbhISCgpzZXNzaW9uX2lkGAEgASgJEgwKBGNvbHMYAiABKA0SDAoEcm93cxgDIAEoDSI7ChJTaGVsbFNlc3Npb25FeGl0ZWQSEgoKc2Vzc2lvbl9pZBgBIAEoCRIRCglleGl0X2NvZGUYAiABKAUiUwoHRGlzcGxheRIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEg0KBXdpZHRoGAMgASgNEg4KBmhlaWdodBgEIAEoDRIPCgdwcmltYXJ5GAUgASgIIjMKC0Rpc3BsYXlMaXN0EiQKCGRpc3BsYXlzGAEgAygLMhIucG9ydGFsLnYxLkRpc3BsYXkiDgoMTGlzdERpc3BsYXlzIiIKDFdhdGNoRGlzcGxheRISCgpkaXNwbGF5X2lkGAEgASgJIg8KDVJlcXVlc3REcml2ZXIiKQoNUmVsZWFzZURyaXZlchIYChB0b19jb250cm9sbGVyX2lkGAEgASgJIn0KDURyaXZlckNoYW5nZWQSCwoDeW91GAEgASgIEhsKE2RyaXZlcl9kaXNwbGF5X25hbWUYAiABKAkSEgoKaGFzX2RyaXZlchgDIAEoCBITCgtob3N0X2xvY2tlZBgEIAEoCBIZChFpbnB1dF91bmF2YWlsYWJsZRgFIAEoCCI+Cg9Ecml2ZXJSZXF1ZXN0ZWQSFQoNY29udHJvbGxlcl9pZBgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkiMQoKU2V0UXVhbGl0eRIjCgdxdWFsaXR5GAEgASgOMhIucG9ydGFsLnYxLlF1YWxpdHkiNQoOUXVhbGl0eUNoYW5nZWQSIwoHcXVhbGl0eRgBIAEoDjISLnBvcnRhbC52MS5RdWFsaXR5ImMKC0N1cnNvclNoYXBlEgoKAmlkGAEgASgNEgsKA3BuZxgCIAEoDBINCgV3aWR0aBgDIAEoDRIOCgZoZWlnaHQYBCABKA0SDQoFaG90X3gYBSABKA0SDQoFaG90X3kYBiABKA0iNwoOU2V0VmlkZW9Db2RlY3MSJQoGY29kZWNzGAEgAygOMhUucG9ydGFsLnYxLlZpZGVvQ29kZWMqbwoHUXVhbGl0eRIXChNRVUFMSVRZX1VOU1BFQ0lGSUVEEAASEgoOUVVBTElUWV9OQVRJVkUQARIRCg1RVUFMSVRZX0NMRUFSEAISEgoOUVVBTElUWV9TTU9PVEgQAxIQCgxRVUFMSVRZX0FVVE8QBCpUCgpWaWRlb0NvZGVjEhsKF1ZJREVPX0NPREVDX1VOU1BFQ0lGSUVEEAASFAoQVklERU9fQ09ERUNfSDI2NBABEhMKD1ZJREVPX0NPREVDX0FWMRACQpsBCg1jb20ucG9ydGFsLnYxQgxDb250cm9sUHJvdG9QAVo3cG9ydGFsLnZ1aWtpLmNvbS9ob3N0L2ludGVybmFsL3Byb3RvL3BvcnRhbC92MTtwb3J0YWx2MaICA1BYWKoCCVBvcnRhbC5WMcoCCVBvcnRhbFxWMeICFVBvcnRhbFxWMVxHUEJNZXRhZGF0YeoCClBvcnRhbDo6VjFiBnByb3RvMw", [file_portal_v1_common]);
+  fileDesc("Chdwb3J0YWwvdjEvY29udHJvbC5wcm90bxIJcG9ydGFsLnYxIoMFCg5Db250cm9sUmVxdWVzdBIKCgJpZBgBIAEoDRI7ChNsaXN0X3NoZWxsX3Nlc3Npb25zGAIgASgLMhwucG9ydGFsLnYxLkxpc3RTaGVsbFNlc3Npb25zSAASPQoUY3JlYXRlX3NoZWxsX3Nlc3Npb24YAyABKAsyHS5wb3J0YWwudjEuQ3JlYXRlU2hlbGxTZXNzaW9uSAASNwoRZW5kX3NoZWxsX3Nlc3Npb24YBCABKAsyGi5wb3J0YWwudjEuRW5kU2hlbGxTZXNzaW9uSAASPQoUcmVzaXplX3NoZWxsX3Nlc3Npb24YBSABKAsyHS5wb3J0YWwudjEuUmVzaXplU2hlbGxTZXNzaW9uSAASMAoNbGlzdF9kaXNwbGF5cxgGIAEoCzIXLnBvcnRhbC52MS5MaXN0RGlzcGxheXNIABIwCg13YXRjaF9kaXNwbGF5GAcgASgLMhcucG9ydGFsLnYxLldhdGNoRGlzcGxheUgAEjIKDnJlcXVlc3RfZHJpdmVyGAggASgLMhgucG9ydGFsLnYxLlJlcXVlc3REcml2ZXJIABIyCg5yZWxlYXNlX2RyaXZlchgJIAEoCzIYLnBvcnRhbC52MS5SZWxlYXNlRHJpdmVySAASLAoLc2V0X3F1YWxpdHkYCiABKAsyFS5wb3J0YWwudjEuU2V0UXVhbGl0eUgAEjUKEHNldF92aWRlb19jb2RlY3MYCyABKAsyGS5wb3J0YWwudjEuU2V0VmlkZW9Db2RlY3NIABI1ChBnZXRfdmlkZW9fdGltaW5nGAwgASgLMhkucG9ydGFsLnYxLkdldFZpZGVvVGltaW5nSABCCQoHcmVxdWVzdCJ5ChJDb250cm9sSG9zdE1lc3NhZ2USLgoIcmVzcG9uc2UYASABKAsyGi5wb3J0YWwudjEuQ29udHJvbFJlc3BvbnNlSAASKAoFZXZlbnQYAiABKAsyFy5wb3J0YWwudjEuQ29udHJvbEV2ZW50SABCCQoHbWVzc2FnZSKuAgoPQ29udHJvbFJlc3BvbnNlEgoKAmlkGAEgASgNEiEKBWVycm9yGAIgASgLMhAucG9ydGFsLnYxLkVycm9ySAASHQoDYWNrGAMgASgLMg4ucG9ydGFsLnYxLkFja0gAEjUKDnNoZWxsX3Nlc3Npb25zGAQgASgLMhsucG9ydGFsLnYxLlNoZWxsU2Vzc2lvbkxpc3RIABIwCg1zaGVsbF9zZXNzaW9uGAUgASgLMhcucG9ydGFsLnYxLlNoZWxsU2Vzc2lvbkgAEioKCGRpc3BsYXlzGAYgASgLMhYucG9ydGFsLnYxLkRpc3BsYXlMaXN0SAASLgoMdmlkZW9fdGltaW5nGAcgASgLMhYucG9ydGFsLnYxLlZpZGVvVGltaW5nSABCCAoGcmVzdWx0ItoDCgxDb250cm9sRXZlbnQSPQoUYWNjZXNzX2xldmVsX2NoYW5nZWQYASABKAsyHS5wb3J0YWwudjEuQWNjZXNzTGV2ZWxDaGFuZ2VkSAASPQoWc2hlbGxfc2Vzc2lvbnNfY2hhbmdlZBgCIAEoCzIbLnBvcnRhbC52MS5TaGVsbFNlc3Npb25MaXN0SAASPQoUc2hlbGxfc2Vzc2lvbl9leGl0ZWQYAyABKAsyHS5wb3J0YWwudjEuU2hlbGxTZXNzaW9uRXhpdGVkSAASMgoQZGlzcGxheXNfY2hhbmdlZBgEIAEoCzIWLnBvcnRhbC52MS5EaXNwbGF5TGlzdEgAEjIKDmRyaXZlcl9jaGFuZ2VkGAUgASgLMhgucG9ydGFsLnYxLkRyaXZlckNoYW5nZWRIABI2ChBkcml2ZXJfcmVxdWVzdGVkGAYgASgLMhoucG9ydGFsLnYxLkRyaXZlclJlcXVlc3RlZEgAEjQKD3F1YWxpdHlfY2hhbmdlZBgHIAEoCzIZLnBvcnRhbC52MS5RdWFsaXR5Q2hhbmdlZEgAEi4KDGN1cnNvcl9zaGFwZRgIIAEoCzIWLnBvcnRhbC52MS5DdXJzb3JTaGFwZUgAQgcKBWV2ZW50IkIKEkFjY2Vzc0xldmVsQ2hhbmdlZBIsCgxhY2Nlc3NfbGV2ZWwYASABKA4yFi5wb3J0YWwudjEuQWNjZXNzTGV2ZWwicwoMU2hlbGxTZXNzaW9uEgoKAmlkGAEgASgJEg0KBXNoZWxsGAIgASgJEhoKEmNyZWF0ZWRfYXRfdW5peF9tcxgDIAEoAxIMCgRjb2xzGAQgASgNEgwKBHJvd3MYBSABKA0SEAoIYXR0YWNoZWQYBiABKA0iPQoQU2hlbGxTZXNzaW9uTGlzdBIpCghzZXNzaW9ucxgBIAMoCzIXLnBvcnRhbC52MS5TaGVsbFNlc3Npb24iEwoRTGlzdFNoZWxsU2Vzc2lvbnMiMAoSQ3JlYXRlU2hlbGxTZXNzaW9uEgwKBGNvbHMYASABKA0SDAoEcm93cxgCIAEoDSIlCg9FbmRTaGVsbFNlc3Npb24SEgoKc2Vzc2lvbl9pZBgBIAEoCSJEChJSZXNpemVTaGVsbFNlc3Npb24SEgoKc2Vzc2lvbl9pZBgBIAEoCRIMCgRjb2xzGAIgASgNEgwKBHJvd3MYAyABKA0iOwoSU2hlbGxTZXNzaW9uRXhpdGVkEhIKCnNlc3Npb25faWQYASABKAkSEQoJZXhpdF9jb2RlGAIgASgFIlMKB0Rpc3BsYXkSCgoCaWQYASABKAkSDAoEbmFtZRgCIAEoCRINCgV3aWR0aBgDIAEoDRIOCgZoZWlnaHQYBCABKA0SDwoHcHJpbWFyeRgFIAEoCCIzCgtEaXNwbGF5TGlzdBIkCghkaXNwbGF5cxgBIAMoCzISLnBvcnRhbC52MS5EaXNwbGF5Ig4KDExpc3REaXNwbGF5cyIiCgxXYXRjaERpc3BsYXkSEgoKZGlzcGxheV9pZBgBIAEoCSIPCg1SZXF1ZXN0RHJpdmVyIikKDVJlbGVhc2VEcml2ZXISGAoQdG9fY29udHJvbGxlcl9pZBgBIAEoCSJ9Cg1Ecml2ZXJDaGFuZ2VkEgsKA3lvdRgBIAEoCBIbChNkcml2ZXJfZGlzcGxheV9uYW1lGAIgASgJEhIKCmhhc19kcml2ZXIYAyABKAgSEwoLaG9zdF9sb2NrZWQYBCABKAgSGQoRaW5wdXRfdW5hdmFpbGFibGUYBSABKAgiPgoPRHJpdmVyUmVxdWVzdGVkEhUKDWNvbnRyb2xsZXJfaWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJIjEKClNldFF1YWxpdHkSIwoHcXVhbGl0eRgBIAEoDjISLnBvcnRhbC52MS5RdWFsaXR5IjUKDlF1YWxpdHlDaGFuZ2VkEiMKB3F1YWxpdHkYASABKA4yEi5wb3J0YWwudjEuUXVhbGl0eSJjCgtDdXJzb3JTaGFwZRIKCgJpZBgBIAEoDRILCgNwbmcYAiABKAwSDQoFd2lkdGgYAyABKA0SDgoGaGVpZ2h0GAQgASgNEg0KBWhvdF94GAUgASgNEg0KBWhvdF95GAYgASgNIjcKDlNldFZpZGVvQ29kZWNzEiUKBmNvZGVjcxgBIAMoDjIVLnBvcnRhbC52MS5WaWRlb0NvZGVjIhAKDkdldFZpZGVvVGltaW5nIt0BCgtWaWRlb1RpbWluZxIUCgxob3N0X3RpbWVfdXMYASABKAMSEQoJaGFzX2Nsb2NrGAIgASgIEhUKDXJ0cF90aW1lc3RhbXAYAyABKA0SEwoLY2FwdHVyZWRfdXMYBCABKAMSJwoFcXVldWUYBSABKAsyGC5wb3J0YWwudjEuRHVyYXRpb25TdGF0cxIoCgZlbmNvZGUYBiABKAsyGC5wb3J0YWwudjEuRHVyYXRpb25TdGF0cxImCgRzZW5kGAcgASgLMhgucG9ydGFsLnYxLkR1cmF0aW9uU3RhdHMiPwoNRHVyYXRpb25TdGF0cxIOCgZwNTBfdXMYASABKA0SDgoGcDk1X3VzGAIgASgNEg4KBmZyYW1lcxgDIAEoDSpvCgdRdWFsaXR5EhcKE1FVQUxJVFlfVU5TUEVDSUZJRUQQABISCg5RVUFMSVRZX05BVElWRRABEhEKDVFVQUxJVFlfQ0xFQVIQAhISCg5RVUFMSVRZX1NNT09USBADEhAKDFFVQUxJVFlfQVVUTxAEKlQKClZpZGVvQ29kZWMSGwoXVklERU9fQ09ERUNfVU5TUEVDSUZJRUQQABIUChBWSURFT19DT0RFQ19IMjY0EAESEwoPVklERU9fQ09ERUNfQVYxEAJCmwEKDWNvbS5wb3J0YWwudjFCDENvbnRyb2xQcm90b1ABWjdwb3J0YWwudnVpa2kuY29tL2hvc3QvaW50ZXJuYWwvcHJvdG8vcG9ydGFsL3YxO3BvcnRhbHYxogIDUFhYqgIJUG9ydGFsLlYxygIJUG9ydGFsXFYx4gIVUG9ydGFsXFYxXEdQQk1ldGFkYXRh6gIKUG9ydGFsOjpWMWIGcHJvdG8z", [file_portal_v1_common]);
 
 /**
  * @generated from message portal.v1.ControlRequest
@@ -88,6 +88,12 @@ export type ControlRequest = Message<"portal.v1.ControlRequest"> & {
      */
     value: SetVideoCodecs;
     case: "setVideoCodecs";
+  } | {
+    /**
+     * @generated from field: portal.v1.GetVideoTiming get_video_timing = 12;
+     */
+    value: GetVideoTiming;
+    case: "getVideoTiming";
   } | { case: undefined; value?: undefined };
 };
 
@@ -169,6 +175,12 @@ export type ControlResponse = Message<"portal.v1.ControlResponse"> & {
      */
     value: DisplayList;
     case: "displays";
+  } | {
+    /**
+     * @generated from field: portal.v1.VideoTiming video_timing = 7;
+     */
+    value: VideoTiming;
+    case: "videoTiming";
   } | { case: undefined; value?: undefined };
 };
 
@@ -733,6 +745,108 @@ export type SetVideoCodecs = Message<"portal.v1.SetVideoCodecs"> & {
  */
 export const SetVideoCodecsSchema: GenMessage<SetVideoCodecs> = /*@__PURE__*/
   messageDesc(file_portal_v1_control, 23);
+
+/**
+ * ===== 延迟测量 =====
+ * 调试面板打开期间 Controller 每秒请求一次（View 与 Full 均可）。这个请求同时用来估算两端时钟差：
+ * Controller 在发送前后各记一次本地时刻 t0、t1，时钟差 ≈ host_time_us − (t0 + t1) / 2，取往返最短的一次。
+ * Host 视频轨的 RTP 时间戳由采集时刻直接算出（90 kHz，与采集时刻线性），所以一组 (rtp_timestamp, captured_us)
+ * 就能把任一帧的 RTP 时间戳换回采集时刻：captured_us + (rtp − rtp_timestamp) / 90 × 1000（按 32 位有符号差计算）。
+ *
+ * @generated from message portal.v1.GetVideoTiming
+ */
+export type GetVideoTiming = Message<"portal.v1.GetVideoTiming"> & {
+};
+
+/**
+ * Describes the message portal.v1.GetVideoTiming.
+ * Use `create(GetVideoTimingSchema)` to create a new message.
+ */
+export const GetVideoTimingSchema: GenMessage<GetVideoTiming> = /*@__PURE__*/
+  messageDesc(file_portal_v1_control, 24);
+
+/**
+ * @generated from message portal.v1.VideoTiming
+ */
+export type VideoTiming = Message<"portal.v1.VideoTiming"> & {
+  /**
+   * Host 处理这个请求时的时刻（Unix 微秒）。
+   *
+   * @generated from field: int64 host_time_us = 1;
+   */
+  hostTimeUs: bigint;
+
+  /**
+   * 最近写给这个 Controller 的一帧的 RTP 时间戳与采集时刻（Unix 微秒）；还没有时 has_clock 为假。
+   *
+   * @generated from field: bool has_clock = 2;
+   */
+  hasClock: boolean;
+
+  /**
+   * @generated from field: uint32 rtp_timestamp = 3;
+   */
+  rtpTimestamp: number;
+
+  /**
+   * @generated from field: int64 captured_us = 4;
+   */
+  capturedUs: bigint;
+
+  /**
+   * Host 内各段耗时（最近 120 帧）：采集到交给编码器（等帧率间隔、颜色转换），交给编码器到编码输出，
+   * 编码输出到写进这个 Controller 的 RTP 层（打包、加密、交给 ICE；不含网络）。
+   *
+   * @generated from field: portal.v1.DurationStats queue = 5;
+   */
+  queue?: DurationStats | undefined;
+
+  /**
+   * @generated from field: portal.v1.DurationStats encode = 6;
+   */
+  encode?: DurationStats | undefined;
+
+  /**
+   * @generated from field: portal.v1.DurationStats send = 7;
+   */
+  send?: DurationStats | undefined;
+};
+
+/**
+ * Describes the message portal.v1.VideoTiming.
+ * Use `create(VideoTimingSchema)` to create a new message.
+ */
+export const VideoTimingSchema: GenMessage<VideoTiming> = /*@__PURE__*/
+  messageDesc(file_portal_v1_control, 25);
+
+/**
+ * @generated from message portal.v1.DurationStats
+ */
+export type DurationStats = Message<"portal.v1.DurationStats"> & {
+  /**
+   * @generated from field: uint32 p50_us = 1;
+   */
+  p50Us: number;
+
+  /**
+   * @generated from field: uint32 p95_us = 2;
+   */
+  p95Us: number;
+
+  /**
+   * 样本数，0 表示没有数据。
+   *
+   * @generated from field: uint32 frames = 3;
+   */
+  frames: number;
+};
+
+/**
+ * Describes the message portal.v1.DurationStats.
+ * Use `create(DurationStatsSchema)` to create a new message.
+ */
+export const DurationStatsSchema: GenMessage<DurationStats> = /*@__PURE__*/
+  messageDesc(file_portal_v1_control, 26);
 
 /**
  * 画质档位，所有显示器共用。档位给出分辨率和码率上限，实际码率和帧率跟随 Driver 的带宽估计。

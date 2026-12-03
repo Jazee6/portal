@@ -21,6 +21,7 @@ message ControlRequest {
     ReleaseDriver release_driver = 9;
     SetQuality set_quality = 10;
     SetVideoCodecs set_video_codecs = 11;
+    GetVideoTiming get_video_timing = 12;
   }
 }
 
@@ -39,6 +40,7 @@ message ControlResponse {
     ShellSessionList shell_sessions = 4;
     ShellSession shell_session = 5;
     DisplayList displays = 6;
+    VideoTiming video_timing = 7;
   }
 }
 
@@ -205,4 +207,32 @@ enum VideoCodec {
 // 偏好变化时再发送。没有发送过（如旧版网页）按只接收 H.264 处理。AV1 只在能硬件解码、且没有选“仅 H.264”时列出。
 message SetVideoCodecs {
   repeated VideoCodec codecs = 1;
+}
+
+// ===== 延迟测量 =====
+// 调试面板打开期间 Controller 每秒请求一次（View 与 Full 均可）。这个请求同时用来估算两端时钟差：
+// Controller 在发送前后各记一次本地时刻 t0、t1，时钟差 ≈ host_time_us − (t0 + t1) / 2，取往返最短的一次。
+// Host 视频轨的 RTP 时间戳由采集时刻直接算出（90 kHz，与采集时刻线性），所以一组 (rtp_timestamp, captured_us)
+// 就能把任一帧的 RTP 时间戳换回采集时刻：captured_us + (rtp − rtp_timestamp) / 90 × 1000（按 32 位有符号差计算）。
+message GetVideoTiming {}
+
+message VideoTiming {
+  // Host 处理这个请求时的时刻（Unix 微秒）。
+  int64 host_time_us = 1;
+  // 最近写给这个 Controller 的一帧的 RTP 时间戳与采集时刻（Unix 微秒）；还没有时 has_clock 为假。
+  bool has_clock = 2;
+  uint32 rtp_timestamp = 3;
+  int64 captured_us = 4;
+  // Host 内各段耗时（最近 120 帧）：采集到交给编码器（等帧率间隔、颜色转换），交给编码器到编码输出，
+  // 编码输出到写进这个 Controller 的 RTP 层（打包、加密、交给 ICE；不含网络）。
+  DurationStats queue = 5;
+  DurationStats encode = 6;
+  DurationStats send = 7;
+}
+
+message DurationStats {
+  uint32 p50_us = 1;
+  uint32 p95_us = 2;
+  // 样本数，0 表示没有数据。
+  uint32 frames = 3;
 }
