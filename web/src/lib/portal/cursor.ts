@@ -108,6 +108,8 @@ async function decodeShape(
 export class HostCursor {
   private tracker = new CursorTracker();
   private dc: RTCDataChannel | null = null;
+  // Host 关掉了这次连接上的 cursor 通道（旧版 Host 不认识它）：重新连通之前不再打开。
+  private refused = false;
   private listeners = new Set<() => void>();
 
   constructor(
@@ -158,14 +160,16 @@ export class HostCursor {
       s.phase === "admitted" &&
       s.rtc === "connected" &&
       s.capabilities.includes(Capability.DESKTOP);
-    if (want === (this.dc !== null)) return;
     if (!want) {
-      this.dc?.close();
+      this.refused = false;
+      if (!this.dc) return;
+      this.dc.close();
       this.dc = null;
       this.tracker.reset();
       this.emit();
       return;
     }
+    if (this.dc || this.refused) return;
     const dc = this.client.openChannel("cursor", {
       ordered: false,
       maxRetransmits: 0,
@@ -188,8 +192,8 @@ export class HostCursor {
     });
     dc.addEventListener("close", () => {
       if (this.dc !== dc) return;
-      // 通道意外关闭：下次状态变化时重新打开。
       this.dc = null;
+      this.refused = true;
     });
   }
 }
@@ -257,7 +261,7 @@ export function cssCursor(
   dpr: number,
 ): string[] {
   const b = cursorBitmap(shape, scale, dpr);
-  const key = `${shape.id}:${b.width}x${b.height}:${dpr}`;
+  const key = `${shape.url}:${b.width}x${b.height}:${dpr}`;
   const cached = cssCache.get(key);
   if (cached) return cached;
   const render = (w: number, h: number) => {
