@@ -60,6 +60,7 @@ import {
 import type { CodecPreference } from "@/lib/portal/codecs";
 import { cssCursor, cursorScale, hostCursor } from "@/lib/portal/cursor";
 import { desktop } from "@/lib/portal/desktop";
+import { latencyMeter } from "@/lib/portal/latency";
 import {
   desktopInput,
   hostKeyCode,
@@ -163,6 +164,13 @@ export function DesktopView() {
     if (!v) return;
     v.srcObject = stream;
   }, [stream]);
+
+  // 延迟测量在这个 <video> 上取每帧的显示时刻（调试面板打开期间）。
+  useEffect(() => {
+    const meter = latencyMeter(client);
+    meter.setVideo(videoRef.current);
+    return () => meter.setVideo(null);
+  }, [client]);
 
   useEffect(() => {
     const onChange = () =>

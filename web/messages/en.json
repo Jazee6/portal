@@ -229,6 +229,7 @@
   "debug_network": "Network",
   "debug_video": "Video",
   "debug_desktop": "Desktop",
+  "debug_latency": "Latency",
   "debug_no_video": "Not receiving video",
   "debug_no_network": "No candidate pair selected yet",
   "debug_copy": "Copy",

@@ -229,6 +229,7 @@
   "debug_network": "网络",
   "debug_video": "视频",
   "debug_desktop": "桌面",
+  "debug_latency": "延迟",
   "debug_no_video": "没有在接收视频",
   "debug_no_network": "尚未选定候选对",
   "debug_copy": "复制",

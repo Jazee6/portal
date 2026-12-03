@@ -21,6 +21,11 @@ import {
   summarizeStats,
 } from "@/lib/portal/debug";
 import { desktop } from "@/lib/portal/desktop";
+import {
+  type LatencySnapshot,
+  latencyMeter,
+  type Spread,
+} from "@/lib/portal/latency";
 import { m } from "@/paraglide/messages.js";
 import { getLocale } from "@/paraglide/runtime.js";
 
@@ -41,6 +46,11 @@ function fmt(v: Value, digits = 0, unit = ""): string {
 
 function mbps(bps: number | undefined): string {
   return bps === undefined ? "—" : fmt(bps / 1e6, 2, "Mbps");
+}
+
+function spreadText(s: Spread | null | undefined): string {
+  if (!s) return "—";
+  return `${fmt(s.p50, 1)} / ${fmt(s.p95, 1)} ms`;
 }
 
 function candidateText(c: CandidateInfo | undefined): string {
@@ -92,15 +102,19 @@ export function DebugSheet({
   const [summary, setSummary] = useState<StatsSummary | null>(null);
   const [info, setInfo] = useState(() => client.debugInfo());
   const prev = useRef<RTCStatsReport | undefined>(undefined);
+  const [latency, setLatency] = useState<LatencySnapshot | null>(null);
 
   useEffect(() => {
     if (!open) return;
     let alive = true;
+    const meter = latencyMeter(client);
+    meter.start();
     const read = async () => {
-      const report = await client.stats();
+      const [report] = await Promise.all([client.stats(), meter.poll()]);
       if (!alive) return;
       setInfo(client.debugInfo());
       setSummary(report ? summarizeStats(report, prev.current) : null);
+      setLatency(meter.snapshot());
       prev.current = report ?? undefined;
     };
     void read();
@@ -108,6 +122,7 @@ export function DebugSheet({
     return () => {
       alive = false;
       clearInterval(timer);
+      meter.stop();
       prev.current = undefined;
     };
   }, [open, client]);
@@ -172,6 +187,19 @@ export function DebugSheet({
         ["Freeze time", fmt(video.totalFreezesDuration, 1, "s")],
       ]
     : null;
+  // 采集到显示：p50 / p95，不含 Host 采集前的合成延迟与显示器的扫描延迟。
+  const latencyRows: Row[] = [
+    [
+      "Capture → display",
+      latency?.rtpTimestamp === false
+        ? "unsupported"
+        : spreadText(latency?.latency),
+    ],
+    ["Host queue", spreadText(latency?.host?.queue)],
+    ["Host encode", spreadText(latency?.host?.encode)],
+    ["Host → RTP", spreadText(latency?.host?.send)],
+    ["Clock RTT", fmt(latency?.clockRttMs, 1, "ms")],
+  ];
   const desktopRows: Row[] = [
     [
       "Display",
@@ -192,6 +220,7 @@ export function DebugSheet({
       network: net ?? null,
       video: video ?? null,
       desktop: Object.fromEntries(desktopRows),
+      latency: latency ?? null,
     };
     try {
       await navigator.clipboard.writeText(JSON.stringify(data, null, 2));
@@ -221,6 +250,9 @@ export function DebugSheet({
           />
           {snap.loaded && (
             <Section title={m.debug_desktop()} rows={desktopRows} />
+          )}
+          {snap.loaded && (
+            <Section title={m.debug_latency()} rows={latencyRows} />
           )}
         </div>
         <SheetFooter>
