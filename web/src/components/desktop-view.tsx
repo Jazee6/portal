@@ -58,6 +58,7 @@ import {
   isPasteShortcut,
 } from "@/lib/portal/clipboard";
 import type { CodecPreference } from "@/lib/portal/codecs";
+import { cssCursor, cursorScale, hostCursor } from "@/lib/portal/cursor";
 import { desktop } from "@/lib/portal/desktop";
 import {
   desktopInput,
@@ -337,6 +338,8 @@ export function DesktopView() {
         {playing && (
           <Surface
             videoRef={videoRef}
+            displayId={snap.displayId}
+            displayWidth={current?.width ?? 0}
             textRef={textRef}
             inputOn={inputOn}
             mode={touchMode}
@@ -447,6 +450,8 @@ const FOLLOW_MARGIN = 32;
 // 鼠标与键盘只在作为 Driver 时采集；键盘事件由隐藏的 textarea 接收，这样输入法可以组合，组合结果作为文本发送。
 function Surface({
   videoRef,
+  displayId,
+  displayWidth,
   textRef,
   inputOn,
   mode,
@@ -455,6 +460,8 @@ function Surface({
   onKeyboard,
 }: {
   videoRef: RefObject<HTMLVideoElement | null>;
+  displayId: string;
+  displayWidth: number;
   textRef: RefObject<HTMLTextAreaElement | null>;
   inputOn: boolean;
   mode: TouchMode;
@@ -484,6 +491,14 @@ function Surface({
   const heldMods = useRef<string[]>([]);
   const [touched, setTouched] = useState(false);
   const showCursor = touched && inputOn && mode === "trackpad";
+  // Host 推送的光标（见 lib/portal/cursor.ts）：Driver 的鼠标在画面上时用 CSS 光标跟着本地鼠标走；
+  // 其他情况（观看者、触屏、鼠标移出画面）按 Host 推送的位置画。Host 没有推送时不画（光标在画面里）。
+  const cursorStore = hostCursor(client);
+  const hostCursorRef = useRef<HTMLImageElement>(null);
+  const padImgRef = useRef<HTMLImageElement>(null);
+  const padIconRef = useRef<HTMLSpanElement>(null);
+  const [hover, setHover] = useState(false);
+  const localCursor = inputOn && hover;
 
   const geometry = () => {
     const v = videoRef.current;
@@ -515,6 +530,44 @@ function Surface({
       el.style.transform = `translate(${p.x - g.box.left}px, ${p.y - g.box.top}px)`;
   };
 
+  const paintCursor = () => {
+    const surface = surfaceRef.current;
+    const g = geometry();
+    const st = cursorStore.get();
+    const cur = st && st.displayId === displayId ? st : null;
+    const scale = g ? cursorScale(g.rect, g.vw, g.vh, displayWidth) : 0;
+    const shape = cur?.visible && scale > 0 ? cur.shape : null;
+    if (surface) {
+      if (!cur || !localCursor) surface.style.cursor = "";
+      else if (!cur.visible) surface.style.cursor = "none";
+      else if (shape) {
+        // 不支持的取值（如 image-set）被忽略，保留上一条。
+        for (const v of cssCursor(shape, scale, devicePixelRatio))
+          surface.style.cursor = v;
+      }
+    }
+    const place = (img: HTMLImageElement | null, x: number, y: number) => {
+      if (!img || !shape) return;
+      if (img.src !== shape.url) img.src = shape.url;
+      img.style.width = `${shape.width * scale}px`;
+      img.style.height = `${shape.height * scale}px`;
+      img.style.transform = `translate(${x - shape.hotX * scale}px, ${y - shape.hotY * scale}px)`;
+    };
+    // 触控板模式的指针：有 Host 形状时画形状，否则画图标。
+    const padImg = padImgRef.current;
+    if (padImg) padImg.hidden = !shape;
+    if (padIconRef.current) padIconRef.current.hidden = !!shape;
+    place(padImg, 0, 0);
+    const img = hostCursorRef.current;
+    if (!img) return;
+    const p =
+      g && cur && shape && !localCursor && !showCursor
+        ? videoToClient(g.rect, g.vw, g.vh, cur.x, cur.y)
+        : null;
+    img.hidden = !p;
+    if (p && g) place(img, p.x - g.box.left, p.y - g.box.top);
+  };
+
   const applyView = (v: View) => {
     view.current = v;
     const video = videoRef.current;
@@ -524,6 +577,7 @@ function Surface({
         v.s === 1 ? "" : `translate(${v.x}px, ${v.y}px) scale(${v.s})`;
     }
     placeCursor();
+    paintCursor();
   };
 
   // 修饰键：粘滞修饰键在按键或点击前按下，之后松开。
@@ -657,9 +711,17 @@ function Surface({
     return () => ro.disconnect();
   });
 
+  // 光标变化频繁，直接改 DOM，不触发渲染。
+  const paintRef = useRef(paintCursor);
   useLayoutEffect(() => {
+    paintRef.current = paintCursor;
     if (showCursor) placeCursor();
+    paintCursor();
   });
+  useEffect(
+    () => cursorStore.subscribe(() => paintRef.current()),
+    [cursorStore],
+  );
 
   // 阻止 iOS 的页面缩放和长按菜单。
   useEffect(() => {
@@ -791,6 +853,7 @@ function Surface({
       gestures().move(e.pointerId, e.clientX, e.clientY, e.timeStamp);
       return;
     }
+    if (!hover) setHover(true);
     if (!inputOn) return;
     // 按住按键拖到画面外时收到边缘，松开前不会丢失拖动。
     const p = point(e, e.buttons !== 0);
@@ -864,6 +927,12 @@ function Surface({
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
         onPointerMove={onPointerMove}
+        onPointerEnter={(e) => {
+          if (e.pointerType !== "touch") setHover(true);
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType !== "touch") setHover(false);
+        }}
         onMouseDown={(e) => e.preventDefault()}
         onContextMenu={(e) => e.preventDefault()}
       >
@@ -907,9 +976,25 @@ function Surface({
             ref={cursorRef}
             className="pointer-events-none absolute top-0 left-0"
           >
-            <MousePointer2Icon className="size-5 -translate-x-[3px] -translate-y-[2px] fill-background stroke-foreground" />
+            <span ref={padIconRef}>
+              <MousePointer2Icon className="size-5 -translate-x-[3px] -translate-y-[2px] fill-background stroke-foreground" />
+            </span>
+            <img
+              ref={padImgRef}
+              alt=""
+              hidden
+              draggable={false}
+              className="absolute top-0 left-0 max-w-none"
+            />
           </div>
         )}
+        <img
+          ref={hostCursorRef}
+          alt=""
+          hidden
+          draggable={false}
+          className="pointer-events-none absolute top-0 left-0 max-w-none"
+        />
       </div>
       {inputOn && coarse && keyboardOpen && (
         <KeyBar
