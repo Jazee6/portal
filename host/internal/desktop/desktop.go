@@ -61,7 +61,7 @@ type StreamConfig struct {
 	// Fail 在编码器运行中出错、无法继续时调用（目前只用于 AV1），在任意 goroutine 上，可以为 nil。
 	Fail func(error)
 	// Cursor 在光标的形状、位置或是否隐藏变化时调用，在任意 goroutine 上按顺序调用，不能在 Open 返回之前调用。
-	// 光标仍然画进画面的平台（macOS 的 showsCursor）不调用。可以为 nil。
+	// 为 nil 时光标画进画面（macOS 打开 showsCursor）；取不到光标的平台也不调用。
 	Cursor func(Cursor)
 }
 

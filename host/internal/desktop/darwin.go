@@ -304,6 +304,8 @@ type macStream struct {
 
 	scStream objc.ID
 	output   objc.ID
+	// cursor 轮询光标并推送；为 nil 时光标由 showsCursor 画进画面。
+	cursor *cursorWatch
 }
 
 // Open 只编码 H.264：macOS 没有 AV1 编码器，macSource 不实现 AV1Source，cfg.Codec 总是 CodecH264。
@@ -321,7 +323,7 @@ func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 	if err != nil {
 		return nil, err
 	}
-	s := &macStream{out: out, start: time.Now(), forceKey: true}
+	s := &macStream{out: out, start: time.Now(), forceKey: true, cursor: watchCursor(id, cfg.Cursor)}
 	s.wantFPS.Store(maxFPS)
 	streamsMu.Lock()
 	refconSeq++
@@ -333,8 +335,12 @@ func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 		return nil, err
 	}
 	if err := s.startCapture(display, w, h); err != nil {
+		s.cursor = nil
 		s.Close()
 		return nil, err
+	}
+	if s.cursor != nil {
+		s.cursor.run()
 	}
 	return s, nil
 }
@@ -436,7 +442,7 @@ func (s *macStream) startCapture(display objc.ID, w, h int) error {
 		cfg.Send(sel("setWidth:"), uintptr(w))
 		cfg.Send(sel("setHeight:"), uintptr(h))
 		cfg.Send(sel("setPixelFormat:"), uint32(pixelFormat420v))
-		cfg.Send(sel("setShowsCursor:"), true)
+		cfg.Send(sel("setShowsCursor:"), s.cursor == nil)
 		cfg.Send(sel("setQueueDepth:"), uintptr(5))
 		msgSendCMTime(cfg, sel("setMinimumFrameInterval:"), cmTime{Value: 1, Timescale: maxFPS, Flags: cmTimeValid})
 
@@ -667,6 +673,9 @@ func (s *macStream) Close() {
 	}
 	s.closed = true
 	s.mu.Unlock()
+	if s.cursor != nil {
+		s.cursor.Close()
+	}
 	if s.scStream != 0 {
 		done := make(chan struct{})
 		block := objc.NewBlock(func(_ objc.Block, _ objc.ID) { close(done) })
