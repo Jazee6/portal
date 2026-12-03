@@ -4,6 +4,7 @@ package desktop
 
 import (
 	"errors"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -31,6 +32,8 @@ const (
 	zeroCopySlots = 6
 	// zeroCopyFailAfter 是零拷贝路径上编码器连续出错多少次后改走系统内存。
 	zeroCopyFailAfter = 5
+	// zeroCopyStuck：纹理全部被编码器占用超过这么久，也改走系统内存。
+	zeroCopyStuck = time.Second
 )
 
 // errSlotsBusy 表示纹理池里的纹理都还在编码器手里。

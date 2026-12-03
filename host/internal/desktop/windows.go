@@ -357,6 +357,8 @@ func (s *winStream) run(ready chan<- error) {
 		return
 	}
 	var lastEmit time.Time
+	// busySince 是纹理池开始全部被占用的时刻，零表示没有。
+	var busySince time.Time
 	pending, key := false, true
 	rate := c.enc.bitRate
 	for {
@@ -406,11 +408,14 @@ func (s *winStream) run(ready chan<- error) {
 			case errors.Is(err, errSlotsBusy):
 				// 纹理都还在编码器手里：下一轮再出这一帧。
 				s.diag.SlotsBusy++
+				if busySince.IsZero() {
+					busySince = lastEmit
+				}
 			case err != nil:
 				s.diag.LastErr = err.Error()
-				pending, key = false, false
+				pending, key, busySince = false, false, time.Time{}
 			default:
-				pending, key = false, false
+				pending, key, busySince = false, false, time.Time{}
 				s.diag.Emitted++
 				if conv > 0 {
 					s.diag.Convert.add(conv)
@@ -418,10 +423,20 @@ func (s *winStream) run(ready chan<- error) {
 				s.diag.Total.add(lastEmit.Sub(t0))
 			}
 			s.mu.Unlock()
-			if c.zeroCopy && c.enc.GPUFailed() {
-				// 零拷贝路径上编码器持续出错：改走系统内存重建。
+			var zcErr error
+			switch {
+			case !c.zeroCopy:
+			case c.enc.GPUFailed():
+				zcErr = fmt.Errorf("desktop: zero-copy encoding failed, using system memory: %v", c.enc.lastError())
+			case !busySince.IsZero() && time.Since(busySince) > zeroCopyStuck:
+				// 编码器一直拿着所有纹理（排队太深，或者不释放样本）：画面会一直停住。
+				zcErr = fmt.Errorf("desktop: zero-copy textures held by the encoder for %v, using system memory", zeroCopyStuck)
+			}
+			if zcErr != nil {
+				// 改走系统内存重建。
 				s.noZeroCopy.Store(true)
-				s.setErr(fmt.Errorf("desktop: zero-copy encoding failed, using system memory: %v", c.enc.lastError()))
+				s.setErr(zcErr)
+				busySince = time.Time{}
 				if !s.rebuild(c) {
 					return
 				}
