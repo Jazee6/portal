@@ -15,7 +15,7 @@ import (
 )
 
 // Windows：DXGI Desktop Duplication 采集 → D3D11 视频处理器缩放并转成 NV12（失败时回落到 CPU 转换）→ 回读系统内存 →
-// 叠加光标（Desktop Duplication 的画面里没有光标）→ Media Foundation H.264。
+// Media Foundation H.264 / AV1。Desktop Duplication 的画面里没有光标，光标的形状与位置单独推送，由浏览器绘制（见 ADR-0009）。
 // HDR 显示器的 FP16 画面先在 GPU 上色调映射成 SDR（见 hdr_windows.go）。所有 D3D 调用都在同一个锁定的系统线程上。已知限制：旋转的显示器未处理；UAC / 锁屏的安全桌面采集不到（期间画面停住）。
 
 const (
@@ -313,17 +313,18 @@ type capture struct {
 	bitRate                   int
 	gpu                       bool
 	enc                       *mfEncoder
-	clean, work               []byte
+	clean                     []byte
 	haveImage, dirty          bool
-	cursor                    *cursorImage
-	curX, curY                int
-	curVisible                bool
-	shape                     []byte
-	display                   string
-	format                    uint32
-	hdrOn                     bool // 画面是 FP16，经 hdr 色调映射到 copyTex
-	hdr                       hdrState
-	hdrNote                   string
+	// cur 是最近一次推送的光标；curX、curY 是光标图像左上角在源画面中的位置。
+	cur        Cursor
+	curX, curY int
+	shapeBuf   []byte
+	cursorOut  func(Cursor)
+	display    string
+	format     uint32
+	hdrOn      bool // 画面是 FP16，经 hdr 色调映射到 copyTex
+	hdr        hdrState
+	hdrNote    string
 }
 
 func (s *winStream) run(ready chan<- error) {
@@ -331,7 +332,7 @@ func (s *winStream) run(ready chan<- error) {
 	defer comThread()()
 	c := &capture{}
 	defer c.teardown()
-	if err := c.setup(s.display, s.cfg, s.emit); err != nil {
+	if err := c.setup(s.display, s.cfg, s.emit, s.cursor); err != nil {
 		ready <- err
 		return
 	}
@@ -407,6 +408,18 @@ func (s *winStream) emit(smp Sample) {
 	}
 }
 
+// cursor 推送光标变化；Open 返回之前（start 关闭之前）不推送。
+func (s *winStream) cursor(c Cursor) {
+	if s.cfg.Cursor == nil {
+		return
+	}
+	select {
+	case <-s.start:
+		s.cfg.Cursor(c)
+	default:
+	}
+}
+
 func (s *winStream) noteSetup(c *capture) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -431,7 +444,7 @@ func (s *winStream) rebuild(c *capture) bool {
 			return false
 		case <-time.After(delay):
 		}
-		err := c.setup(s.display, s.cfg, s.emit)
+		err := c.setup(s.display, s.cfg, s.emit, s.cursor)
 		s.mu.Lock()
 		s.diag.Rebuilds++
 		s.mu.Unlock()
@@ -448,7 +461,7 @@ func (s *winStream) rebuild(c *capture) bool {
 	}
 }
 
-func (c *capture) setup(display string, cfg StreamConfig, out func(Sample)) error {
+func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), cursor func(Cursor)) error {
 	adapter, output, err := findOutput(display)
 	if err != nil {
 		return err
@@ -457,6 +470,7 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample)) erro
 	defer output.release()
 	dpiAware() // DuplicateOutput1 要求按显示器感知 DPI（V2）
 	c.display = display
+	c.cursorOut = cursor
 	// 设备必须建在显示器所属的 adapter 上（双显卡笔记本上用错 adapter 会 DXGI_ERROR_UNSUPPORTED）。
 	for _, flags := range []uintptr{d3d11CreateDeviceBGRA | d3d11CreateDeviceVideo, d3d11CreateDeviceBGRA} {
 		var level uint32
@@ -514,7 +528,6 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample)) erro
 		}
 	}
 	c.clean = make([]byte, c.ow*c.oh*3/2)
-	c.work = make([]byte, len(c.clean))
 	codec := cmp.Or(cfg.Codec, CodecH264)
 	c.enc, err = newEncoder(codec, c.ow, c.oh, c.bitRate, encoderPrefer, out, cfg.Fail)
 	return err
@@ -588,7 +601,7 @@ func (c *capture) teardown() {
 	releaseAll(&c.dup, &c.ctx, &c.dev)
 }
 
-// acquire 等待新画面或光标变化（最多 wait），返回是否有变化。错误表示需要重建（如 DXGI_ERROR_ACCESS_LOST）。
+// acquire 等待新画面或光标变化（最多 wait），返回画面是否有变化；光标变化只推送，不出帧。错误表示需要重建（如 DXGI_ERROR_ACCESS_LOST）。
 func (c *capture) acquire(wait time.Duration) (bool, error) {
 	var fi outduplFrameInfo
 	var res com
@@ -618,29 +631,41 @@ func (c *capture) acquire(wait time.Duration) (bool, error) {
 		tex.release()
 		c.haveImage, c.dirty, changed = true, true, true
 	}
+	moved := false
 	if fi.LastMouseUpdateTime != 0 {
-		c.curVisible = fi.PointerVisible != 0
-		if c.curVisible {
+		c.cur.Visible = fi.PointerVisible != 0
+		if c.cur.Visible {
 			c.curX, c.curY = int(fi.PointerX), int(fi.PointerY)
 		}
-		changed = true
+		moved = true
 	}
 	if fi.PointerShapeSize > 0 {
-		if cap(c.shape) < int(fi.PointerShapeSize) {
-			c.shape = make([]byte, fi.PointerShapeSize)
+		if cap(c.shapeBuf) < int(fi.PointerShapeSize) {
+			c.shapeBuf = make([]byte, fi.PointerShapeSize)
 		}
-		buf := c.shape[:fi.PointerShapeSize]
+		buf := c.shapeBuf[:fi.PointerShapeSize]
 		var need uint32
 		var si pointerShapeInfo
 		if check("GetFramePointerShape", vcall(c.dup, dupGetPointerShape, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&need)), uintptr(unsafe.Pointer(&si)))) == nil {
-			c.cursor = parseCursor(int(si.Type), int(si.Width), int(si.Height), int(si.Pitch), buf)
-			changed = true
+			if img := parseCursor(int(si.Type), int(si.Width), int(si.Height), int(si.Pitch), buf); img != nil {
+				c.cur.Shape = img.shape(int(si.HotX), int(si.HotY))
+				moved = true
+			}
 		}
+	}
+	if moved && c.cursorOut != nil {
+		// DXGI 给的是光标图像左上角的位置，推送的是热点位置。
+		hx, hy := 0, 0
+		if s := c.cur.Shape; s != nil {
+			hx, hy = s.HotX, s.HotY
+		}
+		c.cur.X, c.cur.Y = float64(c.curX+hx)/float64(c.w), float64(c.curY+hy)/float64(c.h)
+		c.cursorOut(c.cur)
 	}
 	return changed, nil
 }
 
-// emit 转换（如有新画面）、叠加光标并编码，返回转换耗时。
+// emit 转换（如有新画面）并编码，返回转换耗时。
 func (c *capture) emit(key bool) time.Duration {
 	var conv time.Duration
 	if c.dirty {
@@ -650,14 +675,10 @@ func (c *capture) emit(key bool) time.Duration {
 		}
 		conv = time.Since(t0)
 	}
-	copy(c.work, c.clean)
-	if c.curVisible {
-		drawCursor(c.work, c.ow, c.oh, c.cursor, c.curX, c.curY, float64(c.ow)/float64(c.w))
-	}
 	if snapshotHook != nil {
-		snapshotHook(c.work, c.ow, c.oh)
+		snapshotHook(c.clean, c.ow, c.oh)
 	}
-	c.enc.Encode(c.work, key)
+	c.enc.Encode(c.clean, key)
 	return conv
 }
 

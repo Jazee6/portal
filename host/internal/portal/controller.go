@@ -53,6 +53,8 @@ type controller struct {
 	watching string
 	// av1 表示 Controller 上报愿意接收 AV1（SetVideoCodecs）。
 	av1 bool
+	// cursor 是 Controller 打开的 cursor 通道，没有时为 nil。
+	cursor *cursorConn
 }
 
 // maxDisplayName 是显示名的最大字符数。

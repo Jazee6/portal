@@ -88,6 +88,7 @@ type Portal struct {
 	driver  driverState
 	input   inputState
 	clip    clipState
+	cursor  cursorState
 }
 
 type resumeEntry struct {
@@ -133,6 +134,9 @@ func New(cfg Config) *Portal {
 		p.desktop = desktop.NewHub(cfg.Desktop)
 		p.desktop.OnFallback(func(err error) {
 			p.post(func() { p.publish(&Notice{Kind: NoticeAV1Fallback, Err: err}) })
+		})
+		p.desktop.OnCursor(func(id string, c desktop.Cursor) {
+			p.post(func() { p.onCursor(id, c) })
 		})
 		if cfg.Input != nil {
 			p.input.queue = make(chan func(desktop.Input), inputQueueSize)

@@ -21,6 +21,8 @@ type fakeSource struct {
 	keyframes atomic.Int32
 	mu        sync.Mutex
 	open      int
+	// cursors 是各显示器最近一次打开时的 StreamConfig.Cursor。
+	cursors map[string]func(desktop.Cursor)
 }
 
 func (f *fakeSource) Displays() ([]desktop.Display, error) {
@@ -41,6 +43,10 @@ func (f *fakeSource) Open(id string, cfg desktop.StreamConfig, out func(desktop.
 	f.mu.Lock()
 	f.codecs = append(f.codecs, cfg.Codec)
 	f.open++
+	if f.cursors == nil {
+		f.cursors = map[string]func(desktop.Cursor){}
+	}
+	f.cursors[id] = cfg.Cursor
 	f.mu.Unlock()
 	s := &fakeStream{f: f, stop: make(chan struct{})}
 	go func() {

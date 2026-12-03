@@ -208,9 +208,18 @@ func (in *channelInput) set(h func([]byte)) {
 	}
 }
 
-// onDataChannel 处理 Controller 创建的通道：fs、shell:<id>、file:<id>、pointer、input、clipboard。
+// onDataChannel 处理 Controller 创建的通道：fs、shell:<id>、file:<id>、pointer、input、clipboard、cursor。
 func (p *Portal) onDataChannel(c *controller, dc *webrtc.DataChannel, in *channelInput) {
 	label := dc.Label()
+	if label == "cursor" {
+		// View 也能观看，所以也收光标；其他 Desktop 通道只对 Full 开放。
+		if !p.desktopEnabled() {
+			_ = dc.Close()
+			return
+		}
+		p.openCursorChannel(c, dc, in)
+		return
+	}
 	var cap portalv1.Capability
 	switch {
 	case label == "fs", strings.HasPrefix(label, "file:"):

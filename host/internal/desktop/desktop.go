@@ -60,6 +60,9 @@ type StreamConfig struct {
 	Codec Codec
 	// Fail 在编码器运行中出错、无法继续时调用（目前只用于 AV1），在任意 goroutine 上，可以为 nil。
 	Fail func(error)
+	// Cursor 在光标的形状、位置或是否隐藏变化时调用，在任意 goroutine 上按顺序调用，不能在 Open 返回之前调用。
+	// 光标仍然画进画面的平台（macOS 的 showsCursor）不调用。可以为 nil。
+	Cursor func(Cursor)
 }
 
 // Source 是平台的采集编码实现。
@@ -118,6 +121,7 @@ type Hub struct {
 	av1        map[Writer]bool
 	av1Off     bool
 	onFallback func(error)
+	onCursor   func(displayID string, c Cursor)
 }
 
 type stream struct {
@@ -160,6 +164,13 @@ func (h *Hub) OnFallback(f func(error)) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.onFallback = f
+}
+
+// OnCursor 设置光标变化时的回调（在采集的 goroutine 上按顺序调用，不持有 Hub 的锁）。只有推送光标的平台才会调用。
+func (h *Hub) OnCursor(f func(displayID string, c Cursor)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.onCursor = f
 }
 
 // Displays 返回显示器列表。
@@ -215,7 +226,8 @@ func (h *Hub) open(displayID string, st *stream) {
 	h.mu.Lock()
 	epoch, q, codec := st.epoch, h.encodeQuality(st), st.codec
 	h.mu.Unlock()
-	cfg := StreamConfig{Quality: q, Codec: codec, Fail: func(err error) { h.codecFailed(st, epoch, err) }}
+	cfg := StreamConfig{Quality: q, Codec: codec, Fail: func(err error) { h.codecFailed(st, epoch, err) },
+		Cursor: func(c Cursor) { h.cursor(displayID, st, epoch, c) }}
 	s, err := h.src.Open(displayID, cfg, func(smp Sample) { h.write(st, epoch, codec, smp) })
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -374,6 +386,17 @@ func (h *Hub) write(st *stream, epoch int, codec Codec, smp Sample) {
 	h.mu.Unlock()
 	for _, o := range outs {
 		_ = o.w.WriteFrame(string(codec), media.Sample{Data: smp.Data, Duration: o.d})
+	}
+}
+
+// cursor 转发光标变化；已经关闭或被新画质取代的采集不再转发。
+func (h *Hub) cursor(displayID string, st *stream, epoch int, c Cursor) {
+	h.mu.Lock()
+	f := h.onCursor
+	stale := h.closed || st.dead || st.epoch != epoch
+	h.mu.Unlock()
+	if f != nil && !stale {
+		f(displayID, c)
 	}
 }
 

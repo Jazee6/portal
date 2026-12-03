@@ -316,6 +316,7 @@ func (p *Portal) watch(c *controller, displayID string) error {
 	}
 	c.watching = displayID
 	p.syncInput()
+	p.sendCursor(c)
 	return nil
 }
 
