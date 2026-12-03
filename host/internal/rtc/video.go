@@ -96,6 +96,9 @@ func (t *VideoTrack) Unbind(webrtc.TrackLocalContext) error {
 	return nil
 }
 
+// rtpReanchor 是重新取锚点的帧间隔，远小于 32 位 90 kHz 时间戳有符号差的上限（约 6.6 小时）。
+const rtpReanchor = time.Hour
+
 // rtpTicks 把时长换成 90 kHz 时钟周期（按微秒计算，不会溢出），可以为负。
 func rtpTicks(d time.Duration) uint32 {
 	return uint32(d.Microseconds() * 9 / 100)
@@ -138,8 +141,12 @@ func (t *VideoTrack) WriteFrame(mime string, s media.Sample) error {
 		t.rem = total % int64(time.Second)
 		t.anchorAt, t.sentAt = time.Time{}, time.Time{}
 	} else {
-		if t.anchorAt.IsZero() {
+		switch {
+		case t.anchorAt.IsZero():
 			t.anchorTS, t.anchorAt = t.ts, s.Timestamp
+		case t.wrote && s.Timestamp.Sub(t.sentAt) > rtpReanchor:
+			// 间隔太久（如长时间没有观看）：32 位时间戳的有符号差会变成负数，从上一帧之后 1 秒重新取锚点。
+			t.anchorTS, t.anchorAt = t.sentTS+rtpTicks(time.Second), s.Timestamp
 		}
 		frameTS = t.anchorTS + rtpTicks(s.Timestamp.Sub(t.anchorAt))
 		if t.wrote && int32(frameTS-t.sentTS) <= 0 {

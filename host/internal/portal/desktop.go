@@ -277,18 +277,25 @@ func (p *Portal) handleDesktop(c *controller, id uint32, req any) *portalv1.Cont
 
 // videoTiming 汇总 c 的视频时钟映射与 Host 内各段耗时（延迟测量）。
 func (p *Portal) videoTiming(c *controller) *portalv1.VideoTiming {
-	t := &portalv1.VideoTiming{HostTimeUs: time.Now().UnixMicro()}
+	t := &portalv1.VideoTiming{HostTimeUs: unixMicro(time.Now())}
 	if c.peer == nil || c.peer.Video() == nil {
 		return t
 	}
 	v := c.peer.Video()
 	if ts, at, ok := v.Clock(); ok {
-		t.HasClock, t.RtpTimestamp, t.CapturedUs = true, ts, at.UnixMicro()
+		t.HasClock, t.RtpTimestamp, t.CapturedUs = true, ts, unixMicro(at)
 	}
 	if tm, ok := p.desktop.Timing(v); ok {
 		t.Queue, t.Encode, t.Send = durationStats(tm.Queue), durationStats(tm.Encode), durationStats(tm.Send)
 	}
 	return t
+}
+
+// clockBase：延迟测量的时刻都按单调时钟相对它换算成 Unix 微秒，系统时间中途被调整也不会让两者错开。
+var clockBase = time.Now()
+
+func unixMicro(t time.Time) int64 {
+	return clockBase.UnixMicro() + t.Sub(clockBase).Microseconds()
 }
 
 func durationStats(p desktop.Percentiles) *portalv1.DurationStats {

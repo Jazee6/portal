@@ -36,27 +36,27 @@ func TestVideoTrackCaptureClock(t *testing.T) {
 		t.Fatal("还没写出时不应有映射")
 	}
 	base := time.Now()
-	for _, d := range []time.Duration{0, 16667 * time.Microsecond, 50 * time.Millisecond, 50 * time.Millisecond, time.Hour} {
+	for _, d := range []time.Duration{0, 16667 * time.Microsecond, 50 * time.Millisecond, 50 * time.Millisecond, 10 * time.Hour, 10*time.Hour + 16667*time.Microsecond} {
 		if err := v.WriteFrame(webrtc.MimeTypeH264, media.Sample{Data: nal, Timestamp: base.Add(d)}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	ts0 := w.ts[0]
-	want := []uint32{0, 1500, 4500, 4501, 3600 * 90000}
+	want := []uint32{0, 1500, 4500, 4501, 4501 + 90000, 4501 + 90000 + 1500}
 	for i, x := range want {
 		if got := w.ts[i] - ts0; got != x {
 			t.Errorf("第 %d 帧：时间戳增量 %d，应为 %d", i, got, x)
 		}
 	}
 	ts, at, ok := v.Clock()
-	if !ok || ts != w.ts[4] || !at.Equal(base.Add(time.Hour)) {
+	if !ok || ts != w.ts[5] || !at.Equal(base.Add(10*time.Hour+16667*time.Microsecond)) {
 		t.Fatalf("Clock = %d %v %v", ts, at, ok)
 	}
 	// 退回 Duration：接着上一帧递增，映射作废。
 	if err := v.WriteFrame(webrtc.MimeTypeH264, media.Sample{Data: nal, Duration: time.Second / 30}); err != nil {
 		t.Fatal(err)
 	}
-	if d := w.ts[5] - w.ts[4]; d != 1 {
+	if d := w.ts[6] - w.ts[5]; d != 1 {
 		t.Errorf("退回 Duration 后的增量 %d", d)
 	}
 	if _, _, ok := v.Clock(); ok {
@@ -66,7 +66,7 @@ func TestVideoTrackCaptureClock(t *testing.T) {
 	if err := v.WriteFrame(webrtc.MimeTypeH264, media.Sample{Data: nal, Timestamp: base}); err != nil {
 		t.Fatal(err)
 	}
-	if int32(w.ts[6]-w.ts[5]) <= 0 {
-		t.Errorf("重新取锚点后时间戳没有递增：%d → %d", w.ts[5], w.ts[6])
+	if int32(w.ts[7]-w.ts[6]) <= 0 {
+		t.Errorf("重新取锚点后时间戳没有递增：%d → %d", w.ts[6], w.ts[7])
 	}
 }
