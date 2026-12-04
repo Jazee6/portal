@@ -221,6 +221,7 @@ export class PortalClient {
   private hostOs = "";
   // Host 发来的桌面视频轨（P2P 连通后才有）。
   private video: MediaStream | null = null;
+  private jitterTarget: number | null = null;
   private videoListeners = new Set<() => void>();
 
   // 续连。
@@ -684,6 +685,7 @@ export class PortalClient {
     };
     pc.ontrack = (e) => {
       if (this.pc !== pc || e.track.kind !== "video") return;
+      applyJitterTarget(e.receiver, this.jitterTarget);
       this.setVideo(e.streams[0] ?? new MediaStream([e.track]));
     };
     pc.ondatachannel = (e) => {
@@ -946,6 +948,14 @@ export class PortalClient {
 
   getVideo = (): MediaStream | null => this.video;
 
+  // 视频的抖动缓冲目标（毫秒），null 表示浏览器默认。之后新建的连接也沿用。
+  setJitterBufferTarget(ms: number | null): void {
+    this.jitterTarget = ms;
+    for (const r of this.pc?.getReceivers() ?? []) {
+      if (r.track.kind === "video") applyJitterTarget(r, ms);
+    }
+  }
+
   // 正在接收的视频编码（MIME 类型），没有视频或 getStats 不可用时为 null。
   async videoCodec(): Promise<string | null> {
     const stats = await this.stats();
@@ -987,6 +997,18 @@ export class PortalClient {
     if (this.video === s) return;
     this.video = s;
     for (const l of this.videoListeners) l();
+  }
+}
+
+// 设置接收端的抖动缓冲目标；不支持 jitterBufferTarget 的浏览器忽略。
+function applyJitterTarget(r: RTCRtpReceiver, ms: number | null) {
+  if (!("jitterBufferTarget" in r)) return;
+  try {
+    (
+      r as RTCRtpReceiver & { jitterBufferTarget: number | null }
+    ).jitterBufferTarget = ms;
+  } catch {
+    // 取值超出范围等：保持浏览器默认。
   }
 }
 

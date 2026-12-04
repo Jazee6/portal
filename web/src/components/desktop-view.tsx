@@ -58,9 +58,17 @@ import {
   isMac,
   isPasteShortcut,
 } from "@/lib/portal/clipboard";
+import { StreamSettingsDialog } from "@/components/stream-settings-dialog";
 import type { CodecPreference } from "@/lib/portal/codecs";
 import { cssCursor, cursorScale, hostCursor } from "@/lib/portal/cursor";
 import { desktop } from "@/lib/portal/desktop";
+import {
+  displayMode,
+  type EncodeSettings,
+  type ReceiveSettings,
+  STREAM_MODES,
+  type StreamMode,
+} from "@/lib/portal/stream-mode";
 import { latencyMeter } from "@/lib/portal/latency";
 import {
   desktopInput,
@@ -301,6 +309,8 @@ export function DesktopView() {
             quality={snap.quality}
             codecPreference={snap.codecPreference}
             av1={snap.av1}
+            stream={snap.stream}
+            receive={snap.receive}
           />
           <ClipboardControls canSend={inputOn} />
           <DriverControls requested={snap.requested} />
@@ -1429,6 +1439,18 @@ function qualityDescription(q: Quality): string {
   return m.desktop_quality_clear_description();
 }
 
+function modeName(mode: StreamMode): string {
+  return mode === "lowLatency"
+    ? m.desktop_mode_low_latency()
+    : m.desktop_mode_balanced();
+}
+
+function modeDescription(mode: StreamMode): string {
+  return mode === "lowLatency"
+    ? m.desktop_mode_low_latency_description()
+    : m.desktop_mode_balanced_description();
+}
+
 const CODEC_PREFERENCES: CodecPreference[] = ["auto", "h264"];
 
 function codecPreferenceName(p: CodecPreference): string {
@@ -1445,92 +1467,153 @@ function codecPreferenceDescription(
     : m.desktop_codec_auto_description();
 }
 
-// 画质：所有人都能看到当前档位，只有 Driver 能改。编码偏好每个 Controller 自己设定。
+// 画质与模式：所有人都能看到，只有 Driver 能改；模式的接收侧单项与编码偏好每个 Controller 自己设定。
+// Host 没有推送过模式（旧版）时不显示模式。
 function QualityControls({
   quality,
   codecPreference,
   av1,
+  stream,
+  receive,
 }: {
   quality: Quality;
   codecPreference: CodecPreference;
   av1: boolean | null;
+  stream: EncodeSettings | null;
+  receive: ReceiveSettings;
 }) {
   const { client, state } = usePortal();
   const store = desktop(client);
   const [busy, setBusy] = useState(false);
+  const [panel, setPanel] = useState(false);
   const canSet = !!state.driver?.you && state.rtc === "connected";
+  const mode = stream ? displayMode(stream, receive) : null;
 
-  const change = async (q: Quality) => {
-    if (q === quality) return;
+  const run = async (f: () => Promise<void>) => {
     setBusy(true);
     try {
-      await store.setQuality(q);
+      await f();
     } catch {
       toast.error(m.desktop_request_failed());
     } finally {
       setBusy(false);
     }
   };
+  const change = (q: Quality) => {
+    if (q !== quality) void run(() => store.setQuality(q));
+  };
+  const changeMode = (next: StreamMode) => {
+    if (next !== mode) void run(() => store.setMode(next));
+  };
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-label={m.desktop_quality()}
-            disabled={busy}
-          />
-        }
-      >
-        {busy ? <Spinner /> : <GaugeIcon />}
-        <span className="hidden sm:inline">{qualityName(quality)}</span>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-64">
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>
-            {canSet ? m.desktop_quality() : m.desktop_quality_driver_only()}
-          </DropdownMenuLabel>
-          <DropdownMenuRadioGroup
-            value={quality}
-            onValueChange={(v) => void change(v as Quality)}
-          >
-            {QUALITIES.map((q) => (
-              <DropdownMenuRadioItem key={q} value={q} disabled={!canSet}>
-                <div className="flex flex-col">
-                  <span>{qualityName(q)}</span>
-                  <span className="text-muted-foreground text-xs">
-                    {qualityDescription(q)}
-                  </span>
-                </div>
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>{m.desktop_codec()}</DropdownMenuLabel>
-          <DropdownMenuRadioGroup
-            value={codecPreference}
-            onValueChange={(v) =>
-              store.setCodecPreference(v as CodecPreference)
-            }
-          >
-            {CODEC_PREFERENCES.map((p) => (
-              <DropdownMenuRadioItem key={p} value={p}>
-                <div className="flex flex-col">
-                  <span>{codecPreferenceName(p)}</span>
-                  <span className="text-muted-foreground text-xs">
-                    {codecPreferenceDescription(p, av1)}
-                  </span>
-                </div>
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        </DropdownMenuGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label={m.desktop_quality()}
+              disabled={busy}
+            />
+          }
+        >
+          {busy ? <Spinner /> : <GaugeIcon />}
+          <span className="hidden sm:inline">{qualityName(quality)}</span>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-64">
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>
+              {canSet ? m.desktop_quality() : m.desktop_quality_driver_only()}
+            </DropdownMenuLabel>
+            <DropdownMenuRadioGroup
+              value={quality}
+              onValueChange={(v) => void change(v as Quality)}
+            >
+              {QUALITIES.map((q) => (
+                <DropdownMenuRadioItem key={q} value={q} disabled={!canSet}>
+                  <div className="flex flex-col">
+                    <span>{qualityName(q)}</span>
+                    <span className="text-muted-foreground text-xs">
+                      {qualityDescription(q)}
+                    </span>
+                  </div>
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuGroup>
+          {mode && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>
+                  {canSet ? m.desktop_mode() : m.desktop_mode_driver_only()}
+                </DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  value={mode}
+                  onValueChange={(v) => {
+                    if (v !== "custom") changeMode(v as StreamMode);
+                  }}
+                >
+                  {STREAM_MODES.map((md) => (
+                    <DropdownMenuRadioItem
+                      key={md}
+                      value={md}
+                      disabled={!canSet}
+                    >
+                      <div className="flex flex-col">
+                        <span>{modeName(md)}</span>
+                        <span className="text-muted-foreground text-xs">
+                          {modeDescription(md)}
+                        </span>
+                      </div>
+                    </DropdownMenuRadioItem>
+                  ))}
+                  <DropdownMenuRadioItem
+                    value="custom"
+                    onClick={() => setPanel(true)}
+                  >
+                    {m.desktop_mode_custom()}
+                  </DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
+              </DropdownMenuGroup>
+            </>
+          )}
+          <DropdownMenuSeparator />
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>{m.desktop_codec()}</DropdownMenuLabel>
+            <DropdownMenuRadioGroup
+              value={codecPreference}
+              onValueChange={(v) =>
+                store.setCodecPreference(v as CodecPreference)
+              }
+            >
+              {CODEC_PREFERENCES.map((p) => (
+                <DropdownMenuRadioItem key={p} value={p}>
+                  <div className="flex flex-col">
+                    <span>{codecPreferenceName(p)}</span>
+                    <span className="text-muted-foreground text-xs">
+                      {codecPreferenceDescription(p, av1)}
+                    </span>
+                  </div>
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {stream && (
+        <StreamSettingsDialog
+          open={panel}
+          onOpenChange={setPanel}
+          store={store}
+          stream={stream}
+          receive={receive}
+          canSet={canSet}
+        />
+      )}
+    </>
   );
 }
 

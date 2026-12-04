@@ -1,0 +1,179 @@
+import { EncodeBuffer, FrameRateCap } from "@portal/proto/control";
+import { useId, useState } from "react";
+import { toast } from "sonner";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Drawer,
+  DrawerContent,
+  DrawerHeader,
+  DrawerTitle,
+} from "@/components/ui/drawer";
+import {
+  Field,
+  FieldDescription,
+  FieldGroup,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+} from "@/components/ui/field";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { useIsMobile } from "@/hooks/use-mobile";
+import type { Desktop } from "@/lib/portal/desktop";
+import type { EncodeSettings, ReceiveSettings } from "@/lib/portal/stream-mode";
+import { m } from "@/paraglide/messages.js";
+
+// 模式的单项面板。编码侧只有 Driver 能改（其他人只读显示），接收侧每个 Controller 自己改。改动立即生效。
+// 桌面端为 Dialog，移动端为 Drawer。
+export function StreamSettingsDialog({
+  open,
+  onOpenChange,
+  store,
+  stream,
+  receive,
+  canSet,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  store: Desktop;
+  stream: EncodeSettings;
+  receive: ReceiveSettings;
+  canSet: boolean;
+}) {
+  const mobile = useIsMobile();
+  const body = (
+    <StreamSettingsForm
+      store={store}
+      stream={stream}
+      receive={receive}
+      canSet={canSet}
+      className={mobile ? "px-4 pb-6" : undefined}
+    />
+  );
+  if (mobile) {
+    return (
+      <Drawer open={open} onOpenChange={onOpenChange}>
+        <DrawerContent>
+          <DrawerHeader>
+            <DrawerTitle>{m.desktop_stream_settings()}</DrawerTitle>
+          </DrawerHeader>
+          {body}
+        </DrawerContent>
+      </Drawer>
+    );
+  }
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{m.desktop_stream_settings()}</DialogTitle>
+        </DialogHeader>
+        {body}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function StreamSettingsForm({
+  store,
+  stream,
+  receive,
+  canSet,
+  className,
+}: {
+  store: Desktop;
+  stream: EncodeSettings;
+  receive: ReceiveSettings;
+  canSet: boolean;
+  className?: string;
+}) {
+  const [busy, setBusy] = useState(false);
+  const setEncode = async (patch: Partial<EncodeSettings>) => {
+    setBusy(true);
+    try {
+      await store.setStreamSettings({ ...stream, ...patch });
+    } catch {
+      toast.error(m.desktop_request_failed());
+    } finally {
+      setBusy(false);
+    }
+  };
+  const encodeOff = !canSet || busy;
+  return (
+    <FieldGroup className={className}>
+      <Choice
+        legend={m.desktop_frame_rate_cap()}
+        description={canSet ? undefined : m.desktop_stream_driver_only()}
+        disabled={encodeOff}
+        value={String(stream.frameRateCap)}
+        onChange={(v) => void setEncode({ frameRateCap: Number(v) })}
+        options={[
+          [String(FrameRateCap.STANDARD), m.desktop_frame_rate_standard()],
+          [String(FrameRateCap.HIGH), m.desktop_frame_rate_high()],
+        ]}
+      />
+      <Choice
+        legend={m.desktop_encode_buffer()}
+        description={canSet ? undefined : m.desktop_stream_driver_only()}
+        disabled={encodeOff}
+        value={String(stream.encodeBuffer)}
+        onChange={(v) => void setEncode({ encodeBuffer: Number(v) })}
+        options={[
+          [String(EncodeBuffer.DEFAULT), m.desktop_encode_buffer_default()],
+          [String(EncodeBuffer.ONE_FRAME), m.desktop_encode_buffer_one_frame()],
+        ]}
+      />
+      <Choice
+        legend={m.desktop_jitter_buffer()}
+        value={receive.lowLatencyJitter ? "low" : "default"}
+        onChange={(v) => store.setReceive({ lowLatencyJitter: v === "low" })}
+        options={[
+          ["default", m.desktop_jitter_buffer_default()],
+          ["low", m.desktop_jitter_buffer_low()],
+        ]}
+      />
+    </FieldGroup>
+  );
+}
+
+function Choice({
+  legend,
+  description,
+  disabled,
+  value,
+  onChange,
+  options,
+}: {
+  legend: string;
+  description?: string;
+  disabled?: boolean;
+  value: string;
+  onChange: (value: string) => void;
+  options: [value: string, label: string][];
+}) {
+  const id = useId();
+  return (
+    <FieldSet>
+      <FieldLegend variant="label">{legend}</FieldLegend>
+      {description && <FieldDescription>{description}</FieldDescription>}
+      <RadioGroup
+        value={value}
+        onValueChange={(v) => onChange(String(v))}
+        disabled={disabled}
+      >
+        {options.map(([v, label]) => (
+          <Field key={v} orientation="horizontal" data-disabled={disabled}>
+            <RadioGroupItem value={v} id={`${id}-${v}`} />
+            <FieldLabel htmlFor={`${id}-${v}`} className="font-normal">
+              {label}
+            </FieldLabel>
+          </Field>
+        ))}
+      </RadioGroup>
+    </FieldSet>
+  );
+}

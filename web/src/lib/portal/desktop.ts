@@ -8,6 +8,17 @@ import {
 } from "@portal/proto/control";
 import type { PortalClient } from "./client";
 import { av1Supported, type CodecPreference, reportedCodecs } from "./codecs";
+import {
+  DEFAULT_RECEIVE,
+  type EncodeSettings,
+  encodeMode,
+  normalizeEncode,
+  presetEncode,
+  presetReceive,
+  type ReceiveSettings,
+  type StreamMode,
+  sameReceive,
+} from "./stream-mode";
 
 // 观看期间读取当前编码的间隔。
 const CODEC_POLL_MS = 2000;
@@ -30,6 +41,12 @@ export interface DesktopSnapshot {
   av1: boolean | null;
   // 正在接收的编码（MIME 类型），没有在看时为 null。
   codec: string | null;
+  // 编码侧单项（模式），所有显示器共用，只有 Driver 能改；Host 没有推送过（旧版）时为 null，不显示模式。
+  stream: EncodeSettings | null;
+  // 本 Controller 的接收侧单项，只保存在内存中。
+  receive: ReceiveSettings;
+  // 接收侧改过、和当前模式的预设不一致：Driver 切换模式时不跟着改。
+  receiveCustom: boolean;
 }
 
 export type DriverRequestListener = (r: DriverRequested) => void;
@@ -52,6 +69,9 @@ export class Desktop {
     codecPreference: "auto",
     av1: null,
     codec: null,
+    stream: null,
+    receive: DEFAULT_RECEIVE,
+    receiveCustom: false,
   };
   private listeners = new Set<() => void>();
   private requestListeners = new Set<DriverRequestListener>();
@@ -77,6 +97,8 @@ export class Desktop {
         if (this.snapshot.requested) this.patch({ requested: false });
       } else if (e.case === "qualityChanged") {
         this.patch({ quality: e.value.quality || Quality.AUTO });
+      } else if (e.case === "streamSettingsChanged") {
+        this.onStreamSettings(normalizeEncode(e.value.settings));
       }
     });
     client.subscribe(() => this.onState());
@@ -134,6 +156,60 @@ export class Desktop {
     if (r.result.case !== "ack") throw desktopError(r.result);
   }
 
+  // 切换模式（仅 Driver）：自己的接收侧一起改，再把编码侧交给 Host（结果以 StreamSettingsChanged 推送）。
+  async setMode(mode: StreamMode): Promise<void> {
+    this.setReceiveState(presetReceive(mode), false);
+    await this.setStreamSettings(presetEncode(mode));
+  }
+
+  // 修改编码侧单项（仅 Driver）。结果以 StreamSettingsChanged 推送。
+  async setStreamSettings(settings: EncodeSettings): Promise<void> {
+    const r = await this.client.request({
+      request: { case: "setStreamSettings", value: { settings } },
+    });
+    if (r.result.case !== "ack") throw desktopError(r.result);
+  }
+
+  // 修改本 Controller 的接收侧单项（任何人都能改）。和当前模式的预设不一致时记为自定义。
+  setReceive(receive: ReceiveSettings): void {
+    const mode = this.snapshot.stream && encodeMode(this.snapshot.stream);
+    const custom = !mode || !sameReceive(receive, presetReceive(mode));
+    this.setReceiveState(receive, custom);
+  }
+
+  // Host 推送了新的编码侧单项：对应某个预设、而接收侧没有自定义时，接收侧跟着这个预设走。
+  private onStreamSettings(stream: EncodeSettings) {
+    const mode = encodeMode(stream);
+    this.patch({ stream });
+    if (mode && !this.snapshot.receiveCustom)
+      this.setReceiveState(presetReceive(mode), false);
+  }
+
+  private setReceiveState(receive: ReceiveSettings, receiveCustom: boolean) {
+    const changed = !sameReceive(receive, this.snapshot.receive);
+    this.patch({ receive, receiveCustom });
+    if (!changed) return;
+    this.client.setJitterBufferTarget(receive.lowLatencyJitter ? 0 : null);
+    if (this.usable) void this.reportReceive();
+  }
+
+  // 把接收侧单项告诉 Host（只对当前 P2P 连接有效，每次连通后重新发送）。
+  private async reportReceive(): Promise<void> {
+    try {
+      // 旧版 Host 不认识这个请求，返回错误，只在本地生效。
+      await this.client.request({
+        request: {
+          case: "setReceiveOptions",
+          value: {
+            lowLatencyJitterBuffer: this.snapshot.receive.lowLatencyJitter,
+          },
+        },
+      });
+    } catch {
+      // 断线：重新连通后再发送。
+    }
+  }
+
   // 修改本 Controller 的编码偏好，立即重新上报。
   setCodecPreference(codecPreference: CodecPreference): void {
     if (codecPreference === this.snapshot.codecPreference) return;
@@ -176,6 +252,8 @@ export class Desktop {
     }
     if (usable && !this.usable) {
       this.reported = this.reportCodecs();
+      // 新连接上 Host 按默认处理，只有低延迟时需要重新发送。
+      if (this.snapshot.receive.lowLatencyJitter) void this.reportReceive();
       void this.refresh();
     }
     this.usable = usable;

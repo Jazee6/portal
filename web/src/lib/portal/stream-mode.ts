@@ -1,0 +1,89 @@
+// 模式（StreamMode）：一组单项的预设（见 protocol.md §7 模式）。Host 只保存编码侧单项，模式名在这里按预设反推；
+// 接收侧单项每个 Controller 自己设定，只保存在内存中。
+import {
+  EncodeBuffer,
+  FrameRateCap,
+  type StreamSettings,
+} from "@portal/proto/control";
+
+export type StreamMode = "balanced" | "lowLatency";
+
+export const STREAM_MODES: StreamMode[] = ["balanced", "lowLatency"];
+
+// 编码侧单项（所有观看者共用，只有 Driver 能改）。
+export interface EncodeSettings {
+  frameRateCap: FrameRateCap;
+  encodeBuffer: EncodeBuffer;
+}
+
+// 接收侧单项（每个 Controller 自己）。
+export interface ReceiveSettings {
+  // 低延迟抖动缓冲：jitterBufferTarget 设为 0，Host 加 playout-delay 扩展头。
+  lowLatencyJitter: boolean;
+}
+
+const PRESETS: Record<
+  StreamMode,
+  { encode: EncodeSettings; receive: ReceiveSettings }
+> = {
+  balanced: {
+    encode: {
+      frameRateCap: FrameRateCap.STANDARD,
+      encodeBuffer: EncodeBuffer.DEFAULT,
+    },
+    receive: { lowLatencyJitter: false },
+  },
+  lowLatency: {
+    encode: {
+      frameRateCap: FrameRateCap.HIGH,
+      encodeBuffer: EncodeBuffer.ONE_FRAME,
+    },
+    receive: { lowLatencyJitter: true },
+  },
+};
+
+export const DEFAULT_RECEIVE: ReceiveSettings = PRESETS.balanced.receive;
+
+export function presetEncode(mode: StreamMode): EncodeSettings {
+  return PRESETS[mode].encode;
+}
+
+export function presetReceive(mode: StreamMode): ReceiveSettings {
+  return PRESETS[mode].receive;
+}
+
+// 把 Host 推送的设置规整为明确的取值：未指定按均衡处理。
+export function normalizeEncode(s: StreamSettings | undefined): EncodeSettings {
+  return {
+    frameRateCap:
+      s?.frameRateCap === FrameRateCap.HIGH
+        ? FrameRateCap.HIGH
+        : FrameRateCap.STANDARD,
+    encodeBuffer:
+      s?.encodeBuffer === EncodeBuffer.ONE_FRAME
+        ? EncodeBuffer.ONE_FRAME
+        : EncodeBuffer.DEFAULT,
+  };
+}
+
+function sameEncode(a: EncodeSettings, b: EncodeSettings): boolean {
+  return a.frameRateCap === b.frameRateCap && a.encodeBuffer === b.encodeBuffer;
+}
+
+export function sameReceive(a: ReceiveSettings, b: ReceiveSettings): boolean {
+  return a.lowLatencyJitter === b.lowLatencyJitter;
+}
+
+// 编码侧单项对应的模式；不是任何预设时为 null。
+export function encodeMode(e: EncodeSettings): StreamMode | null {
+  return STREAM_MODES.find((m) => sameEncode(e, PRESETS[m].encode)) ?? null;
+}
+
+// 显示的模式：编码侧与自己的接收侧都和某个预设一致时为它，否则为“自定义”。
+export function displayMode(
+  e: EncodeSettings,
+  r: ReceiveSettings,
+): StreamMode | "custom" {
+  const mode = encodeMode(e);
+  return mode && sameReceive(r, PRESETS[mode].receive) ? mode : "custom";
+}
