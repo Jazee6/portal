@@ -59,6 +59,10 @@ type Sample struct {
 // StreamConfig 是打开采集时的设置。
 type StreamConfig struct {
 	Quality Quality
+	// FPS 是帧率上限（见 fpsCap），SetRate 交下的帧率不会超过它；0 表示 maxFPS。
+	FPS int
+	// LowDelayBuffer：编码器码率控制的缓冲约为一帧（码率变化时跟着改）。
+	LowDelayBuffer bool
 	// Codec 是编码。只有实现了 AV1Source 且 AV1() 为真的 Source 才会收到 CodecAV1。
 	Codec Codec
 	// Fail 在编码器运行中出错、无法继续时调用（目前只用于 AV1），在任意 goroutine 上，可以为 nil。
@@ -116,7 +120,9 @@ type Hub struct {
 	mu      sync.Mutex
 	streams map[string]*stream
 	quality Quality
-	closed  bool
+	// settings 是编码侧单项（模式）。
+	settings StreamSettings
+	closed   bool
 	// lead 是码率跟随的观看者（Driver），estimates 是各观看者的带宽估计。
 	lead      Writer
 	estimates map[Writer]int
@@ -232,8 +238,9 @@ func (h *Hub) findDisplay(displayID string) (Display, error) {
 func (h *Hub) open(displayID string, st *stream) {
 	h.mu.Lock()
 	epoch, q, codec := st.epoch, h.encodeQuality(st), st.codec
+	fps, lowDelay := h.fpsCap(st), h.settings.LowDelayBuffer
 	h.mu.Unlock()
-	cfg := StreamConfig{Quality: q, Codec: codec, Fail: func(err error) { h.codecFailed(st, epoch, err) },
+	cfg := StreamConfig{Quality: q, FPS: fps, LowDelayBuffer: lowDelay, Codec: codec, Fail: func(err error) { h.codecFailed(st, epoch, err) },
 		Cursor: func(c Cursor) { h.cursor(displayID, st, epoch, c) }}
 	s, err := h.src.Open(displayID, cfg, func(smp Sample) { h.write(st, epoch, codec, smp) })
 	h.mu.Lock()
@@ -455,6 +462,29 @@ func (h *Hub) SetQuality(q Quality) {
 		return
 	}
 	h.quality = q
+	h.reopenAll()
+}
+
+// Settings 返回编码侧单项。
+func (h *Hub) Settings() StreamSettings {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.settings
+}
+
+// SetSettings 修改编码侧单项，正在采集的显示器关掉后按新的设置重新打开（同 SetQuality）。
+func (h *Hub) SetSettings(s StreamSettings) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if s == h.settings || h.closed {
+		return
+	}
+	h.settings = s
+	h.reopenAll()
+}
+
+// reopenAll 让所有显示器按新的画质或设置重新打开，自动档从清晰重新开始。
+func (h *Hub) reopenAll() {
 	for id, st := range h.streams {
 		st.rate.low, st.rate.since, st.rate.upAt, st.rate.upWait = false, time.Time{}, time.Time{}, 0
 		h.reopen(id, st)
@@ -571,6 +601,12 @@ func (h *Hub) encodeQuality(st *stream) Quality {
 	return QualityClear
 }
 
+// fpsCap 返回显示器按当前档位与设置的帧率上限。
+func (h *Hub) fpsCap(st *stream) int {
+	w, ht, _ := encodeSize(h.encodeQuality(st), st.width, st.height)
+	return fpsCap(h.settings.HighFrameRate, w, ht)
+}
+
 // SetLead 设置码率跟随的观看者（Driver 的视频轨，nil 表示没有）。其他观看者共享同一码流，不影响码率。
 func (h *Hub) SetLead(w Writer) {
 	h.mu.Lock()
@@ -643,7 +679,7 @@ func (h *Hub) retarget(id string, st *stream) {
 	if st.rate.target > 0 {
 		rate = min(st.rate.target, limit)
 	}
-	fps := frameRate(rate)
+	fps := frameRate(rate, h.fpsCap(st))
 	if rateLog != nil {
 		r := &st.rate
 		rateLog.Printf("display=%s est=%d target=%d sent=%d rate=%d fps=%d quality=%v low=%v probing=%v", id, est, r.target, r.sentRate, rate, fps, h.encodeQuality(st), r.low, r.probing)

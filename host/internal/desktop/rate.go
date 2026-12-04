@@ -26,9 +26,13 @@ var (
 	probeAfter = 10 * time.Second
 )
 
-// frameRate 返回码率 bitRate 下的帧率上限：码率低时少出帧，每帧更清楚。
-func frameRate(bitRate int) int {
+// frameRate 返回码率 bitRate 下的帧率：码率低时少出帧，每帧更清楚。limit 是帧率上限（见 fpsCap）。
+// 高帧率时每帧的比特数与 60 fps 一档相同（约 33 kbit），所以 4 Mbps 以下先降到 60，再按原来的规则降到 30、15；
+// 自动档在 2.5 Mbps 以下才降分辨率，所以先降帧率、再降分辨率。
+func frameRate(bitRate, limit int) int {
 	switch {
+	case limit > maxFPS && bitRate >= 4_000_000:
+		return limit
 	case bitRate >= 2_000_000:
 		return maxFPS
 	case bitRate >= 800_000:

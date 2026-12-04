@@ -40,6 +40,28 @@ type VideoTrack struct {
 	sentTS uint32
 	sentAt time.Time
 	wrote  bool
+	// playoutID 是协商出的 playout-delay 扩展头 ID（0 表示没有协商出）；lowDelay：低延迟抖动缓冲（见 SetLowDelay）。
+	// playoutSent：开启过，之后一直带扩展头（关闭时带回默认值，浏览器会沿用最后一次收到的值）。
+	playoutID   uint8
+	lowDelay    bool
+	playoutSent bool
+}
+
+// PlayoutDelayURI 是 playout-delay RTP 扩展头。
+const PlayoutDelayURI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
+
+// 低延迟抖动缓冲的 playout-delay（单位 10 ms）：min 0、max 100 ms，避开 0/0（有报告称会导致丢帧和不停的 PLI）。
+// 关闭时发 libwebrtc 的默认上限 10 秒。max 不超过 500 ms 时 Chrome 走低延迟渲染。
+var (
+	playoutLow     = rtp.PlayoutDelayExtension{MinDelay: 0, MaxDelay: 10}
+	playoutDefault = rtp.PlayoutDelayExtension{MinDelay: 0, MaxDelay: 1000}
+)
+
+// SetLowDelay 开关这个观看者的低延迟抖动缓冲：之后写出的每个包带上 playout-delay 扩展头。浏览器没有协商这个扩展时不起作用。
+func (t *VideoTrack) SetLowDelay(on bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.lowDelay = on
 }
 
 func newVideoTrack() *VideoTrack {
@@ -78,6 +100,12 @@ func (t *VideoTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParamete
 		}
 	}
 	t.w, t.ssrc, t.pt = ctx.WriteStream(), uint32(ctx.SSRC()), pt
+	t.playoutID = 0
+	for _, e := range ctx.HeaderExtensions() {
+		if e.URI == PlayoutDelayURI {
+			t.playoutID = uint8(e.ID)
+		}
+	}
 	return main, nil
 }
 
@@ -156,12 +184,24 @@ func (t *VideoTrack) WriteFrame(mime string, s media.Sample) error {
 		t.ts, t.sentAt = frameTS+1, s.Timestamp
 	}
 	t.sentTS, t.wrote = frameTS, true
+	var playout []byte
+	if t.playoutID != 0 && (t.lowDelay || t.playoutSent) {
+		ext := playoutDefault
+		if t.lowDelay {
+			ext = playoutLow
+		}
+		playout, _ = ext.Marshal()
+		t.playoutSent = true
+	}
 	payloads := t.payloader[m].Payload(videoMTU-12, s.Data)
 	var errs []error
 	for i, p := range payloads {
 		h := rtp.Header{
 			Version: 2, Marker: i == len(payloads)-1, PayloadType: pt,
 			SequenceNumber: t.seq.NextSequenceNumber(), Timestamp: frameTS, SSRC: t.ssrc,
+		}
+		if playout != nil {
+			_ = h.SetExtension(t.playoutID, playout)
 		}
 		if _, err := t.w.WriteRTP(&h, p); err != nil {
 			errs = append(errs, err)

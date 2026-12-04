@@ -22,8 +22,11 @@ const (
 )
 
 const (
-	// maxFPS 是两个平台共用的帧率上限。
+	// maxFPS 是标准的帧率上限，两个平台共用。
 	maxFPS = 60
+	// highFPS 是高帧率上限（低延迟模式）；h264MBRate 是 H.264 Level 5.2 的宏块速率上限（每秒宏块数）。
+	highFPS    = 120
+	h264MBRate = 2_073_600
 	// H.264 Level 5.1 / 5.2 的帧大小上限（宏块数）与宽度上限。
 	h264MaxMBs   = 36864
 	h264MaxWidth = 4096
@@ -66,6 +69,26 @@ func encodeSize(q Quality, w, h int) (ow, oh, bitRate int) {
 		s := min(1, 2560/fw, 1600/fh)
 		return int(fw*s) &^ 1, int(fh*s) &^ 1, clearBitRate
 	}
+}
+
+// StreamSettings 是编码侧单项（界面上的“模式”是它们的预设），所有显示器共用。零值是均衡模式。
+type StreamSettings struct {
+	// HighFrameRate：帧率上限按编码尺寸最高到 120（见 fpsCap）。
+	HighFrameRate bool
+	// LowDelayBuffer：编码器码率控制的缓冲约为一帧。
+	LowDelayBuffer bool
+}
+
+// fpsCap 返回编码尺寸 w×h 的帧率上限：high 为假时是 maxFPS；为真时按 H.264 Level 5.2 的宏块速率算，
+// 够 highFPS 时为 highFPS（2560×1600 及以下），否则仍为 maxFPS（如 4K）。
+func fpsCap(high bool, w, h int) int {
+	if !high || w <= 0 || h <= 0 {
+		return maxFPS
+	}
+	if mbs := (w + 15) / 16 * ((h + 15) / 16); h264MBRate/mbs >= highFPS {
+		return highFPS
+	}
+	return maxFPS
 }
 
 // H.264 NALU 类型。

@@ -39,7 +39,7 @@ func (f *flakySource) Open(_ string, cfg StreamConfig, out func(Sample)) (Stream
 	if cfg.Codec == CodecAV1 && f.av1Fails.Add(-1) >= 0 {
 		return nil, errors.New("no AV1 encoder")
 	}
-	s := &flakyStream{out: out, quality: cfg.Quality, codec: cfg.Codec, fail: cfg.Fail}
+	s := &flakyStream{out: out, quality: cfg.Quality, codec: cfg.Codec, fail: cfg.Fail, cfg: cfg}
 	f.last.Store(s)
 	return s, nil
 }
@@ -47,6 +47,7 @@ func (f *flakySource) Open(_ string, cfg StreamConfig, out func(Sample)) (Stream
 func (f *flakySource) AV1() bool { return f.av1 }
 
 type flakyStream struct {
+	cfg     StreamConfig
 	out     func(Sample)
 	quality Quality
 	codec   Codec

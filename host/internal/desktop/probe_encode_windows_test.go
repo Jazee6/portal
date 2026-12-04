@@ -55,7 +55,7 @@ func mediaType(e *mfEncoder, sub *windows.GUID) (com, error) {
 }
 
 func openProbe(info encoderInfo, w, h int, o probeOpts, out func(Sample)) (e *mfEncoder, notes []string, err error) {
-	e = &mfEncoder{info: info, kind: o.codec, w: w, h: h, bitRate: o.bitRate, out: out, start: time.Now(), done: make(chan struct{})}
+	e = &mfEncoder{info: info, kind: o.codec, w: w, h: h, bitRate: o.bitRate, fps: maxFPS, out: out, start: time.Now(), done: make(chan struct{})}
 	defer func() {
 		if err != nil {
 			e.release()
@@ -103,7 +103,7 @@ func openProbe(info encoderInfo, w, h int, o probeOpts, out func(Sample)) (e *mf
 	if !o.late {
 		rate()
 	}
-	set("GOPSize", &codecGOPSize, vtUI4, gopFrames)
+	set("GOPSize", &codecGOPSize, vtUI4, maxFPS*gopSeconds)
 	set("BPictureCount", &codecBPictureCount, vtUI4, 0)
 	set("LowLatency", &codecLowLatency, vtBool, 0xffff)
 	if o.scenario {
@@ -168,7 +168,7 @@ func openProbe(info encoderInfo, w, h int, o probeOpts, out func(Sample)) (e *mf
 // encodeSample 与 Encode 相同，只是直接提交一个现成的 IMFSample（接管它的引用）。
 func encodeSample(e *mfEncoder, s com, key bool) {
 	vcall(s, 36, uintptr(time.Since(e.start)/100))
-	vcall(s, 38, frameDuration100ns)
+	vcall(s, 38, 10_000_000/maxFPS)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.closed {

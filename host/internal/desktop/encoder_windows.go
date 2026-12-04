@@ -3,6 +3,7 @@
 package desktop
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"runtime"
@@ -43,9 +44,9 @@ const (
 	rateControlCBR          = 0
 	scenarioDisplayRemoting = 1 // eAVScenarioInfo_DisplayRemoting：启用屏幕内容工具
 	// av1FailAfter 是 AV1 编码器连续出错多少次后放弃，交给 Hub 改用 H.264。
-	av1FailAfter        = 5
-	gopFrames           = maxFPS * 10
-	frameDuration100ns  = 10_000_000 / maxFPS
+	av1FailAfter = 5
+	// gopSeconds 是关键帧间隔（秒）。
+	gopSeconds          = 10
 	encoderShutdownWait = 2 * time.Second
 )
 
@@ -187,12 +188,15 @@ func setGUID(attrs com, key, v *windows.GUID) error {
 
 // mfEncoder 是一个打开的 MFT 编码器。
 type mfEncoder struct {
-	info     encoderInfo
-	kind     Codec
-	fail     func(error)
-	async    bool
-	w, h     int
-	bitRate  int
+	info    encoderInfo
+	kind    Codec
+	fail    func(error)
+	async   bool
+	w, h    int
+	bitRate int
+	// fps 是帧率上限，用于输出类型、GOP 与样本时长；lowDelay：码率控制的缓冲约为一帧（AVEncCommonBufferSize）。
+	fps      int
+	lowDelay bool
 	mft      com
 	codec    com // ICodecAPI，可能没有
 	events   com // IMFMediaEventGenerator（异步 MFT）
@@ -229,27 +233,28 @@ var errNoEncoder = errors.New("desktop: no usable encoder")
 // newEncoder 依次尝试各个编码器，返回第一个能按要求配置的。prefer 非空时只用名字包含它的编码器（诊断用）。
 // fail 在 AV1 编码器运行中持续出错时调用一次（H.264 不调用），可以为 nil。mgr 非 0 时让硬件编码器绑定这个 DXGI 设备管理器，
 // 先找接受它的编码器，都不接受时再按系统内存输入打开（见 mfEncoder.gpu）。
-func newEncoder(codec Codec, w, h, bitRate int, prefer string, out func(Sample), fail func(error), mgr com) (*mfEncoder, error) {
+// rc 给出码率、帧率上限（0 表示 maxFPS）与是否用约一帧的缓冲。
+func newEncoder(codec Codec, w, h int, rc rateConfig, prefer string, out func(Sample), fail func(error), mgr com) (*mfEncoder, error) {
 	if mgr != 0 {
 		var notes []string
-		enc, err := pickEncoder(codec, w, h, bitRate, prefer, out, fail, mgr, &notes)
+		enc, err := pickEncoder(codec, w, h, rc, prefer, out, fail, mgr, &notes)
 		if err == nil && enc.gpu {
 			return enc, nil
 		}
 		if enc != nil {
 			enc.Close()
 		}
-		enc, err = pickEncoder(codec, w, h, bitRate, prefer, out, fail, 0, nil)
+		enc, err = pickEncoder(codec, w, h, rc, prefer, out, fail, 0, nil)
 		if enc != nil {
 			enc.gpuNote = strings.Join(notes, "; ")
 		}
 		return enc, err
 	}
-	return pickEncoder(codec, w, h, bitRate, prefer, out, fail, 0, nil)
+	return pickEncoder(codec, w, h, rc, prefer, out, fail, 0, nil)
 }
 
 // pickEncoder 返回第一个能按要求配置的编码器。mgr 非 0 时只要接受设备管理器的硬件编码器，不接受的原因记进 notes。
-func pickEncoder(codec Codec, w, h, bitRate int, prefer string, out func(Sample), fail func(error), mgr com, notes *[]string) (*mfEncoder, error) {
+func pickEncoder(codec Codec, w, h int, rc rateConfig, prefer string, out func(Sample), fail func(error), mgr com, notes *[]string) (*mfEncoder, error) {
 	list := enumEncoders(codec)
 	var errs []string
 	var enc *mfEncoder
@@ -262,7 +267,7 @@ func pickEncoder(codec Codec, w, h, bitRate int, prefer string, out func(Sample)
 			info.act.release()
 			continue
 		}
-		e, err := openEncoder(info, codec, w, h, bitRate, out, fail, mgr)
+		e, err := openEncoder(info, codec, w, h, rc, out, fail, mgr)
 		if err == nil && mgr != 0 && !e.gpu {
 			*notes = append(*notes, fmt.Sprintf("%s: %s", info.Name, e.gpuNote))
 			e.Close()
@@ -284,8 +289,19 @@ func pickEncoder(codec Codec, w, h, bitRate int, prefer string, out func(Sample)
 	return enc, nil
 }
 
-func openEncoder(info encoderInfo, codec Codec, w, h, bitRate int, out func(Sample), fail func(error), mgr com) (e *mfEncoder, err error) {
-	e = &mfEncoder{info: info, kind: codec, fail: fail, w: w, h: h, bitRate: bitRate, out: out, start: time.Now(), done: make(chan struct{})}
+// rateConfig 是打开编码器时的码率设置。
+type rateConfig struct {
+	bitRate int
+	// fps 是帧率上限，0 表示 maxFPS。
+	fps int
+	// lowDelay：码率控制的缓冲（VBV）约为一帧，码率变化时跟着改。
+	lowDelay bool
+}
+
+func openEncoder(info encoderInfo, codec Codec, w, h int, rc rateConfig, out func(Sample), fail func(error), mgr com) (e *mfEncoder, err error) {
+	bitRate := rc.bitRate
+	e = &mfEncoder{info: info, kind: codec, fail: fail, w: w, h: h, bitRate: bitRate, fps: cmp.Or(rc.fps, maxFPS), lowDelay: rc.lowDelay,
+		out: out, start: time.Now(), done: make(chan struct{})}
 	defer func() {
 		if err != nil {
 			e.release()
@@ -315,7 +331,8 @@ func openEncoder(info encoderInfo, codec Codec, w, h, bitRate int, out func(Samp
 	e.codec, _ = e.mft.query(&iidICodecAPI)
 	e.setCodec(&codecRateControlMode, vtUI4, rateControlCBR)
 	e.setCodec(&codecMeanBitRate, vtUI4, uint64(bitRate))
-	e.setCodec(&codecGOPSize, vtUI4, gopFrames)
+	e.setCodec(&codecGOPSize, vtUI4, uint64(e.fps*gopSeconds))
+	e.setBufferSize()
 	e.setCodec(&codecBPictureCount, vtUI4, 0)
 	e.setCodec(&codecLowLatency, vtBool, 0xffff)
 	if codec == CodecAV1 {
@@ -358,6 +375,15 @@ func (e *mfEncoder) SetBitRate(r int) {
 	}
 	e.bitRate = r
 	e.setCodec(&codecMeanBitRate, vtUI4, uint64(r))
+	e.setBufferSize()
+}
+
+// setBufferSize 在 lowDelay 时把码率控制的缓冲设为约一帧（bitRate / fps 比特）。不设时用编码器的默认值
+// （NVIDIA 约 22 Mbit，8 Mbps 下约 2.7 秒）。不支持中途修改的编码器只在打开时生效。
+func (e *mfEncoder) setBufferSize() {
+	if e.lowDelay {
+		e.setCodec(&codecBufferSize, vtUI4, uint64(e.bitRate/e.fps))
+	}
 }
 
 func (e *mfEncoder) setCodec(api *windows.GUID, vt uint16, v uint64) {
@@ -377,7 +403,7 @@ func newMediaType() (com, error) {
 func (e *mfEncoder) commonType(t com) {
 	_ = setGUID(t, &mfMTMajorType, &mfMediaTypeVideo)
 	_ = setUINT64(t, &mfMTFrameSize, uint64(e.w)<<32|uint64(e.h))
-	_ = setUINT64(t, &mfMTFrameRate, uint64(maxFPS)<<32|1)
+	_ = setUINT64(t, &mfMTFrameRate, uint64(e.fps)<<32|1)
 	_ = setUINT64(t, &mfMTPixelAspectRatio, 1<<32|1)
 	_ = setUINT32(t, &mfMTInterlaceMode, mfVideoInterlaceProgr)
 	_ = setUINT32(t, &mfMTYUVMatrix, mfVideoTransferBT709)
@@ -508,7 +534,7 @@ func (e *mfEncoder) stampLocked(s com, captured time.Time) {
 	}
 	e.lastIn = t
 	vcall(s, 36, uintptr(t))
-	vcall(s, 38, frameDuration100ns)
+	vcall(s, 38, uintptr(10_000_000/e.fps))
 	if e.submitted == nil {
 		e.submitted = map[int64]time.Time{}
 	}

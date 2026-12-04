@@ -274,8 +274,9 @@ func (d *durations) add(v time.Duration) {
 }
 
 func (winSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Stream, error) {
+	cfg.FPS = cmp.Or(cfg.FPS, maxFPS)
 	s := &winStream{display: displayID, cfg: cfg, out: out, start: make(chan struct{}), quit: make(chan struct{}), done: make(chan struct{})}
-	s.wantFPS.Store(maxFPS)
+	s.wantFPS.Store(int32(cfg.FPS))
 	ready := make(chan error, 1)
 	go s.run(ready)
 	select {
@@ -294,10 +295,10 @@ func (winSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 
 func (s *winStream) Keyframe() { s.key.Store(true) }
 
-// SetRate 只记下要求，由采集循环在下一轮生效。
+// SetRate 只记下要求，由采集循环在下一轮生效。帧率不超过打开时的上限。
 func (s *winStream) SetRate(bitRate, fps int) {
 	s.wantRate.Store(int64(bitRate))
-	s.wantFPS.Store(int32(fps))
+	s.wantFPS.Store(int32(min(fps, s.cfg.FPS)))
 }
 
 func (s *winStream) Close() {
@@ -319,10 +320,12 @@ type capture struct {
 	copyTex, nv12Tex, staging com
 	w, h, ow, oh              int
 	bitRate                   int
-	gpu                       bool
-	enc                       *mfEncoder
-	clean                     []byte
-	haveImage, dirty          bool
+	// fps 是帧率上限（StreamConfig.FPS）。
+	fps              int
+	gpu              bool
+	enc              *mfEncoder
+	clean            []byte
+	haveImage, dirty bool
 	// capturedAt 是最新画面的采集时刻（AcquireNextFrame 拿到变化的时刻）。
 	capturedAt time.Time
 	// cur 是最近一次推送的光标；curX、curY 是光标图像左上角在源画面中的位置。
@@ -551,6 +554,7 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), curs
 	vcall(c.dup, dupGetDesc, uintptr(unsafe.Pointer(&dd)))
 	c.w, c.h = int(dd.Width), int(dd.Height)
 	c.ow, c.oh, c.bitRate = encodeSize(cfg.Quality, c.w, c.h)
+	c.fps = cmp.Or(cfg.FPS, maxFPS)
 	if c.ow == 0 || c.oh == 0 {
 		return fmt.Errorf("desktop: bad display size %dx%d", c.w, c.h)
 	}
@@ -599,7 +603,7 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), curs
 			c.zeroCopyNote = err.Error()
 		}
 	}
-	c.enc, err = newEncoder(codec, c.ow, c.oh, c.bitRate, encoderPrefer, out, cfg.Fail, c.mgr)
+	c.enc, err = newEncoder(codec, c.ow, c.oh, rateConfig{bitRate: c.bitRate, fps: c.fps, lowDelay: cfg.LowDelayBuffer}, encoderPrefer, out, cfg.Fail, c.mgr)
 	if err != nil {
 		return err
 	}
@@ -630,8 +634,8 @@ func (c *capture) setupGPU() error {
 	if c.vctx, err = c.ctx.query(&iidID3D11VideoContext); err != nil {
 		return err
 	}
-	cd := vpContentDesc{InRateNum: maxFPS, InRateDen: 1, InputWidth: uint32(c.w), InputHeight: uint32(c.h),
-		OutRateNum: maxFPS, OutRateDen: 1, OutputWidth: uint32(c.ow), OutputHeight: uint32(c.oh)}
+	cd := vpContentDesc{InRateNum: uint32(c.fps), InRateDen: 1, InputWidth: uint32(c.w), InputHeight: uint32(c.h),
+		OutRateNum: uint32(c.fps), OutRateDen: 1, OutputWidth: uint32(c.ow), OutputHeight: uint32(c.oh)}
 	if err := check("CreateVideoProcessorEnumerator", vcall(c.vdev, vdevCreateEnumerator, uintptr(unsafe.Pointer(&cd)), uintptr(unsafe.Pointer(&c.venum)))); err != nil {
 		return err
 	}

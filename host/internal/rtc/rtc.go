@@ -113,6 +113,10 @@ func newAPI(bwe *gccOptions, settings *webrtc.SettingEngine) (*webrtc.API, error
 			return nil, err
 		}
 	}
+	// 低延迟抖动缓冲（见 VideoTrack.SetLowDelay）：总是参与协商，按观看者开关。
+	if err := m.RegisterHeaderExtension(webrtc.RTPHeaderExtensionCapability{URI: PlayoutDelayURI}, webrtc.RTPCodecTypeVideo); err != nil {
+		return nil, err
+	}
 	reg := &interceptor.Registry{}
 	if bwe != nil {
 		// 顺序同 Pion 的 bandwidth-estimation 示例：拥塞控制在 TWCC 序号之前注册，写出时先加序号再记入估计器。

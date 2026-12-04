@@ -100,7 +100,7 @@ func TestWinEncoders(t *testing.T) {
 		var mu sync.Mutex
 		var samples []Sample
 		var outAt []time.Time
-		e, err := openEncoder(info, CodecH264, w, h, clearBitRate, func(s Sample) {
+		e, err := openEncoder(info, CodecH264, w, h, rateConfig{bitRate: clearBitRate}, func(s Sample) {
 			mu.Lock()
 			samples = append(samples, s)
 			outAt = append(outAt, time.Now())
@@ -174,7 +174,7 @@ func TestWinAV1Encoder(t *testing.T) {
 		var mu sync.Mutex
 		var samples []Sample
 		var failed error
-		e, err := openEncoder(info, CodecAV1, w, h, clearBitRate, func(s Sample) {
+		e, err := openEncoder(info, CodecAV1, w, h, rateConfig{bitRate: clearBitRate}, func(s Sample) {
 			mu.Lock()
 			samples = append(samples, s)
 			mu.Unlock()

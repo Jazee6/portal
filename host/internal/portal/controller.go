@@ -308,6 +308,7 @@ func (p *Portal) startPeer(c *controller) {
 				if mine() && c.peer != nil && p.desktopEnabled() {
 					_ = c.peer.SendControl(p.driverMessage(c))
 					_ = c.peer.SendControl(p.qualityMessage())
+					_ = c.peer.SendControl(p.settingsMessage())
 				}
 			})
 		},

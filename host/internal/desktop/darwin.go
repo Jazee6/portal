@@ -3,6 +3,7 @@
 package desktop
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -184,6 +185,7 @@ func doLoadMac() (err error) {
 		"kVTCompressionPropertyKey_RealTime", "kVTCompressionPropertyKey_ProfileLevel",
 		"kVTCompressionPropertyKey_AllowFrameReordering", "kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration",
 		"kVTCompressionPropertyKey_AverageBitRate", "kVTCompressionPropertyKey_ExpectedFrameRate",
+		"kVTCompressionPropertyKey_DataRateLimits",
 		"kVTEncodeFrameOptionKey_ForceKeyFrame", "kVTVideoEncoderSpecification_EnableLowLatencyRateControl",
 		"kVTProfileLevel_H264_Baseline_AutoLevel",
 	} {
@@ -290,6 +292,9 @@ type macStream struct {
 	// wantRate、wantFPS 是 SetRate 要求的码率与帧率，由编码路径取用。
 	wantRate atomic.Int64
 	wantFPS  atomic.Int32
+	// fpsCap 是帧率上限（StreamConfig.FPS）；lowDelay：码率控制的缓冲约为一帧（DataRateLimits）。
+	fpsCap   int
+	lowDelay bool
 
 	mu       sync.Mutex
 	session  uintptr
@@ -329,8 +334,9 @@ func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 	if err != nil {
 		return nil, err
 	}
-	s := &macStream{out: out, start: time.Now(), forceKey: true, cursor: watchCursor(id, cfg.Cursor)}
-	s.wantFPS.Store(maxFPS)
+	s := &macStream{out: out, start: time.Now(), forceKey: true, cursor: watchCursor(id, cfg.Cursor),
+		fpsCap: cmp.Or(cfg.FPS, maxFPS), lowDelay: cfg.LowDelayBuffer}
+	s.wantFPS.Store(int32(s.fpsCap))
 	streamsMu.Lock()
 	refconSeq++
 	s.refcon = refconSeq
@@ -429,7 +435,15 @@ func (s *macStream) createEncoder(w, h, bitRate int) error {
 		set("kVTCompressionPropertyKey_AllowFrameReordering", kCFBooleanFalse)
 		set("kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration", uintptr(nsNumberInt(10)))
 		set("kVTCompressionPropertyKey_AverageBitRate", uintptr(nsNumberInt(bitRate)))
-		set("kVTCompressionPropertyKey_ExpectedFrameRate", uintptr(nsNumberInt(maxFPS)))
+		set("kVTCompressionPropertyKey_ExpectedFrameRate", uintptr(nsNumberInt(s.fpsCap)))
+		if s.lowDelay {
+			if st := vtSessionSetProperty(session, vtKeys["kVTCompressionPropertyKey_DataRateLimits"], dataRateLimits(bitRate, s.fpsCap)); st != 0 {
+				err = fmt.Errorf("desktop: DataRateLimits: %d", st)
+				vtCompressionSessionInvalidate(session)
+				cfRelease(session)
+				return
+			}
+		}
 		vtCompressionSessionPrepare(session)
 		s.session = session
 		s.rate = bitRate
@@ -450,7 +464,7 @@ func (s *macStream) startCapture(display objc.ID, w, h int) error {
 		cfg.Send(sel("setPixelFormat:"), uint32(pixelFormat420v))
 		cfg.Send(sel("setShowsCursor:"), s.cursor == nil)
 		cfg.Send(sel("setQueueDepth:"), uintptr(5))
-		msgSendCMTime(cfg, sel("setMinimumFrameInterval:"), cmTime{Value: 1, Timescale: maxFPS, Flags: cmTimeValid})
+		msgSendCMTime(cfg, sel("setMinimumFrameInterval:"), cmTime{Value: 1, Timescale: int32(s.fpsCap), Flags: cmTimeValid})
 
 		s.scStream = class("SCStream").Send(sel("alloc")).Send(sel("initWithFilter:configuration:delegate:"), filter, cfg, objc.ID(0))
 		s.output = objc.ID(outputClass).Send(sel("alloc")).Send(sel("init"))
@@ -543,10 +557,16 @@ func frameComplete(sb uintptr) bool {
 	return num != 0 && int(num.Send(sel("integerValue"))) == scStatusComplete
 }
 
-// SetRate 只记下要求，下一帧编码前生效。
+// SetRate 只记下要求，下一帧编码前生效。帧率不超过打开时的上限。
 func (s *macStream) SetRate(bitRate, fps int) {
 	s.wantRate.Store(int64(bitRate))
-	s.wantFPS.Store(int32(fps))
+	s.wantFPS.Store(int32(min(fps, s.fpsCap)))
+}
+
+// dataRateLimits 返回约一帧的硬上限：任意 1/fps 秒内不超过 bitRate/fps 比特（低延迟缓冲）。
+func dataRateLimits(bitRate, fps int) uintptr {
+	objs := [2]objc.ID{nsNumberInt(bitRate / 8 / fps), class("NSNumber").Send(sel("numberWithDouble:"), 1/float64(fps))}
+	return uintptr(class("NSArray").Send(sel("arrayWithObjects:count:"), unsafe.Pointer(&objs[0]), uintptr(len(objs))))
 }
 
 // encodeLocked 提交一帧，captured 是这一帧的采集时刻（PTS 由它算出，经 sourceFrameRefCon 带到编码回调）。
@@ -554,6 +574,9 @@ func (s *macStream) encodeLocked(pb uintptr, captured time.Time) {
 	if r := int(s.wantRate.Load()); r > 0 && r != s.rate {
 		s.rate = r
 		vtSessionSetProperty(s.session, vtKeys["kVTCompressionPropertyKey_AverageBitRate"], uintptr(nsNumberInt(r)))
+		if s.lowDelay {
+			vtSessionSetProperty(s.session, vtKeys["kVTCompressionPropertyKey_DataRateLimits"], dataRateLimits(r, s.fpsCap))
+		}
 	}
 	now := time.Now()
 	s.lastEncode, s.dirty = now, false

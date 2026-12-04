@@ -391,6 +391,56 @@ func TestSetQuality(t *testing.T) {
 	waitFor(t, "重新采集后继续收到 RTP", func() bool { return a.rtp.Load() > before+5 })
 }
 
+func (s *sim) settingsChanged() *portalv1.StreamSettings {
+	s.t.Helper()
+	return s.event("StreamSettingsChanged", func(e *portalv1.ControlEvent) bool { return e.GetStreamSettingsChanged() != nil }).GetStreamSettingsChanged().GetSettings()
+}
+
+// 只有 Driver 能改编码侧单项；改后所有 Controller 收到 StreamSettingsChanged，正在观看的显示器重新采集。接收侧单项谁都能设。
+func TestSetStreamSettings(t *testing.T) {
+	h, src := startDesktop(t, nil)
+	a := h.connected("Alice")
+	if s := a.settingsChanged(); s.GetFrameRateCap() != portalv1.FrameRateCap_FRAME_RATE_CAP_STANDARD || s.GetEncodeBuffer() != portalv1.EncodeBuffer_ENCODE_BUFFER_DEFAULT {
+		t.Fatalf("初始设置：%v", s)
+	}
+	b := h.connected("Bob")
+	b.settingsChanged()
+	if r := watch(t, a, "1"); r.GetAck() == nil {
+		t.Fatalf("WatchDisplay: %v", r)
+	}
+	waitFor(t, "收到视频 RTP", func() bool { return a.rtp.Load() > 5 })
+
+	low := &portalv1.StreamSettings{FrameRateCap: portalv1.FrameRateCap_FRAME_RATE_CAP_HIGH, EncodeBuffer: portalv1.EncodeBuffer_ENCODE_BUFFER_ONE_FRAME}
+	set := func(s *sim, v *portalv1.StreamSettings) *portalv1.ControlResponse {
+		return s.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_SetStreamSettings{SetStreamSettings: &portalv1.SetStreamSettings{Settings: v}}})
+	}
+	if r := set(b, low); r.GetError().GetCode() != portalv1.ErrorCode_ERROR_CODE_PERMISSION_DENIED {
+		t.Fatalf("非 Driver 改设置：%v", r)
+	}
+	if r := set(a, &portalv1.StreamSettings{FrameRateCap: portalv1.FrameRateCap(99)}); r.GetError().GetCode() != portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("未知取值：%v", r)
+	}
+	if r := set(a, low); r.GetAck() == nil {
+		t.Fatalf("SetStreamSettings: %v", r)
+	}
+	for _, s := range []*sim{a, b} {
+		if got := s.settingsChanged(); got.GetFrameRateCap() != low.GetFrameRateCap() || got.GetEncodeBuffer() != low.GetEncodeBuffer() {
+			t.Fatalf("收到的设置：%v", got)
+		}
+	}
+	waitFor(t, "按新设置重新采集", func() bool { return src.opens.Load() == 2 && src.openCount() == 1 })
+	if s := h.p.desktop.Settings(); !s.HighFrameRate || !s.LowDelayBuffer {
+		t.Fatalf("Hub 的设置：%+v", s)
+	}
+
+	for _, s := range []*sim{a, b} {
+		r := s.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_SetReceiveOptions{SetReceiveOptions: &portalv1.SetReceiveOptions{LowLatencyJitterBuffer: true}}})
+		if r.GetAck() == nil {
+			t.Fatalf("SetReceiveOptions: %v", r)
+		}
+	}
+}
+
 func (f *fakeSource) lastCodec() desktop.Codec {
 	f.mu.Lock()
 	defer f.mu.Unlock()

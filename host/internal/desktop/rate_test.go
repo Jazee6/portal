@@ -207,3 +207,80 @@ func TestHubRateRecoversAfterIdle(t *testing.T) {
 }
 
 func (h *Hub) testStreamLocked(id string) *stream { return h.streams[id] }
+
+// 高帧率按编码尺寸的宏块速率封顶：2560×1600 及以下到 120，4K、带鱼屏仍为 60。
+func TestFPSCap(t *testing.T) {
+	for _, c := range []struct {
+		high bool
+		w, h int
+		want int
+	}{
+		{false, 1920, 1080, maxFPS},
+		{true, 1920, 1080, highFPS},
+		{true, 2560, 1600, highFPS},
+		{true, 3440, 1440, maxFPS},
+		{true, 3840, 2160, maxFPS},
+		{true, 0, 0, maxFPS},
+	} {
+		if got := fpsCap(c.high, c.w, c.h); got != c.want {
+			t.Errorf("fpsCap(%v, %d, %d) = %d，期望 %d", c.high, c.w, c.h, got, c.want)
+		}
+	}
+}
+
+// 高帧率时 4 Mbps 以下先降到 60，再按原来的规则降到 30、15；上限为 60 时与原来相同。
+func TestFrameRateTiers(t *testing.T) {
+	for _, c := range []struct{ rate, limit, want int }{
+		{8_000_000, highFPS, highFPS},
+		{4_000_000, highFPS, highFPS},
+		{3_900_000, highFPS, maxFPS},
+		{1_800_000, highFPS, 30},
+		{500_000, highFPS, 15},
+		{8_000_000, maxFPS, maxFPS},
+		{1_800_000, maxFPS, 30},
+	} {
+		if got := frameRate(c.rate, c.limit); got != c.want {
+			t.Errorf("frameRate(%d, %d) = %d，期望 %d", c.rate, c.limit, got, c.want)
+		}
+	}
+}
+
+// 修改编码侧单项后重新打开采集，新的 StreamConfig 带上帧率上限与低延迟缓冲；设置不变时不重开。
+func TestHubSetSettings(t *testing.T) {
+	src := &flakySource{}
+	h := NewHub(src)
+	defer h.Close()
+	w := &countWriter{}
+	if err := h.Attach("1", w); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "打开", func() bool { s := src.last.Load(); return s != nil && s.fps.Load() == maxFPS })
+	if s := src.last.Load(); s.cfg.FPS != maxFPS || s.cfg.LowDelayBuffer {
+		t.Fatalf("均衡模式的设置不对：%+v", s.cfg)
+	}
+	first := src.last.Load()
+	h.SetSettings(StreamSettings{HighFrameRate: true, LowDelayBuffer: true})
+	eventually(t, "按新设置重新打开", func() bool {
+		s := src.last.Load()
+		return s != first && s.fps.Load() == highFPS
+	})
+	if !first.closed.Load() {
+		t.Fatal("旧的采集没有关闭")
+	}
+	s := src.last.Load()
+	if s.cfg.FPS != highFPS || !s.cfg.LowDelayBuffer {
+		t.Fatalf("新设置没有带到 StreamConfig：%+v", s.cfg)
+	}
+	opens := src.opens.Load()
+	h.SetSettings(StreamSettings{HighFrameRate: true, LowDelayBuffer: true})
+	time.Sleep(20 * time.Millisecond)
+	if n := src.opens.Load(); n != opens {
+		t.Fatalf("设置没变也重新打开了：%d → %d", opens, n)
+	}
+	// 码率降到 4 Mbps 以下时先降到 60 fps。
+	h.SetLead(w)
+	h.SetEstimate(w, 3_000_000)
+	if _, fps := streamRate(s); fps != maxFPS {
+		t.Fatalf("3 Mbps 下帧率 %d，期望 %d", fps, maxFPS)
+	}
+}

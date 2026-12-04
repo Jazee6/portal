@@ -102,6 +102,38 @@ func qualityFromProto(q portalv1.Quality) (desktop.Quality, bool) {
 	return 0, false
 }
 
+// settingsFromProto 把编码侧单项换成 desktop 的设置；未指定按均衡处理，未知取值返回 false。
+func settingsFromProto(s *portalv1.StreamSettings) (desktop.StreamSettings, bool) {
+	var out desktop.StreamSettings
+	switch s.GetFrameRateCap() {
+	case portalv1.FrameRateCap_FRAME_RATE_CAP_UNSPECIFIED, portalv1.FrameRateCap_FRAME_RATE_CAP_STANDARD:
+	case portalv1.FrameRateCap_FRAME_RATE_CAP_HIGH:
+		out.HighFrameRate = true
+	default:
+		return out, false
+	}
+	switch s.GetEncodeBuffer() {
+	case portalv1.EncodeBuffer_ENCODE_BUFFER_UNSPECIFIED, portalv1.EncodeBuffer_ENCODE_BUFFER_DEFAULT:
+	case portalv1.EncodeBuffer_ENCODE_BUFFER_ONE_FRAME:
+		out.LowDelayBuffer = true
+	default:
+		return out, false
+	}
+	return out, true
+}
+
+func (p *Portal) settingsMessage() *portalv1.ControlHostMessage {
+	s := p.desktop.Settings()
+	m := &portalv1.StreamSettings{FrameRateCap: portalv1.FrameRateCap_FRAME_RATE_CAP_STANDARD, EncodeBuffer: portalv1.EncodeBuffer_ENCODE_BUFFER_DEFAULT}
+	if s.HighFrameRate {
+		m.FrameRateCap = portalv1.FrameRateCap_FRAME_RATE_CAP_HIGH
+	}
+	if s.LowDelayBuffer {
+		m.EncodeBuffer = portalv1.EncodeBuffer_ENCODE_BUFFER_ONE_FRAME
+	}
+	return controlEvent(&portalv1.ControlEvent{Event: &portalv1.ControlEvent_StreamSettingsChanged{StreamSettingsChanged: &portalv1.StreamSettingsChanged{Settings: m}}})
+}
+
 func (p *Portal) qualityMessage() *portalv1.ControlHostMessage {
 	q := portalv1.Quality_QUALITY_AUTO
 	switch p.desktop.Quality() {
@@ -269,6 +301,25 @@ func (p *Portal) handleDesktop(c *controller, id uint32, req any) *portalv1.Cont
 		if q != p.desktop.Quality() {
 			p.desktop.SetQuality(q)
 			p.broadcastControl(p.qualityMessage())
+		}
+		return ack
+	case *portalv1.ControlRequest_SetStreamSettings:
+		if !p.isDriver(c) {
+			return controlError(id, portalv1.ErrorCode_ERROR_CODE_PERMISSION_DENIED, "")
+		}
+		s, ok := settingsFromProto(r.SetStreamSettings.GetSettings())
+		if !ok {
+			return controlError(id, portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unknown stream settings")
+		}
+		if s != p.desktop.Settings() {
+			p.desktop.SetSettings(s)
+			p.broadcastControl(p.settingsMessage())
+		}
+		return ack
+	case *portalv1.ControlRequest_SetReceiveOptions:
+		// 只对当前 P2P 连接有效：续连后是新的视频轨，网页重新发送。
+		if c.peer != nil && c.peer.Video() != nil {
+			c.peer.Video().SetLowDelay(r.SetReceiveOptions.GetLowLatencyJitterBuffer())
 		}
 		return ack
 	}

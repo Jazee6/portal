@@ -29,7 +29,6 @@ var (
 	codecEncodeQP       = windows.GUID{Data1: 0x2cb5696b, Data2: 0x23fb, Data3: 0x4ce1, Data4: [8]byte{0xa0, 0xf9, 0xef, 0x5b, 0x90, 0xfd, 0x55, 0xca}}
 	codecCommonQuality  = windows.GUID{Data1: 0xfcbf57a3, Data2: 0x7ea5, Data3: 0x4b0c, Data4: [8]byte{0x96, 0x44, 0x69, 0xb4, 0x0c, 0x39, 0xc3, 0x91}}
 	codecQualityVsSpeed = windows.GUID{Data1: 0x98332df8, Data2: 0x03cd, Data3: 0x476b, Data4: [8]byte{0x89, 0xfa, 0x3f, 0x9e, 0x44, 0x2d, 0xec, 0x9f}}
-	codecBufferSize     = windows.GUID{Data1: 0x0db96574, Data2: 0xb6a4, Data3: 0x4c8b, Data4: [8]byte{0x81, 0x06, 0x37, 0x73, 0xde, 0x03, 0x10, 0xcd}}
 	codecMaxNumRefFrame = windows.GUID{Data1: 0x964829ed, Data2: 0x94f9, Data3: 0x43b4, Data4: [8]byte{0xb7, 0x4d, 0xef, 0x40, 0x94, 0x4b, 0x69, 0xa0}}
 )
 
@@ -179,7 +178,7 @@ func eachHWEncoder(t *testing.T, w, h int, fn func(t *testing.T, e *mfEncoder, o
 				continue
 			}
 			out := &probeOut{}
-			e, err := openEncoder(info, codec, w, h, clearBitRate, out.add, nil, 0)
+			e, err := openEncoder(info, codec, w, h, rateConfig{bitRate: clearBitRate}, out.add, nil, 0)
 			if err != nil {
 				t.Logf("%s %s：打开失败：%v", codec, info.Name, err)
 				continue
@@ -362,7 +361,7 @@ func probeD3DManager(t *testing.T) {
 				info.act.release()
 				continue
 			}
-			e := &mfEncoder{info: info, kind: c.codec, w: 1920, h: 1080, bitRate: clearBitRate}
+			e := &mfEncoder{info: info, kind: c.codec, w: 1920, h: 1080, bitRate: clearBitRate, fps: maxFPS}
 			line := probeD3DOne(e, mgr)
 			vcall(info.act, activateShutdown)
 			e.release()
@@ -429,7 +428,7 @@ func probeHEVCOne(info encoderInfo, profile uint32, in windows.GUID) string {
 		}
 		attrs.release()
 	}
-	e := &mfEncoder{w: 1920, h: 1080}
+	e := &mfEncoder{w: 1920, h: 1080, fps: maxFPS}
 	typ := func(sub *windows.GUID) (com, error) {
 		t, err := newMediaType()
 		if err != nil {
