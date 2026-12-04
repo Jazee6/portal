@@ -8,6 +8,7 @@ import {
   HandIcon,
   KeyboardIcon,
   CommandIcon,
+  LockIcon,
   MaximizeIcon,
   MinimizeIcon,
   MonitorIcon,
@@ -374,6 +375,13 @@ function keyboard(): KeyboardLock | undefined {
 }
 
 // 触控设备（手机、平板）上显示触控模式切换、键盘按钮与修饰键工具条。看主要指针：
+// 本地鼠标移动后 Host 光标仍然隐藏多久，才提示锁定鼠标（毫秒）。
+const LOCK_PROMPT_DELAY = 300;
+
+function lockedOn(el: Element | null): boolean {
+  return !!el && document.pointerLockElement === el;
+}
+
 // 带触摸屏的电脑（any-pointer 为 coarse）主要用鼠标和实体键盘，工具条只会挡住画面。
 const coarseQuery = "(pointer: coarse)";
 function subscribeCoarse(l: () => void) {
@@ -507,6 +515,28 @@ function Surface({
   const padIconRef = useRef<HTMLSpanElement>(null);
   const [hover, setHover] = useState(false);
   const localCursor = inputOn && hover;
+  // 相对鼠标：Host 光标在这个显示器上被隐藏（游戏捕获了鼠标），本地鼠标移动之后仍然隐藏，就提示锁定鼠标
+  // （Pointer Lock）；打字时隐藏指针、播放器隐藏光标这类情况，一移动鼠标 Host 光标就会重新出现，不会提示。
+  // Host 光标重新出现时自动退出锁定，Esc 也能退出。
+  const [locked, setLocked] = useState(false);
+  const [lockPrompt, setLockPrompt] = useState(false);
+  const hiddenTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hostHidden = () => {
+    const st = cursorStore.get();
+    return !!st && st.displayId === displayId && st.hidden;
+  };
+  const hostHiddenRef = useRef(hostHidden);
+  const isLocked = () => lockedOn(surfaceRef.current);
+  // Host 光标重新出现（或到了别的显示器上）：取消提示，退出锁定。
+  const syncLock = () => {
+    if (hostHidden()) return;
+    if (hiddenTimer.current !== null) {
+      clearTimeout(hiddenTimer.current);
+      hiddenTimer.current = null;
+    }
+    setLockPrompt(false);
+    if (isLocked()) document.exitPointerLock();
+  };
 
   const geometry = () => {
     const v = videoRef.current;
@@ -721,13 +751,20 @@ function Surface({
 
   // 光标变化频繁，直接改 DOM，不触发渲染。
   const paintRef = useRef(paintCursor);
+  const syncLockRef = useRef(syncLock);
   useLayoutEffect(() => {
     paintRef.current = paintCursor;
+    syncLockRef.current = syncLock;
+    hostHiddenRef.current = hostHidden;
     if (showCursor) placeCursor();
     paintCursor();
   });
   useEffect(
-    () => cursorStore.subscribe(() => paintRef.current()),
+    () =>
+      cursorStore.subscribe(() => {
+        paintRef.current();
+        syncLockRef.current();
+      }),
     [cursorStore],
   );
 
@@ -793,7 +830,13 @@ function Surface({
     const onVisibility = () => {
       if (document.hidden) release();
     };
-    el.addEventListener("wheel", onWheel, { passive: false });
+    const onLockedWheel = (e: WheelEvent) => {
+      if (document.pointerLockElement !== el) return onWheel(e);
+      e.preventDefault();
+      const d = wheelPixels(e);
+      input.wheelHere(d.dx, d.dy);
+    };
+    el.addEventListener("wheel", onLockedWheel, { passive: false });
     window.addEventListener("blur", release);
     document.addEventListener("visibilitychange", onVisibility);
     // 触控设备上不自动聚焦，免得弹出软键盘；由工具栏的键盘按钮打开。
@@ -804,7 +847,7 @@ function Surface({
         t.focus({ preventScroll: true });
     }
     return () => {
-      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("wheel", onLockedWheel);
       window.removeEventListener("blur", release);
       document.removeEventListener("visibilitychange", onVisibility);
       release();
@@ -831,13 +874,58 @@ function Surface({
     return () => t.removeEventListener("beforeinput", onBeforeInput);
   });
 
+  // 锁定期间只上报。退出锁定时松开锁定期间按下的鼠标按键。
+  useEffect(() => {
+    const el = surfaceRef.current;
+    let was = false;
+    const onChange = () => {
+      const on = lockedOn(el);
+      setLocked(on);
+      if (on) setLockPrompt(false);
+      else if (was) input.releaseButtonsHere();
+      was = on;
+    };
+    document.addEventListener("pointerlockchange", onChange);
+    return () => document.removeEventListener("pointerlockchange", onChange);
+  }, [input]);
+  // 不再能输入、切换显示器、卸载时退出锁定。
+  useEffect(() => {
+    const el = surfaceRef.current;
+    if (!inputOn || !el || !displayId) return;
+    return () => {
+      if (hiddenTimer.current !== null) clearTimeout(hiddenTimer.current);
+      hiddenTimer.current = null;
+      setLockPrompt(false);
+      if (document.pointerLockElement === el) document.exitPointerLock();
+    };
+  }, [inputOn, displayId]);
+
+  const lockPointer = () => {
+    const el = surfaceRef.current;
+    if (!el) return;
+    textRef.current?.focus({ preventScroll: true });
+    // 优先取原始位移（不经本机的鼠标加速）；不支持时 Chromium 拒绝，退回普通锁定。Safari 返回 undefined。
+    const plain = () => {
+      try {
+        void Promise.resolve(el.requestPointerLock()).catch(() => {});
+      } catch {}
+    };
+    try {
+      const p = el.requestPointerLock({ unadjustedMovement: true });
+      if (p) p.catch(plain);
+    } catch {
+      plain();
+    }
+  };
+
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "touch") {
       if (!touched) setTouched(true);
       gestures().down(e.pointerId, e.clientX, e.clientY, e.timeStamp);
       return;
     }
-    if (!inputOn) return;
+    // 锁定时按键走 mousedown：同时按下第二个键时没有 pointerdown。
+    if (!inputOn || isLocked()) return;
     const p = point(e);
     const b = mouseButton(e.button);
     if (!p || b === null) return;
@@ -851,7 +939,7 @@ function Surface({
       gestures().up(e.pointerId, e.timeStamp, e.type === "pointercancel");
       return;
     }
-    if (!inputOn) return;
+    if (!inputOn || isLocked()) return;
     const p = point(e, true);
     const b = mouseButton(e.button);
     if (p && b !== null) input.button(b, false, p.x, p.y);
@@ -861,11 +949,27 @@ function Surface({
       gestures().move(e.pointerId, e.clientX, e.clientY, e.timeStamp);
       return;
     }
-    if (!hover) setHover(true);
+    if (!hover && !isLocked()) setHover(true);
     if (!inputOn) return;
+    if (isLocked()) {
+      input.moveBy(e.movementX, e.movementY);
+      return;
+    }
     // 按住按键拖到画面外时收到边缘，松开前不会丢失拖动。
     const p = point(e, e.buttons !== 0);
     if (p) input.move(p.x, p.y);
+    if (p && !lockPrompt && hiddenTimer.current === null && hostHidden()) {
+      hiddenTimer.current = setTimeout(() => {
+        hiddenTimer.current = null;
+        if (hostHiddenRef.current()) setLockPrompt(true);
+      }, LOCK_PROMPT_DELAY);
+    }
+  };
+  const onLockedButton = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (!inputOn || !isLocked()) return;
+    const b = mouseButton(e.button);
+    if (b !== null) input.buttonHere(b, e.type === "mousedown");
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -941,7 +1045,8 @@ function Surface({
         onPointerLeave={(e) => {
           if (e.pointerType !== "touch") setHover(false);
         }}
-        onMouseDown={(e) => e.preventDefault()}
+        onMouseDown={onLockedButton}
+        onMouseUp={onLockedButton}
         onContextMenu={(e) => e.preventDefault()}
       >
         {inputOn && (
@@ -1003,6 +1108,29 @@ function Surface({
           draggable={false}
           className="pointer-events-none absolute top-0 left-0 max-w-none"
         />
+        {inputOn && lockPrompt && !locked && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+            <Button
+              className="pointer-events-auto"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+              }}
+              onMouseDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+              }}
+              onMouseUp={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                lockPointer();
+              }}
+            >
+              <LockIcon />
+              {m.desktop_pointer_lock()}
+            </Button>
+          </div>
+        )}
       </div>
       {inputOn && coarse && keyboardOpen && (
         <KeyBar

@@ -169,6 +169,7 @@
   "desktop_display": "Display",
   "desktop_display_item": "{name} ({width}×{height})",
   "desktop_fullscreen": "Full screen",
+  "desktop_pointer_lock": "Click to lock the mouse",
   "desktop_exit_fullscreen": "Exit full screen",
   "desktop_take_control": "Take control",
   "desktop_request_control": "Request control",

@@ -27,12 +27,37 @@ const MODIFIERS = new Set([
 
 // input 通道打开之前最多缓存的消息数。
 const MAX_PENDING = 256;
+// 相对移动停下后补发最新累计值的时刻（毫秒）：最后一条丢了也能补上，每次补发用新的 seq。
+const RELATIVE_RESEND_MS = [50, 150];
+
+// RelativeAccumulator 累加锁定鼠标时的位移（见 input.proto 的 RelativeMotion）：按浮点累加，
+// 发送时四舍五入为整数并按 int32 回绕，所以不会因为逐条取整而漂移。
+export class RelativeAccumulator {
+  private x = 0;
+  private y = 0;
+
+  add(dx: number, dy: number): void {
+    this.x += dx;
+    this.y += dy;
+  }
+
+  value(): { cumX: number; cumY: number } {
+    return { cumX: Math.round(this.x) | 0, cumY: Math.round(this.y) | 0 };
+  }
+
+  reset(): void {
+    this.x = this.y = 0;
+  }
+}
 
 export class DesktopInput {
   private input: RTCDataChannel | null = null;
   private pointer: RTCDataChannel | null = null;
   private pending: Uint8Array[] = [];
   private seq = 0;
+  // 相对移动的累计值，与 pointer 通道同生命周期（Host 在通道打开时从 0 开始）。
+  private rel = new RelativeAccumulator();
+  private resend: ReturnType<typeof setTimeout>[] = [];
   private keys = new Set<string>();
   private buttons = new Set<MouseButton>();
   private listeners = new Set<() => void>();
@@ -86,10 +111,12 @@ export class DesktopInput {
     this.input = input;
     this.pointer = pointer;
     this.seq = 0;
+    this.rel.reset();
     this.active = true;
   }
 
   private close() {
+    this.clearResend();
     this.input?.close();
     this.pointer?.close();
     this.input = this.pointer = null;
@@ -121,6 +148,60 @@ export class DesktopInput {
       create(PointerMoveSchema, { seq: this.seq, x, y }),
     );
     dc.send(b as Uint8Array<ArrayBuffer>);
+  }
+
+  // 锁定鼠标（Pointer Lock）时的相对位移，单位与 movementX / movementY 相同。
+  moveBy(dx: number, dy: number): void {
+    const dc = this.pointer;
+    if (!dc || dc.readyState !== "open" || (dx === 0 && dy === 0)) return;
+    this.rel.add(dx, dy);
+    this.sendRelative();
+    this.clearResend();
+    this.resend = RELATIVE_RESEND_MS.map((ms) =>
+      setTimeout(() => this.sendRelative(), ms),
+    );
+  }
+
+  private sendRelative() {
+    const dc = this.pointer;
+    if (!dc || dc.readyState !== "open") return;
+    this.seq = (this.seq + 1) >>> 0;
+    const b = toBinary(
+      PointerMoveSchema,
+      create(PointerMoveSchema, { seq: this.seq, rel: this.relative() }),
+    );
+    dc.send(b as Uint8Array<ArrayBuffer>);
+  }
+
+  private clearResend() {
+    for (const t of this.resend) clearTimeout(t);
+    this.resend = [];
+  }
+
+  // 按键与滚轮带上的累计值：Host 先补上还没到的位移。
+  private relative() {
+    return { seq: this.seq, ...this.rel.value() };
+  }
+
+  // 锁定鼠标时在 Host 光标当前位置按键。
+  buttonHere(button: MouseButton, down: boolean): void {
+    if (down) this.buttons.add(button);
+    else if (!this.buttons.delete(button)) return;
+    this.send({
+      case: "button",
+      value: { button, down, rel: this.relative() },
+    });
+  }
+
+  // 松开按下的鼠标按键（退出锁定时）。
+  releaseButtonsHere(): void {
+    // 遍历 Set 时删除当前元素是安全的。
+    for (const b of this.buttons) this.buttonHere(b, false);
+  }
+
+  wheelHere(dx: number, dy: number): void {
+    if (dx === 0 && dy === 0) return;
+    this.send({ case: "wheel", value: { dx, dy, rel: this.relative() } });
   }
 
   button(button: MouseButton, down: boolean, x: number, y: number): void {

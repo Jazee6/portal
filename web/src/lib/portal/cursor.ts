@@ -27,6 +27,8 @@ export interface HostCursorState {
   x: number;
   y: number;
   visible: boolean;
+  // 光标在这个显示器上但被隐藏（如游戏捕获了鼠标）；visible 与 hidden 都为假表示光标在别的显示器上。
+  hidden: boolean;
   // 形状还没到（或还没解码完）时为 null。
   shape: CursorImage | null;
 }
@@ -83,6 +85,7 @@ export class CursorTracker {
       x: u.x,
       y: u.y,
       visible: u.visible,
+      hidden: u.hidden,
       shape: this.shapes.get(u.shapeId) ?? null,
     };
   }

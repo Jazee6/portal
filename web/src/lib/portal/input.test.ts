@@ -1,7 +1,15 @@
-import { MouseButton } from "@portal/proto/input";
-import { describe, expect, it } from "vitest";
+import { fromBinary } from "@bufbuild/protobuf";
 import {
+  InputEventSchema,
+  MouseButton,
+  PointerMoveSchema,
+} from "@portal/proto/input";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PortalClient } from "./client";
+import {
+  DesktopInput,
   hostKeyCode,
+  RelativeAccumulator,
   mouseButton,
   videoPoint,
   videoToClient,
@@ -84,5 +92,76 @@ describe("hostKeyCode", () => {
     expect(hostKeyCode("MetaLeft", true, "darwin")).toBe("MetaLeft");
     expect(hostKeyCode("MetaLeft", false, "windows")).toBe("MetaLeft");
     expect(hostKeyCode("MetaLeft", true, "")).toBe("MetaLeft");
+  });
+});
+
+describe("RelativeAccumulator", () => {
+  it("按浮点累加，发送时取整，不会逐条漂移", () => {
+    const a = new RelativeAccumulator();
+    for (let i = 0; i < 10; i++) a.add(0.4, -0.4);
+    expect(a.value()).toEqual({ cumX: 4, cumY: -4 });
+  });
+  it("按 int32 回绕", () => {
+    const a = new RelativeAccumulator();
+    a.add(2 ** 31 + 5, 0);
+    expect(a.value().cumX).toBe(-(2 ** 31) + 5);
+  });
+});
+
+function fakeClient() {
+  const sent: { label: string; data: Uint8Array }[] = [];
+  const channel = (label: string) => ({
+    label,
+    readyState: "open",
+    send: (data: Uint8Array) => sent.push({ label, data }),
+    close: () => {},
+    addEventListener: () => {},
+  });
+  const client = {
+    subscribe: () => () => {},
+    getState: () => ({
+      phase: "admitted",
+      rtc: "connected",
+      driver: { you: true, inputUnavailable: false },
+    }),
+    openChannel: channel,
+  } as unknown as PortalClient;
+  return { client, sent };
+}
+
+describe("DesktopInput 相对移动", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("发送累计值，停下后用新的 seq 补发两次；按键带上最近的 seq 与累计值", () => {
+    vi.useFakeTimers();
+    const { client, sent } = fakeClient();
+    const input = new DesktopInput(client);
+    input.moveBy(1.4, 2);
+    input.moveBy(1.4, -1);
+    const moves = () =>
+      sent
+        .filter((s) => s.label === "pointer")
+        .map((s) => fromBinary(PointerMoveSchema, s.data));
+    expect(
+      moves().map((m) => [m.seq, m.rel?.seq, m.rel?.cumX, m.rel?.cumY]),
+    ).toEqual([
+      [1, 1, 1, 2],
+      [2, 2, 3, 1],
+    ]);
+    vi.advanceTimersByTime(200);
+    expect(moves().map((m) => [m.seq, m.rel?.cumX])).toEqual([
+      [1, 1],
+      [2, 3],
+      [3, 3],
+      [4, 3],
+    ]);
+    input.buttonHere(MouseButton.LEFT, true);
+    const ev = fromBinary(
+      InputEventSchema,
+      sent.filter((s) => s.label === "input").at(-1)!.data,
+    );
+    expect(ev.event.case).toBe("button");
+    if (ev.event.case === "button")
+      expect(ev.event.value.rel).toMatchObject({ seq: 4, cumX: 3, cumY: 1 });
   });
 });
