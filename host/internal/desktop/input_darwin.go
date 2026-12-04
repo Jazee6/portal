@@ -40,6 +40,8 @@ const (
 	cgEventSourceStateHIDSystem         = 1
 	cgScrollEventUnitPixel              = 0
 	cgMouseEventClickState              = 1
+	cgMouseEventDeltaX                  = 4
+	cgMouseEventDeltaY                  = 5
 	cgKeyboardEventAutorepeat           = 8
 	cgEventFlagMaskShift                = 0x00020000
 	cgEventFlagMaskControl              = 0x00040000
@@ -68,6 +70,9 @@ var (
 	cgEventKeyboardSetUnicodeString                func(ev uintptr, n uintptr, s *uint16)
 	cgEventPost                                    func(tap uint32, ev uintptr)
 	cgDisplayBounds                                func(id uint32) cgRect
+	cgGetDisplaysWithPoint                         func(pt cgPoint, maxDisplays uint32, displays *uint32, count *uint32) int32
+	cgEventCreate                                  func(src uintptr) uintptr
+	cgEventGetLocation                             func(ev uintptr) cgPoint
 	axIsProcessTrusted                             func() bool
 	axIsProcessTrustedWithOptions                  func(opts uintptr) bool
 	kAXTrustedCheckOptionPrompt                    uintptr
@@ -109,6 +114,9 @@ func doLoadInput() (err error) {
 	reg(&cgEventKeyboardSetUnicodeString, cg, "CGEventKeyboardSetUnicodeString")
 	reg(&cgEventPost, cg, "CGEventPost")
 	reg(&cgDisplayBounds, cg, "CGDisplayBounds")
+	reg(&cgGetDisplaysWithPoint, cg, "CGGetDisplaysWithPoint")
+	reg(&cgEventCreate, cg, "CGEventCreate")
+	reg(&cgEventGetLocation, cg, "CGEventGetLocation")
 	reg(&axIsProcessTrusted, as, "AXIsProcessTrusted")
 	reg(&axIsProcessTrustedWithOptions, as, "AXIsProcessTrustedWithOptions")
 	kAXTrustedCheckOptionPrompt, err = symbolValue(as, "kAXTrustedCheckOptionPrompt")
@@ -184,9 +192,18 @@ func (m *macInput) post(ev uintptr, flags uint64) {
 }
 
 func (m *macInput) mouse(typ uint32, btn uint32, pt cgPoint, clicks int64) {
+	m.mouseDelta(typ, btn, pt, clicks, 0, 0)
+}
+
+// mouseDelta 与 mouse 相同，另外写上相对位移：切断了光标与鼠标关联的游戏只读这两个字段。
+func (m *macInput) mouseDelta(typ uint32, btn uint32, pt cgPoint, clicks int64, dx, dy int) {
 	ev := cgEventCreateMouseEvent(m.src, typ, pt, btn)
 	if ev != 0 && clicks > 0 {
 		cgEventSetIntegerValueField(ev, cgMouseEventClickState, clicks)
+	}
+	if ev != 0 && (dx != 0 || dy != 0) {
+		cgEventSetIntegerValueField(ev, cgMouseEventDeltaX, int64(dx))
+		cgEventSetIntegerValueField(ev, cgMouseEventDeltaY, int64(dy))
 	}
 	m.post(ev, m.flags)
 	m.pos = pt
@@ -201,17 +218,53 @@ func (m *macInput) Move(display string, x, y float64) {
 }
 
 // moveTo 移动指针；按住按键时是拖动，否则 App 收不到拖拽。
-func (m *macInput) moveTo(pt cgPoint) {
+func (m *macInput) moveTo(pt cgPoint) { m.moveDelta(pt, 0, 0) }
+
+func (m *macInput) moveDelta(pt cgPoint, dx, dy int) {
 	switch {
 	case m.buttons[ButtonLeft]:
-		m.mouse(cgEventLeftMouseDragged, 0, pt, 0)
+		m.mouseDelta(cgEventLeftMouseDragged, 0, pt, 0, dx, dy)
 	case m.buttons[ButtonRight]:
-		m.mouse(cgEventRightMouseDragged, 1, pt, 0)
+		m.mouseDelta(cgEventRightMouseDragged, 1, pt, 0, dx, dy)
 	case m.buttons[ButtonMiddle] || m.buttons[ButtonBack] || m.buttons[ButtonForward]:
-		m.mouse(cgEventOtherMouseDragged, 2, pt, 0)
+		m.mouseDelta(cgEventOtherMouseDragged, 2, pt, 0, dx, dy)
 	default:
-		m.mouse(cgEventMouseMoved, 0, pt, 0)
+		m.mouseDelta(cgEventMouseMoved, 0, pt, 0, dx, dy)
 	}
+}
+
+// here 返回光标当前的位置（读不到时用最近一次注入的位置）。
+func (m *macInput) here() cgPoint {
+	if pt, ok := mouseLocation(); ok {
+		return pt
+	}
+	return m.pos
+}
+
+// onScreen 报告点是否落在某个显示器上。
+func onScreen(pt cgPoint) bool {
+	var id, n uint32
+	return cgGetDisplaysWithPoint(pt, 1, &id, &n) == 0 && n > 0
+}
+
+// MoveBy 光标位置按位移移动（不能移出所有显示器：落在显示器之外时限制在原来所在的显示器内），事件带上相对位移。
+func (m *macInput) MoveBy(dx, dy int) {
+	if dx == 0 && dy == 0 {
+		return
+	}
+	from := m.here()
+	pt := cgPoint{X: from.X + float64(dx), Y: from.Y + float64(dy)}
+	if !onScreen(pt) {
+		var id, n uint32
+		if cgGetDisplaysWithPoint(from, 1, &id, &n) == 0 && n > 0 {
+			r := cgDisplayBounds(id)
+			pt.X = min(max(pt.X, r.Origin.X), r.Origin.X+r.Size.W-1)
+			pt.Y = min(max(pt.Y, r.Origin.Y), r.Origin.Y+r.Size.H-1)
+		} else {
+			pt = from
+		}
+	}
+	m.moveDelta(pt, dx, dy)
 }
 
 func buttonEvent(b Button, down bool) (typ uint32, btn uint32, ok bool) {
@@ -237,9 +290,16 @@ func buttonEvent(b Button, down bool) (typ uint32, btn uint32, ok bool) {
 }
 
 func (m *macInput) Button(display string, x, y float64, b Button, down bool) {
-	pt, ok := m.point(display, x, y)
+	if pt, ok := m.point(display, x, y); ok {
+		m.buttonAt(pt, b, down)
+	}
+}
+
+func (m *macInput) ButtonHere(b Button, down bool) { m.buttonAt(m.here(), b, down) }
+
+func (m *macInput) buttonAt(pt cgPoint, b Button, down bool) {
 	typ, btn, valid := buttonEvent(b, down)
-	if !ok || !valid {
+	if !valid {
 		return
 	}
 	if !down && !m.buttons[b] {
@@ -269,6 +329,12 @@ func (m *macInput) Wheel(display string, x, y, dx, dy float64) {
 	if pt != m.pos {
 		m.moveTo(pt)
 	}
+	m.wheelAt(pt, dx, dy)
+}
+
+func (m *macInput) WheelHere(dx, dy float64) { m.wheelAt(m.here(), dx, dy) }
+
+func (m *macInput) wheelAt(pt cgPoint, dx, dy float64) {
 	m.restX += dx
 	m.restY += dy
 	wx, wy := math.Trunc(m.restX), math.Trunc(m.restY)
@@ -369,7 +435,7 @@ func (m *macInput) ReleaseAll() {
 	for b := range m.buttons {
 		if typ, btn, ok := buttonEvent(b, false); ok {
 			delete(m.buttons, b)
-			m.mouse(typ, btn, m.pos, 1)
+			m.mouse(typ, btn, m.here(), 1)
 		}
 	}
 	// 先松开普通键，再松开修饰键。

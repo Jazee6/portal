@@ -718,6 +718,7 @@ func (c *capture) acquire(wait time.Duration) (bool, error) {
 	moved := false
 	if fi.LastMouseUpdateTime != 0 {
 		c.cur.Visible = fi.PointerVisible != 0
+		c.cur.Hidden = !c.cur.Visible && cursorHiddenOn(c.display)
 		if c.cur.Visible {
 			c.curX, c.curY = int(fi.PointerX), int(fi.PointerY)
 		}

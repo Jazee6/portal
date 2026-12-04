@@ -33,8 +33,6 @@ var (
 	curOnce sync.Once
 	curErr  error
 
-	cgEventCreate               func(src uintptr) uintptr
-	cgEventGetLocation          func(ev uintptr) cgPoint
 	cgCursorIsVisible           func() bool
 	cgColorSpaceCreateDeviceRGB func() uintptr
 	cgColorSpaceRelease         func(cs uintptr)
@@ -68,8 +66,6 @@ func doLoadCursor() (err error) {
 		return err
 	}
 	reg := func(fptr any, name string) { purego.RegisterLibFunc(fptr, cg, name) }
-	reg(&cgEventCreate, "CGEventCreate")
-	reg(&cgEventGetLocation, "CGEventGetLocation")
 	reg(&cgCursorIsVisible, "CGCursorIsVisible")
 	reg(&cgColorSpaceCreateDeviceRGB, "CGColorSpaceCreateDeviceRGB")
 	reg(&cgColorSpaceRelease, "CGColorSpaceRelease")
@@ -79,7 +75,7 @@ func doLoadCursor() (err error) {
 	return nil
 }
 
-// mouseLocation 返回光标在全局坐标空间中的位置（点，左上角为原点）。
+// mouseLocation 返回光标在全局坐标空间中的位置（点，左上角为原点）。要先 loadInput。
 func mouseLocation() (cgPoint, bool) {
 	ev := cgEventCreate(0)
 	if ev == 0 {
@@ -214,8 +210,10 @@ func (w *cursorWatch) poll() (Cursor, bool) {
 	}
 	c.X = (pt.X - b.Origin.X) / b.Size.W
 	c.Y = (pt.Y - b.Origin.Y) / b.Size.H
-	// 光标在别的显示器上时，这个显示器上不显示。
-	c.Visible = cgCursorIsVisible() && c.X >= 0 && c.X < 1 && c.Y >= 0 && c.Y < 1
+	// 光标在别的显示器上时，这个显示器上不显示，也不算隐藏。
+	inside := c.X >= 0 && c.X < 1 && c.Y >= 0 && c.Y < 1
+	shown := cgCursorIsVisible()
+	c.Visible, c.Hidden = shown && inside, !shown && inside
 	if c.Visible {
 		scale := 1.0
 		if pw, _ := pixelSize(w.display); pw > 0 {
@@ -226,7 +224,7 @@ func (w *cursorWatch) poll() (Cursor, bool) {
 			c.Shape = raw.shape()
 		}
 	}
-	changed := c.Visible != w.cur.Visible || c.Shape != w.cur.Shape || (c.Visible && (c.X != w.cur.X || c.Y != w.cur.Y))
+	changed := c.Visible != w.cur.Visible || c.Hidden != w.cur.Hidden || c.Shape != w.cur.Shape || (c.Visible && (c.X != w.cur.X || c.Y != w.cur.Y))
 	w.cur = c
 	return c, changed
 }

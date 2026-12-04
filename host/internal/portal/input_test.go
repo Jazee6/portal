@@ -2,6 +2,7 @@ package portal
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,11 @@ func (f *fakeInput) Button(d string, x, y float64, b desktop.Button, down bool) 
 func (f *fakeInput) Wheel(d string, x, y, dx, dy float64) {
 	f.record("wheel %s %g %g %g %g", d, x, y, dx, dy)
 }
+func (f *fakeInput) MoveBy(dx, dy int) { f.record("moveby %d %d", dx, dy) }
+func (f *fakeInput) ButtonHere(b desktop.Button, down bool) {
+	f.record("button here %d %v", b, down)
+}
+func (f *fakeInput) WheelHere(dx, dy float64)           { f.record("wheel here %g %g", dx, dy) }
 func (f *fakeInput) Key(code string, down, repeat bool) { f.record("key %s %v %v", code, down, repeat) }
 func (f *fakeInput) Text(s string)                      { f.record("text %s", s) }
 func (f *fakeInput) ReleaseAll()                        { f.record("release") }
@@ -170,6 +176,63 @@ func TestInputOnlyFromDriver(t *testing.T) {
 	if got := in.take(t, "key KeyB true false"); len(got) != 1 {
 		t.Fatalf("交出后旧 Driver 的输入应丢弃：%v", got)
 	}
+}
+
+func relMove(t *testing.T, dc *webrtc.DataChannel, seq uint32, x, y int32) {
+	t.Helper()
+	b, _ := proto.Marshal(&portalv1.PointerMove{Seq: seq, Rel: &portalv1.RelativeMotion{Seq: seq, CumX: x, CumY: y}})
+	if err := dc.Send(b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func relButton(down bool, seq uint32, x, y int32) *portalv1.InputEvent {
+	return &portalv1.InputEvent{Event: &portalv1.InputEvent_Button{Button: &portalv1.MouseButtonEvent{
+		Button: portalv1.MouseButton_MOUSE_BUTTON_LEFT, Down: down, X: 0.9, Y: 0.9,
+		Rel: &portalv1.RelativeMotion{Seq: seq, CumX: x, CumY: y},
+	}}}
+}
+
+func TestInputRelative(t *testing.T) {
+	h, in := startInput(t, nil)
+	a := h.connected("Alice")
+	a.driverChanged()
+	aIn, aPtr := a.openInput()
+	watch(t, a, "2")
+
+	relMove(t, aPtr, 1, 5, -3)
+	in.take(t, "moveby 5 -3")
+	// 第 2 条丢了：第 3 条按累计值补上。
+	relMove(t, aPtr, 3, 12, -1)
+	in.take(t, "moveby 7 2")
+	// 按键带着更新的累计值先到：先补上位移，再在当前位置按下，不按 x、y 移动。
+	sendInput(t, aIn, relButton(true, 4, 20, -1))
+	if got := in.take(t, "button here 1 true"); !slices.Equal(got, []string{"moveby 8 0", "button here 1 true"}) {
+		t.Fatalf("按键前应补上位移：%v", got)
+	}
+	// 晚到的移动（seq 4 已注入）被丢弃；重复的累计值不再移动。
+	relMove(t, aPtr, 4, 20, -1)
+	sendInput(t, aIn, relButton(false, 4, 20, -1))
+	if got := in.take(t, "button here 1 false"); len(got) != 1 {
+		t.Fatalf("已注入的累计值不应再移动：%v", got)
+	}
+	// 按 int32 回绕。
+	relMove(t, aPtr, 5, math.MaxInt32, 0)
+	in.take(t, fmt.Sprintf("moveby %d 1", math.MaxInt32-20))
+	relMove(t, aPtr, 6, math.MinInt32+1, 0)
+	in.take(t, "moveby 2 0")
+	sendInput(t, aIn, &portalv1.InputEvent{Event: &portalv1.InputEvent_Wheel{Wheel: &portalv1.WheelEvent{
+		X: 0.1, Y: 0.1, Dy: 40, Rel: &portalv1.RelativeMotion{Seq: 6, CumX: math.MinInt32 + 1},
+	}}})
+	if got := in.take(t, "wheel here 0 40"); len(got) != 1 {
+		t.Fatalf("锁定时的滚轮应在当前位置：%v", got)
+	}
+
+	// 重新打开 pointer 通道：累计值从 0 开始。
+	_ = aPtr.Close()
+	_, aPtr = a.openInput()
+	relMove(t, aPtr, 1, 3, 4)
+	in.take(t, "moveby 3 4")
 }
 
 func TestInputReleased(t *testing.T) {

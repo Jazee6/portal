@@ -5,6 +5,8 @@ package desktop
 // Cursor 是一个显示器上的光标状态。
 type Cursor struct {
 	Visible bool
+	// Hidden：光标在这个显示器上，但被隐藏（如游戏捕获了鼠标）。Visible 与 Hidden 都为假表示光标在别的显示器上。
+	Hidden bool
 	// X、Y 是热点位置，相对显示器归一化到 [0,1]。
 	X, Y float64
 	// Shape 是当前形状，nil 表示还没有。形状变化时换成新的值，同一个值的内容不会再改。

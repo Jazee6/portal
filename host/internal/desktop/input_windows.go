@@ -20,6 +20,7 @@ var (
 	procGetSystemMetrics    = modUser32.NewProc("GetSystemMetrics")
 	procEnumDisplayMonitors = modUser32.NewProc("EnumDisplayMonitors")
 	procGetMonitorInfoW     = modUser32.NewProc("GetMonitorInfoW")
+	procGetCursorInfo       = modUser32.NewProc("GetCursorInfo")
 )
 
 const (
@@ -115,6 +116,26 @@ func monitorRects() map[string]rect {
 	_, _, _ = procEnumDisplayMonitors.Call(0, 0, monitorEnum, 0)
 	monitors, monitorsAt = monitorsScan, time.Now()
 	return monitors
+}
+
+// cursorInfo 是 CURSORINFO。
+type cursorInfo struct {
+	Size, Flags uint32
+	Cursor      uintptr
+	X, Y        int32
+}
+
+const cursorShowing = 0x1
+
+// cursorHiddenOn 报告系统光标是否在显示器 display 上、而且被隐藏（如游戏捕获了鼠标）。
+// DXGI 的 PointerVisible 为 0 时分不清是隐藏了还是在别的显示器上。
+func cursorHiddenOn(display string) bool {
+	ci := cursorInfo{Size: uint32(unsafe.Sizeof(cursorInfo{}))}
+	if r, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci))); r == 0 || ci.Flags&cursorShowing != 0 {
+		return false
+	}
+	r, ok := monitorRects()[display]
+	return ok && ci.X >= r.Left && ci.X < r.Right && ci.Y >= r.Top && ci.Y < r.Bottom
 }
 
 func systemMetric(i uintptr) int32 {
@@ -233,6 +254,30 @@ func (w *winInput) Wheel(display string, x, y, dx, dy float64) {
 		w.x, w.y = ax, ay
 		w.mouse(0, 0)
 	}
+	w.WheelHere(dx, dy)
+}
+
+// MoveBy 不带 MOUSEEVENTF_ABSOLUTE：系统按鼠标速度与“提高指针精确度”换算光标位移，Raw Input 收到原始位移。
+func (w *winInput) MoveBy(dx, dy int) {
+	if dx != 0 || dy != 0 {
+		sendMouse(mouseInput{Type: inputMouse, Dx: int32(dx), Dy: int32(dy), Flags: mouseeventfMove})
+	}
+}
+
+func (w *winInput) ButtonHere(b Button, down bool) {
+	flags, data, ok := buttonFlags(b, down)
+	if !ok || (!down && !w.buttons[b]) {
+		return
+	}
+	if down {
+		w.buttons[b] = true
+	} else {
+		delete(w.buttons, b)
+	}
+	sendMouse(mouseInput{Type: inputMouse, MouseData: data, Flags: flags})
+}
+
+func (w *winInput) WheelHere(dx, dy float64) {
 	// 网页向下为正，Windows 的 WHEEL 向上为正；HWHEEL 向右为正。
 	w.restX += dx * wheelDelta / wheelPixels
 	w.restY -= dy * wheelDelta / wheelPixels
@@ -298,9 +343,10 @@ func (w *winInput) Text(s string) {
 }
 
 func (w *winInput) ReleaseAll() {
+	// 在光标当前位置松开：相对移动之后 w.x、w.y 已经过时。
 	for b := range w.buttons {
 		if flags, data, ok := buttonFlags(b, false); ok {
-			w.mouse(flags, data)
+			sendMouse(mouseInput{Type: inputMouse, MouseData: data, Flags: flags})
 		}
 		delete(w.buttons, b)
 	}

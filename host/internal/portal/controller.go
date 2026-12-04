@@ -55,6 +55,8 @@ type controller struct {
 	av1 bool
 	// cursor 是 Controller 打开的 cursor 通道，没有时为 nil。
 	cursor *cursorConn
+	// rel 是相对鼠标已注入的累计位移，只在注入 goroutine 上读写（见 input.go）。
+	rel relMotion
 }
 
 // maxDisplayName 是显示名的最大字符数。

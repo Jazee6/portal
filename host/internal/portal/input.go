@@ -137,16 +137,35 @@ func (p *Portal) openInputChannel(c *controller, dc *webrtc.DataChannel, in *cha
 			in.set(func(b []byte) {
 				ev := &portalv1.InputEvent{}
 				if proto.Unmarshal(b, ev) == nil {
-					p.injectFrom(c, func(in desktop.Input, display string) { inject(in, display, ev) })
+					p.injectFrom(c, func(in desktop.Input, display string) { inject(in, display, &c.rel, ev) })
 				}
 			})
 		})
 	})
 }
 
-// pointerHandler 处理无序的 pointer 通道：只接受比已收到的更新的移动。
+// relMotion 是一条 pointer 通道上已注入的相对位移累计值（见 input.proto 的 RelativeMotion），只在注入 goroutine 上读写。
+type relMotion struct {
+	seq  uint32
+	x, y int32
+}
+
+// catchUp 注入“新累计 − 已注入累计”；不比已注入的更新的累计值被忽略。
+func (r *relMotion) catchUp(in desktop.Input, m *portalv1.RelativeMotion) {
+	if int32(m.GetSeq()-r.seq) <= 0 {
+		return
+	}
+	dx, dy := m.GetCumX()-r.x, m.GetCumY()-r.y // int32 回绕
+	r.seq, r.x, r.y = m.GetSeq(), m.GetCumX(), m.GetCumY()
+	if dx != 0 || dy != 0 {
+		in.MoveBy(int(dx), int(dy))
+	}
+}
+
+// pointerHandler 处理无序的 pointer 通道：只接受比已收到的更新的移动。通道打开时相对位移的累计值从 0 开始。
 func (p *Portal) pointerHandler(c *controller) func([]byte) {
 	var last uint32
+	p.enqueueInput(func(desktop.Input) { c.rel = relMotion{} })
 	return func(b []byte) {
 		m := &portalv1.PointerMove{}
 		if proto.Unmarshal(b, m) != nil || int32(m.GetSeq()-last) <= 0 {
@@ -154,7 +173,10 @@ func (p *Portal) pointerHandler(c *controller) func([]byte) {
 		}
 		last = m.GetSeq()
 		p.injectFrom(c, func(in desktop.Input, display string) {
-			if display != "" {
+			switch {
+			case m.GetRel() != nil:
+				c.rel.catchUp(in, m.GetRel())
+			case display != "":
 				in.Move(display, float64(m.GetX()), float64(m.GetY()))
 			}
 		})
@@ -169,8 +191,9 @@ var mouseButtons = map[portalv1.MouseButton]desktop.Button{
 	portalv1.MouseButton_MOUSE_BUTTON_FORWARD: desktop.ButtonForward,
 }
 
-// inject 执行一条输入。带坐标的输入在没有观看显示器时丢弃。
-func inject(in desktop.Input, display string, ev *portalv1.InputEvent) {
+// inject 执行一条输入。带坐标的输入在没有观看显示器时丢弃；锁定鼠标时的按键与滚轮先补上还没到的相对位移，
+// 再在光标当前位置注入。
+func inject(in desktop.Input, display string, rel *relMotion, ev *portalv1.InputEvent) {
 	switch e := ev.GetEvent().(type) {
 	case *portalv1.InputEvent_Key:
 		in.Key(e.Key.GetCode(), e.Key.GetDown(), e.Key.GetRepeat())
@@ -179,12 +202,23 @@ func inject(in desktop.Input, display string, ev *portalv1.InputEvent) {
 	case *portalv1.InputEvent_ReleaseAll:
 		in.ReleaseAll()
 	case *portalv1.InputEvent_Button:
-		if b, ok := mouseButtons[e.Button.GetButton()]; ok && display != "" {
+		b, ok := mouseButtons[e.Button.GetButton()]
+		switch {
+		case !ok || display == "":
+		case e.Button.GetRel() != nil:
+			rel.catchUp(in, e.Button.GetRel())
+			in.ButtonHere(b, e.Button.GetDown())
+		default:
 			in.Button(display, float64(e.Button.GetX()), float64(e.Button.GetY()), b, e.Button.GetDown())
 		}
 	case *portalv1.InputEvent_Wheel:
-		if display != "" {
-			w := e.Wheel
+		w := e.Wheel
+		switch {
+		case display == "":
+		case w.GetRel() != nil:
+			rel.catchUp(in, w.GetRel())
+			in.WheelHere(float64(w.GetDx()), float64(w.GetDy()))
+		default:
 			in.Wheel(display, float64(w.GetX()), float64(w.GetY()), float64(w.GetDx()), float64(w.GetDy()))
 		}
 	}

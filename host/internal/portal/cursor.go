@@ -117,7 +117,7 @@ func (p *Portal) sendCursor(c *controller) {
 	}
 	cc.seq++
 	b, err := proto.Marshal(&portalv1.CursorUpdate{
-		Seq: cc.seq, DisplayId: c.watching, X: float32(d.cur.X), Y: float32(d.cur.Y), Visible: d.cur.Visible, ShapeId: id,
+		Seq: cc.seq, DisplayId: c.watching, X: float32(d.cur.X), Y: float32(d.cur.Y), Visible: d.cur.Visible, ShapeId: id, Hidden: d.cur.Hidden,
 	})
 	if err == nil {
 		_ = cc.dc.Send(b)
