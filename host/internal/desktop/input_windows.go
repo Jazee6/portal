@@ -128,10 +128,11 @@ type cursorInfo struct {
 const cursorShowing = 0x1
 
 // cursorHiddenOn 报告系统光标是否在显示器 display 上、而且被隐藏（如游戏捕获了鼠标）。
-// DXGI 的 PointerVisible 为 0 时分不清是隐藏了还是在别的显示器上。
+// DXGI 的 PointerVisible 为 0 时分不清是隐藏了还是在别的显示器上。隐藏有两种做法：ShowCursor(FALSE)
+// 清掉 CURSOR_SHOWING；SetCursor(NULL) 保留 CURSOR_SHOWING，但 hCursor 为空。
 func cursorHiddenOn(display string) bool {
 	ci := cursorInfo{Size: uint32(unsafe.Sizeof(cursorInfo{}))}
-	if r, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci))); r == 0 || ci.Flags&cursorShowing != 0 {
+	if r, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci))); r == 0 || (ci.Flags&cursorShowing != 0 && ci.Cursor != 0) {
 		return false
 	}
 	r, ok := monitorRects()[display]
