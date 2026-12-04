@@ -85,3 +85,64 @@ func TestVideoTrackPlayoutDelay(t *testing.T) {
 		t.Fatalf("没有协商出扩展时不应带扩展头：%+v", h)
 	}
 }
+
+// 真实协商：浏览器一侧接受 playout-delay 时，Bind 拿到协商出的 ID，开启后收到的包带上扩展头。
+func TestVideoTrackPlayoutDelayNegotiated(t *testing.T) {
+	hostSE, ctrlSE := vnetPair(t)
+	m := &webrtc.MediaEngine{}
+	if err := m.RegisterDefaultCodecs(); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RegisterHeaderExtension(webrtc.RTPHeaderExtensionCapability{URI: PlayoutDelayURI}, webrtc.RTPCodecTypeVideo); err != nil {
+		t.Fatal(err)
+	}
+	ctrl, err := webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithSettingEngine(*ctrlSE)).NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ctrl.Close() })
+	got := make(chan []byte, 64)
+	ctrl.OnTrack(func(tr *webrtc.TrackRemote, r *webrtc.RTPReceiver) {
+		var id uint8
+		for _, e := range r.GetParameters().HeaderExtensions {
+			if e.URI == PlayoutDelayURI {
+				id = uint8(e.ID)
+			}
+		}
+		for {
+			p, _, err := tr.ReadRTP()
+			if err != nil {
+				return
+			}
+			if id == 0 {
+				got <- nil
+				continue
+			}
+			got <- p.GetExtension(id)
+		}
+	})
+	peer := startPair(t, ctrl, Options{Video: true, settings: hostSE}, Handlers{})
+	waitConnected(t, peer)
+	v := peer.Video()
+	v.SetLowDelay(true)
+	deadline := time.After(5 * time.Second)
+	for {
+		if err := v.WriteFrame(webrtc.MimeTypeH264, media.Sample{Data: h264Frame, Duration: time.Second / 30}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case b := <-got:
+			if b == nil {
+				t.Fatal("没有协商出 playout-delay，或包里没有扩展头")
+			}
+			var e rtp.PlayoutDelayExtension
+			if err := e.Unmarshal(b); err != nil || e != playoutLow {
+				t.Fatalf("扩展头 %+v（%v），期望 %+v", e, err, playoutLow)
+			}
+			return
+		case <-deadline:
+			t.Fatal("没有收到 RTP")
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}

@@ -251,7 +251,7 @@ func probeBitRateChange(t *testing.T) {
 		var switchAt time.Time
 		for i := range 240 {
 			if i == 120 {
-				e.SetBitRate(clearBitRate / 4)
+				e.SetRate(clearBitRate/4, maxFPS)
 				switchAt = time.Now()
 			}
 			e.Encode(frames[i%len(frames)], i == 0)

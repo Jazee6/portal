@@ -46,6 +46,7 @@ var (
 	cgMainDisplayID                func() uint32
 	cgDisplayCopyDisplayMode       func(id uint32) uintptr
 	cgDisplayModeGetPixelWidth     func(mode uintptr) uintptr
+	cgDisplayModeGetRefreshRate    func(mode uintptr) float64
 	cgDisplayModeGetPixelHeight    func(mode uintptr) uintptr
 	cgDisplayModeRelease           func(mode uintptr)
 
@@ -143,6 +144,7 @@ func doLoadMac() (err error) {
 	reg(&cgMainDisplayID, cg, "CGMainDisplayID")
 	reg(&cgDisplayCopyDisplayMode, cg, "CGDisplayCopyDisplayMode")
 	reg(&cgDisplayModeGetPixelWidth, cg, "CGDisplayModeGetPixelWidth")
+	reg(&cgDisplayModeGetRefreshRate, cg, "CGDisplayModeGetRefreshRate")
 	reg(&cgDisplayModeGetPixelHeight, cg, "CGDisplayModeGetPixelHeight")
 	reg(&cgDisplayModeRelease, cg, "CGDisplayModeRelease")
 
@@ -292,7 +294,7 @@ type macStream struct {
 	// wantRate、wantFPS 是 SetRate 要求的码率与帧率，由编码路径取用。
 	wantRate atomic.Int64
 	wantFPS  atomic.Int32
-	// fpsCap 是帧率上限（StreamConfig.FPS）；lowDelay：码率控制的缓冲约为一帧（DataRateLimits）。
+	// fpsCap 是帧率上限（StreamConfig.FPS，已按显示器刷新率截过）；lowDelay：码率控制的缓冲约为一帧（DataRateLimits）。
 	fpsCap   int
 	lowDelay bool
 
@@ -301,8 +303,9 @@ type macStream struct {
 	last     uintptr // 最近一帧的 CVPixelBuffer（已 retain），画面静止时用来补关键帧
 	forceKey bool
 	closed   bool
-	// rate 是编码器当前的码率；lastEncode 是上次提交编码的时间。
+	// rate 是编码器当前的码率；limitFPS 是 DataRateLimits 当前按的帧率（lowDelay 时）；lastEncode 是上次提交编码的时间。
 	rate       int
+	limitFPS   int
 	lastEncode time.Time
 	// dirty：last 还没编码（帧率限制时延后）；trailing：已安排延后编码。
 	dirty, trailing bool
@@ -335,7 +338,7 @@ func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 		return nil, err
 	}
 	s := &macStream{out: out, start: time.Now(), forceKey: true, cursor: watchCursor(id, cfg.Cursor),
-		fpsCap: cmp.Or(cfg.FPS, maxFPS), lowDelay: cfg.LowDelayBuffer}
+		fpsCap: refreshCap(cmp.Or(cfg.FPS, maxFPS), refreshRate(id)), lowDelay: cfg.LowDelayBuffer}
 	s.wantFPS.Store(int32(s.fpsCap))
 	streamsMu.Lock()
 	refconSeq++
@@ -437,12 +440,9 @@ func (s *macStream) createEncoder(w, h, bitRate int) error {
 		set("kVTCompressionPropertyKey_AverageBitRate", uintptr(nsNumberInt(bitRate)))
 		set("kVTCompressionPropertyKey_ExpectedFrameRate", uintptr(nsNumberInt(s.fpsCap)))
 		if s.lowDelay {
-			if st := vtSessionSetProperty(session, vtKeys["kVTCompressionPropertyKey_DataRateLimits"], dataRateLimits(bitRate, s.fpsCap)); st != 0 {
-				err = fmt.Errorf("desktop: DataRateLimits: %d", st)
-				vtCompressionSessionInvalidate(session)
-				cfRelease(session)
-				return
-			}
+			// 不支持时忽略（只是缓冲不变），不让打开失败。
+			vtSessionSetProperty(session, vtKeys["kVTCompressionPropertyKey_DataRateLimits"], dataRateLimits(bitRate, s.fpsCap))
+			s.limitFPS = s.fpsCap
 		}
 		vtCompressionSessionPrepare(session)
 		s.session = session
@@ -563,6 +563,16 @@ func (s *macStream) SetRate(bitRate, fps int) {
 	s.wantFPS.Store(int32(min(fps, s.fpsCap)))
 }
 
+// refreshRate 返回显示器的刷新率（Hz），取不到时为 0。
+func refreshRate(id uint32) float64 {
+	mode := cgDisplayCopyDisplayMode(id)
+	if mode == 0 {
+		return 0
+	}
+	defer cgDisplayModeRelease(mode)
+	return cgDisplayModeGetRefreshRate(mode)
+}
+
 // dataRateLimits 返回约一帧的硬上限：任意 1/fps 秒内不超过 bitRate/fps 比特（低延迟缓冲）。
 func dataRateLimits(bitRate, fps int) uintptr {
 	objs := [2]objc.ID{nsNumberInt(bitRate / 8 / fps), class("NSNumber").Send(sel("numberWithDouble:"), 1/float64(fps))}
@@ -574,9 +584,12 @@ func (s *macStream) encodeLocked(pb uintptr, captured time.Time) {
 	if r := int(s.wantRate.Load()); r > 0 && r != s.rate {
 		s.rate = r
 		vtSessionSetProperty(s.session, vtKeys["kVTCompressionPropertyKey_AverageBitRate"], uintptr(nsNumberInt(r)))
-		if s.lowDelay {
-			vtSessionSetProperty(s.session, vtKeys["kVTCompressionPropertyKey_DataRateLimits"], dataRateLimits(r, s.fpsCap))
-		}
+		s.limitFPS = 0
+	}
+	// 约一帧的缓冲按当前帧率算（码率降低时帧率也降）：按上限算的话，实际帧率较低时每帧最多只能用到一部分码率。
+	if fps := int(max(s.wantFPS.Load(), 1)); s.lowDelay && fps != s.limitFPS {
+		s.limitFPS = fps
+		vtSessionSetProperty(s.session, vtKeys["kVTCompressionPropertyKey_DataRateLimits"], dataRateLimits(s.rate, fps))
 	}
 	now := time.Now()
 	s.lastEncode, s.dirty = now, false

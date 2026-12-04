@@ -228,6 +228,26 @@ func TestFPSCap(t *testing.T) {
 	}
 }
 
+// 帧率上限截到显示器刷新率；取不到刷新率时不截。
+func TestRefreshCap(t *testing.T) {
+	for _, c := range []struct {
+		limit int
+		hz    float64
+		want  int
+	}{
+		{highFPS, 59.94, 60},
+		{highFPS, 119.88, 120},
+		{highFPS, 144, highFPS},
+		{highFPS, 0, highFPS},
+		{maxFPS, 144, maxFPS},
+		{maxFPS, 30, 30},
+	} {
+		if got := refreshCap(c.limit, c.hz); got != c.want {
+			t.Errorf("refreshCap(%d, %v) = %d，期望 %d", c.limit, c.hz, got, c.want)
+		}
+	}
+}
+
 // 高帧率时 4 Mbps 以下先降到 60，再按原来的规则降到 30、15；上限为 60 时与原来相同。
 func TestFrameRateTiers(t *testing.T) {
 	for _, c := range []struct{ rate, limit, want int }{

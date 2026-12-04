@@ -365,18 +365,19 @@ func (s *winStream) run(ready chan<- error) {
 	// busySince 是纹理池开始全部被占用的时刻，零表示没有。
 	var busySince time.Time
 	pending, key := false, true
-	rate := c.enc.bitRate
+	rate, encFPS := c.enc.bitRate, c.fps
 	for {
 		select {
 		case <-s.quit:
 			return
 		default:
 		}
-		fps := int(max(s.wantFPS.Load(), 1))
+		// 不超过这一路的上限（已按显示器刷新率截过）。
+		fps := min(int(max(s.wantFPS.Load(), 1)), c.fps)
 		frameGap := time.Second / time.Duration(fps)
-		if r := int(s.wantRate.Load()); r > 0 && r != rate {
-			c.enc.SetBitRate(r)
-			rate = r
+		if r := cmp.Or(int(s.wantRate.Load()), rate); r != rate || fps != encFPS {
+			c.enc.SetRate(r, fps)
+			rate, encFPS = r, fps
 			s.mu.Lock()
 			s.diag.BitRate, s.diag.FPS = rate, fps
 			s.mu.Unlock()
@@ -392,7 +393,7 @@ func (s *winStream) run(ready chan<- error) {
 				return
 			}
 			key = true
-			rate = c.enc.bitRate // 新的编码器按档位码率创建
+			rate, encFPS = c.enc.bitRate, c.fps // 新的编码器按档位码率与上限创建
 			continue
 		}
 		if changed {
@@ -452,7 +453,7 @@ func (s *winStream) run(ready chan<- error) {
 					return
 				}
 				key = true
-				rate = c.enc.bitRate
+				rate, encFPS = c.enc.bitRate, c.fps
 			}
 		}
 	}
@@ -555,6 +556,9 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), curs
 	c.w, c.h = int(dd.Width), int(dd.Height)
 	c.ow, c.oh, c.bitRate = encodeSize(cfg.Quality, c.w, c.h)
 	c.fps = cmp.Or(cfg.FPS, maxFPS)
+	if dd.RefreshDen > 0 {
+		c.fps = refreshCap(c.fps, float64(dd.RefreshNum)/float64(dd.RefreshDen))
+	}
 	if c.ow == 0 || c.oh == 0 {
 		return fmt.Errorf("desktop: bad display size %dx%d", c.w, c.h)
 	}

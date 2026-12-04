@@ -91,6 +91,15 @@ func fpsCap(high bool, w, h int) int {
 	return maxFPS
 }
 
+// refreshCap 把帧率上限截到显示器的刷新率 hz（59.94 之类四舍五入；取不到时 hz ≤ 0，不截）：
+// 采集不会超过刷新率，编码器的帧率、GOP 与“约一帧”的缓冲都应按实际能出的帧率算。
+func refreshCap(limit int, hz float64) int {
+	if hz <= 0 {
+		return limit
+	}
+	return max(min(limit, int(math.Round(hz))), 1)
+}
+
 // H.264 NALU 类型。
 const (
 	nalIDR = 5
