@@ -82,9 +82,11 @@ func (MouseButton) EnumDescriptor() ([]byte, []int) {
 type PointerMove struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 每条通道从 1 开始递增；Host 丢弃不比已收到的更新的消息（通道无序）。
-	Seq           uint32  `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`
-	X             float32 `protobuf:"fixed32,2,opt,name=x,proto3" json:"x,omitempty"`
-	Y             float32 `protobuf:"fixed32,3,opt,name=y,proto3" json:"y,omitempty"`
+	Seq uint32  `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`
+	X   float32 `protobuf:"fixed32,2,opt,name=x,proto3" json:"x,omitempty"`
+	Y   float32 `protobuf:"fixed32,3,opt,name=y,proto3" json:"y,omitempty"`
+	// 相对移动（网页锁定了鼠标，Pointer Lock）：忽略 x、y，按 rel 移动。
+	Rel           *RelativeMotion `protobuf:"bytes,4,opt,name=rel,proto3" json:"rel,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -140,6 +142,80 @@ func (x *PointerMove) GetY() float32 {
 	return 0
 }
 
+func (x *PointerMove) GetRel() *RelativeMotion {
+	if x != nil {
+		return x.Rel
+	}
+	return nil
+}
+
+// 相对鼠标：网页锁定鼠标后，位移以累计值发送。cum_x、cum_y 是这条 pointer 通道打开以来所有相对位移之和
+// （浏览器 movementX / movementY 的累加，四舍五入为整数，向右、向下为正；按 int32 回绕）。
+// Host 记下已注入的累计值，注入“新累计 − 已注入累计”，所以丢一条消息不会丢移动；通道重新打开时两边都从 0 开始。
+// 单位与浏览器的 movementX 相同，Host 按 1:1 作为系统的相对鼠标移动注入。
+// 按键与滚轮也带上发送时的累计值：两条通道之间没有顺序，Host 先补上还没到的位移，再在光标当前位置按下。
+// seq 是发送时最近一条 PointerMove 的 seq（在 PointerMove 里就是它自己的 seq），累计值只随 PointerMove 变化；
+// Host 只接受 seq 比已注入的更新的累计值，不会因为晚到的消息往回移。
+type RelativeMotion struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Seq           uint32                 `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`
+	CumX          int32                  `protobuf:"zigzag32,2,opt,name=cum_x,json=cumX,proto3" json:"cum_x,omitempty"`
+	CumY          int32                  `protobuf:"zigzag32,3,opt,name=cum_y,json=cumY,proto3" json:"cum_y,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RelativeMotion) Reset() {
+	*x = RelativeMotion{}
+	mi := &file_portal_v1_input_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RelativeMotion) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RelativeMotion) ProtoMessage() {}
+
+func (x *RelativeMotion) ProtoReflect() protoreflect.Message {
+	mi := &file_portal_v1_input_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RelativeMotion.ProtoReflect.Descriptor instead.
+func (*RelativeMotion) Descriptor() ([]byte, []int) {
+	return file_portal_v1_input_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *RelativeMotion) GetSeq() uint32 {
+	if x != nil {
+		return x.Seq
+	}
+	return 0
+}
+
+func (x *RelativeMotion) GetCumX() int32 {
+	if x != nil {
+		return x.CumX
+	}
+	return 0
+}
+
+func (x *RelativeMotion) GetCumY() int32 {
+	if x != nil {
+		return x.CumY
+	}
+	return 0
+}
+
 type InputEvent struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Event:
@@ -156,7 +232,7 @@ type InputEvent struct {
 
 func (x *InputEvent) Reset() {
 	*x = InputEvent{}
-	mi := &file_portal_v1_input_proto_msgTypes[1]
+	mi := &file_portal_v1_input_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -168,7 +244,7 @@ func (x *InputEvent) String() string {
 func (*InputEvent) ProtoMessage() {}
 
 func (x *InputEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_portal_v1_input_proto_msgTypes[1]
+	mi := &file_portal_v1_input_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -181,7 +257,7 @@ func (x *InputEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InputEvent.ProtoReflect.Descriptor instead.
 func (*InputEvent) Descriptor() ([]byte, []int) {
-	return file_portal_v1_input_proto_rawDescGZIP(), []int{1}
+	return file_portal_v1_input_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *InputEvent) GetEvent() isInputEvent_Event {
@@ -284,7 +360,7 @@ type KeyEvent struct {
 
 func (x *KeyEvent) Reset() {
 	*x = KeyEvent{}
-	mi := &file_portal_v1_input_proto_msgTypes[2]
+	mi := &file_portal_v1_input_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -296,7 +372,7 @@ func (x *KeyEvent) String() string {
 func (*KeyEvent) ProtoMessage() {}
 
 func (x *KeyEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_portal_v1_input_proto_msgTypes[2]
+	mi := &file_portal_v1_input_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -309,7 +385,7 @@ func (x *KeyEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeyEvent.ProtoReflect.Descriptor instead.
 func (*KeyEvent) Descriptor() ([]byte, []int) {
-	return file_portal_v1_input_proto_rawDescGZIP(), []int{2}
+	return file_portal_v1_input_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *KeyEvent) GetCode() string {
@@ -335,18 +411,20 @@ func (x *KeyEvent) GetRepeat() bool {
 
 // 双击由 Host 按两次按下的间隔与距离识别。
 type MouseButtonEvent struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Button        MouseButton            `protobuf:"varint,1,opt,name=button,proto3,enum=portal.v1.MouseButton" json:"button,omitempty"`
-	Down          bool                   `protobuf:"varint,2,opt,name=down,proto3" json:"down,omitempty"`
-	X             float32                `protobuf:"fixed32,3,opt,name=x,proto3" json:"x,omitempty"`
-	Y             float32                `protobuf:"fixed32,4,opt,name=y,proto3" json:"y,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Button MouseButton            `protobuf:"varint,1,opt,name=button,proto3,enum=portal.v1.MouseButton" json:"button,omitempty"`
+	Down   bool                   `protobuf:"varint,2,opt,name=down,proto3" json:"down,omitempty"`
+	X      float32                `protobuf:"fixed32,3,opt,name=x,proto3" json:"x,omitempty"`
+	Y      float32                `protobuf:"fixed32,4,opt,name=y,proto3" json:"y,omitempty"`
+	// 锁定鼠标时设置：忽略 x、y，在光标当前位置按下（见 RelativeMotion）。
+	Rel           *RelativeMotion `protobuf:"bytes,5,opt,name=rel,proto3" json:"rel,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *MouseButtonEvent) Reset() {
 	*x = MouseButtonEvent{}
-	mi := &file_portal_v1_input_proto_msgTypes[3]
+	mi := &file_portal_v1_input_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -358,7 +436,7 @@ func (x *MouseButtonEvent) String() string {
 func (*MouseButtonEvent) ProtoMessage() {}
 
 func (x *MouseButtonEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_portal_v1_input_proto_msgTypes[3]
+	mi := &file_portal_v1_input_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -371,7 +449,7 @@ func (x *MouseButtonEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MouseButtonEvent.ProtoReflect.Descriptor instead.
 func (*MouseButtonEvent) Descriptor() ([]byte, []int) {
-	return file_portal_v1_input_proto_rawDescGZIP(), []int{3}
+	return file_portal_v1_input_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *MouseButtonEvent) GetButton() MouseButton {
@@ -402,20 +480,29 @@ func (x *MouseButtonEvent) GetY() float32 {
 	return 0
 }
 
+func (x *MouseButtonEvent) GetRel() *RelativeMotion {
+	if x != nil {
+		return x.Rel
+	}
+	return nil
+}
+
 // 滚动量为 CSS 像素，向右、向下为正（与 WheelEvent.deltaX / deltaY 相同）。
 type WheelEvent struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	X             float32                `protobuf:"fixed32,1,opt,name=x,proto3" json:"x,omitempty"`
-	Y             float32                `protobuf:"fixed32,2,opt,name=y,proto3" json:"y,omitempty"`
-	Dx            float32                `protobuf:"fixed32,3,opt,name=dx,proto3" json:"dx,omitempty"`
-	Dy            float32                `protobuf:"fixed32,4,opt,name=dy,proto3" json:"dy,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	X     float32                `protobuf:"fixed32,1,opt,name=x,proto3" json:"x,omitempty"`
+	Y     float32                `protobuf:"fixed32,2,opt,name=y,proto3" json:"y,omitempty"`
+	Dx    float32                `protobuf:"fixed32,3,opt,name=dx,proto3" json:"dx,omitempty"`
+	Dy    float32                `protobuf:"fixed32,4,opt,name=dy,proto3" json:"dy,omitempty"`
+	// 锁定鼠标时设置：忽略 x、y，在光标当前位置滚动（见 RelativeMotion）。
+	Rel           *RelativeMotion `protobuf:"bytes,5,opt,name=rel,proto3" json:"rel,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *WheelEvent) Reset() {
 	*x = WheelEvent{}
-	mi := &file_portal_v1_input_proto_msgTypes[4]
+	mi := &file_portal_v1_input_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -427,7 +514,7 @@ func (x *WheelEvent) String() string {
 func (*WheelEvent) ProtoMessage() {}
 
 func (x *WheelEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_portal_v1_input_proto_msgTypes[4]
+	mi := &file_portal_v1_input_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -440,7 +527,7 @@ func (x *WheelEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WheelEvent.ProtoReflect.Descriptor instead.
 func (*WheelEvent) Descriptor() ([]byte, []int) {
-	return file_portal_v1_input_proto_rawDescGZIP(), []int{4}
+	return file_portal_v1_input_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *WheelEvent) GetX() float32 {
@@ -471,6 +558,13 @@ func (x *WheelEvent) GetDy() float32 {
 	return 0
 }
 
+func (x *WheelEvent) GetRel() *RelativeMotion {
+	if x != nil {
+		return x.Rel
+	}
+	return nil
+}
+
 // 输入法组合完成后的文本，直接作为字符输入，不经过键码映射。
 type TextInput struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -481,7 +575,7 @@ type TextInput struct {
 
 func (x *TextInput) Reset() {
 	*x = TextInput{}
-	mi := &file_portal_v1_input_proto_msgTypes[5]
+	mi := &file_portal_v1_input_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -493,7 +587,7 @@ func (x *TextInput) String() string {
 func (*TextInput) ProtoMessage() {}
 
 func (x *TextInput) ProtoReflect() protoreflect.Message {
-	mi := &file_portal_v1_input_proto_msgTypes[5]
+	mi := &file_portal_v1_input_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -506,7 +600,7 @@ func (x *TextInput) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TextInput.ProtoReflect.Descriptor instead.
 func (*TextInput) Descriptor() ([]byte, []int) {
-	return file_portal_v1_input_proto_rawDescGZIP(), []int{5}
+	return file_portal_v1_input_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *TextInput) GetText() string {
@@ -525,7 +619,7 @@ type ReleaseAll struct {
 
 func (x *ReleaseAll) Reset() {
 	*x = ReleaseAll{}
-	mi := &file_portal_v1_input_proto_msgTypes[6]
+	mi := &file_portal_v1_input_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -537,7 +631,7 @@ func (x *ReleaseAll) String() string {
 func (*ReleaseAll) ProtoMessage() {}
 
 func (x *ReleaseAll) ProtoReflect() protoreflect.Message {
-	mi := &file_portal_v1_input_proto_msgTypes[6]
+	mi := &file_portal_v1_input_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -550,18 +644,23 @@ func (x *ReleaseAll) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseAll.ProtoReflect.Descriptor instead.
 func (*ReleaseAll) Descriptor() ([]byte, []int) {
-	return file_portal_v1_input_proto_rawDescGZIP(), []int{6}
+	return file_portal_v1_input_proto_rawDescGZIP(), []int{7}
 }
 
 var File_portal_v1_input_proto protoreflect.FileDescriptor
 
 const file_portal_v1_input_proto_rawDesc = "" +
 	"\n" +
-	"\x15portal/v1/input.proto\x12\tportal.v1\";\n" +
+	"\x15portal/v1/input.proto\x12\tportal.v1\"h\n" +
 	"\vPointerMove\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\rR\x03seq\x12\f\n" +
 	"\x01x\x18\x02 \x01(\x02R\x01x\x12\f\n" +
-	"\x01y\x18\x03 \x01(\x02R\x01y\"\x8a\x02\n" +
+	"\x01y\x18\x03 \x01(\x02R\x01y\x12+\n" +
+	"\x03rel\x18\x04 \x01(\v2\x19.portal.v1.RelativeMotionR\x03rel\"L\n" +
+	"\x0eRelativeMotion\x12\x10\n" +
+	"\x03seq\x18\x01 \x01(\rR\x03seq\x12\x13\n" +
+	"\x05cum_x\x18\x02 \x01(\x11R\x04cumX\x12\x13\n" +
+	"\x05cum_y\x18\x03 \x01(\x11R\x04cumY\"\x8a\x02\n" +
 	"\n" +
 	"InputEvent\x12'\n" +
 	"\x03key\x18\x01 \x01(\v2\x13.portal.v1.KeyEventH\x00R\x03key\x125\n" +
@@ -574,18 +673,20 @@ const file_portal_v1_input_proto_rawDesc = "" +
 	"\bKeyEvent\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\tR\x04code\x12\x12\n" +
 	"\x04down\x18\x02 \x01(\bR\x04down\x12\x16\n" +
-	"\x06repeat\x18\x03 \x01(\bR\x06repeat\"r\n" +
+	"\x06repeat\x18\x03 \x01(\bR\x06repeat\"\x9f\x01\n" +
 	"\x10MouseButtonEvent\x12.\n" +
 	"\x06button\x18\x01 \x01(\x0e2\x16.portal.v1.MouseButtonR\x06button\x12\x12\n" +
 	"\x04down\x18\x02 \x01(\bR\x04down\x12\f\n" +
 	"\x01x\x18\x03 \x01(\x02R\x01x\x12\f\n" +
-	"\x01y\x18\x04 \x01(\x02R\x01y\"H\n" +
+	"\x01y\x18\x04 \x01(\x02R\x01y\x12+\n" +
+	"\x03rel\x18\x05 \x01(\v2\x19.portal.v1.RelativeMotionR\x03rel\"u\n" +
 	"\n" +
 	"WheelEvent\x12\f\n" +
 	"\x01x\x18\x01 \x01(\x02R\x01x\x12\f\n" +
 	"\x01y\x18\x02 \x01(\x02R\x01y\x12\x0e\n" +
 	"\x02dx\x18\x03 \x01(\x02R\x02dx\x12\x0e\n" +
-	"\x02dy\x18\x04 \x01(\x02R\x02dy\"\x1f\n" +
+	"\x02dy\x18\x04 \x01(\x02R\x02dy\x12+\n" +
+	"\x03rel\x18\x05 \x01(\v2\x19.portal.v1.RelativeMotionR\x03rel\"\x1f\n" +
 	"\tTextInput\x12\x12\n" +
 	"\x04text\x18\x01 \x01(\tR\x04text\"\f\n" +
 	"\n" +
@@ -614,29 +715,33 @@ func file_portal_v1_input_proto_rawDescGZIP() []byte {
 }
 
 var file_portal_v1_input_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_portal_v1_input_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_portal_v1_input_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_portal_v1_input_proto_goTypes = []any{
 	(MouseButton)(0),         // 0: portal.v1.MouseButton
 	(*PointerMove)(nil),      // 1: portal.v1.PointerMove
-	(*InputEvent)(nil),       // 2: portal.v1.InputEvent
-	(*KeyEvent)(nil),         // 3: portal.v1.KeyEvent
-	(*MouseButtonEvent)(nil), // 4: portal.v1.MouseButtonEvent
-	(*WheelEvent)(nil),       // 5: portal.v1.WheelEvent
-	(*TextInput)(nil),        // 6: portal.v1.TextInput
-	(*ReleaseAll)(nil),       // 7: portal.v1.ReleaseAll
+	(*RelativeMotion)(nil),   // 2: portal.v1.RelativeMotion
+	(*InputEvent)(nil),       // 3: portal.v1.InputEvent
+	(*KeyEvent)(nil),         // 4: portal.v1.KeyEvent
+	(*MouseButtonEvent)(nil), // 5: portal.v1.MouseButtonEvent
+	(*WheelEvent)(nil),       // 6: portal.v1.WheelEvent
+	(*TextInput)(nil),        // 7: portal.v1.TextInput
+	(*ReleaseAll)(nil),       // 8: portal.v1.ReleaseAll
 }
 var file_portal_v1_input_proto_depIdxs = []int32{
-	3, // 0: portal.v1.InputEvent.key:type_name -> portal.v1.KeyEvent
-	4, // 1: portal.v1.InputEvent.button:type_name -> portal.v1.MouseButtonEvent
-	5, // 2: portal.v1.InputEvent.wheel:type_name -> portal.v1.WheelEvent
-	6, // 3: portal.v1.InputEvent.text:type_name -> portal.v1.TextInput
-	7, // 4: portal.v1.InputEvent.release_all:type_name -> portal.v1.ReleaseAll
-	0, // 5: portal.v1.MouseButtonEvent.button:type_name -> portal.v1.MouseButton
-	6, // [6:6] is the sub-list for method output_type
-	6, // [6:6] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	2, // 0: portal.v1.PointerMove.rel:type_name -> portal.v1.RelativeMotion
+	4, // 1: portal.v1.InputEvent.key:type_name -> portal.v1.KeyEvent
+	5, // 2: portal.v1.InputEvent.button:type_name -> portal.v1.MouseButtonEvent
+	6, // 3: portal.v1.InputEvent.wheel:type_name -> portal.v1.WheelEvent
+	7, // 4: portal.v1.InputEvent.text:type_name -> portal.v1.TextInput
+	8, // 5: portal.v1.InputEvent.release_all:type_name -> portal.v1.ReleaseAll
+	0, // 6: portal.v1.MouseButtonEvent.button:type_name -> portal.v1.MouseButton
+	2, // 7: portal.v1.MouseButtonEvent.rel:type_name -> portal.v1.RelativeMotion
+	2, // 8: portal.v1.WheelEvent.rel:type_name -> portal.v1.RelativeMotion
+	9, // [9:9] is the sub-list for method output_type
+	9, // [9:9] is the sub-list for method input_type
+	9, // [9:9] is the sub-list for extension type_name
+	9, // [9:9] is the sub-list for extension extendee
+	0, // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_portal_v1_input_proto_init() }
@@ -644,7 +749,7 @@ func file_portal_v1_input_proto_init() {
 	if File_portal_v1_input_proto != nil {
 		return
 	}
-	file_portal_v1_input_proto_msgTypes[1].OneofWrappers = []any{
+	file_portal_v1_input_proto_msgTypes[2].OneofWrappers = []any{
 		(*InputEvent_Key)(nil),
 		(*InputEvent_Button)(nil),
 		(*InputEvent_Wheel)(nil),
@@ -657,7 +762,7 @@ func file_portal_v1_input_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_portal_v1_input_proto_rawDesc), len(file_portal_v1_input_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   7,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

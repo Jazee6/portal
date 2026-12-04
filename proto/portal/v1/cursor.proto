@@ -18,4 +18,7 @@ message CursorUpdate {
   bool visible = 5;
   // CursorShape.id；0 表示还没有形状。
   uint32 shape_id = 6;
+  // 光标在这个显示器上，但被隐藏（如游戏捕获了鼠标）。visible 为假而 hidden 也为假，表示光标在别的显示器上。
+  // 网页据此提示锁定鼠标（相对鼠标，见 input.proto 的 RelativeMotion）。
+  bool hidden = 7;
 }

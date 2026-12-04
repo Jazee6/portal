@@ -3,7 +3,7 @@ syntax = "proto3";
 package portal.v1;
 
 // Desktop 输入：由 Controller 在成为 Driver 后打开两条 DataChannel，不再是 Driver 时关闭。
-//   - `pointer`（无序、maxRetransmits=0）：PointerMove，丢包无害。
+//   - `pointer`（无序、maxRetransmits=0）：PointerMove，丢包无害（相对移动带累计值，丢一条不丢移动）。
 //   - `input`（可靠、有序）：InputEvent。按键、鼠标按键与滚轮都带绝对坐标，不依赖 `pointer` 的顺序。
 // 只有 Full 等级能打开这两条通道；Host 只注入当前 Driver 的输入，其余静默丢弃。
 // 坐标是相对该 Controller 正在观看的显示器（WatchDisplay）的归一化值 [0,1]，(0,0) 为左上角；
@@ -15,6 +15,21 @@ message PointerMove {
   uint32 seq = 1;
   float x = 2;
   float y = 3;
+  // 相对移动（网页锁定了鼠标，Pointer Lock）：忽略 x、y，按 rel 移动。
+  RelativeMotion rel = 4;
+}
+
+// 相对鼠标：网页锁定鼠标后，位移以累计值发送。cum_x、cum_y 是这条 pointer 通道打开以来所有相对位移之和
+// （浏览器 movementX / movementY 的累加，四舍五入为整数，向右、向下为正；按 int32 回绕）。
+// Host 记下已注入的累计值，注入“新累计 − 已注入累计”，所以丢一条消息不会丢移动；通道重新打开时两边都从 0 开始。
+// 单位与浏览器的 movementX 相同，Host 按 1:1 作为系统的相对鼠标移动注入。
+// 按键与滚轮也带上发送时的累计值：两条通道之间没有顺序，Host 先补上还没到的位移，再在光标当前位置按下。
+// seq 是发送时最近一条 PointerMove 的 seq（在 PointerMove 里就是它自己的 seq），累计值只随 PointerMove 变化；
+// Host 只接受 seq 比已注入的更新的累计值，不会因为晚到的消息往回移。
+message RelativeMotion {
+  uint32 seq = 1;
+  sint32 cum_x = 2;
+  sint32 cum_y = 3;
 }
 
 message InputEvent {
@@ -51,6 +66,8 @@ message MouseButtonEvent {
   bool down = 2;
   float x = 3;
   float y = 4;
+  // 锁定鼠标时设置：忽略 x、y，在光标当前位置按下（见 RelativeMotion）。
+  RelativeMotion rel = 5;
 }
 
 // 滚动量为 CSS 像素，向右、向下为正（与 WheelEvent.deltaX / deltaY 相同）。
@@ -59,6 +76,8 @@ message WheelEvent {
   float y = 2;
   float dx = 3;
   float dy = 4;
+  // 锁定鼠标时设置：忽略 x、y，在光标当前位置滚动（见 RelativeMotion）。
+  RelativeMotion rel = 5;
 }
 
 // 输入法组合完成后的文本，直接作为字符输入，不经过键码映射。

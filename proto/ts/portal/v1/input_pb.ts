@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file portal/v1/input.proto.
  */
 export const file_portal_v1_input: GenFile = /*@__PURE__*/
-  fileDesc("ChVwb3J0YWwvdjEvaW5wdXQucHJvdG8SCXBvcnRhbC52MSIwCgtQb2ludGVyTW92ZRILCgNzZXEYASABKA0SCQoBeBgCIAEoAhIJCgF5GAMgASgCIuQBCgpJbnB1dEV2ZW50EiIKA2tleRgBIAEoCzITLnBvcnRhbC52MS5LZXlFdmVudEgAEi0KBmJ1dHRvbhgCIAEoCzIbLnBvcnRhbC52MS5Nb3VzZUJ1dHRvbkV2ZW50SAASJgoFd2hlZWwYAyABKAsyFS5wb3J0YWwudjEuV2hlZWxFdmVudEgAEiQKBHRleHQYBCABKAsyFC5wb3J0YWwudjEuVGV4dElucHV0SAASLAoLcmVsZWFzZV9hbGwYBSABKAsyFS5wb3J0YWwudjEuUmVsZWFzZUFsbEgAQgcKBWV2ZW50IjYKCEtleUV2ZW50EgwKBGNvZGUYASABKAkSDAoEZG93bhgCIAEoCBIOCgZyZXBlYXQYAyABKAgiXgoQTW91c2VCdXR0b25FdmVudBImCgZidXR0b24YASABKA4yFi5wb3J0YWwudjEuTW91c2VCdXR0b24SDAoEZG93bhgCIAEoCBIJCgF4GAMgASgCEgkKAXkYBCABKAIiOgoKV2hlZWxFdmVudBIJCgF4GAEgASgCEgkKAXkYAiABKAISCgoCZHgYAyABKAISCgoCZHkYBCABKAIiGQoJVGV4dElucHV0EgwKBHRleHQYASABKAkiDAoKUmVsZWFzZUFsbCqkAQoLTW91c2VCdXR0b24SHAoYTU9VU0VfQlVUVE9OX1VOU1BFQ0lGSUVEEAASFQoRTU9VU0VfQlVUVE9OX0xFRlQQARIXChNNT1VTRV9CVVRUT05fTUlERExFEAISFgoSTU9VU0VfQlVUVE9OX1JJR0hUEAMSFQoRTU9VU0VfQlVUVE9OX0JBQ0sQBBIYChRNT1VTRV9CVVRUT05fRk9SV0FSRBAFQpkBCg1jb20ucG9ydGFsLnYxQgpJbnB1dFByb3RvUAFaN3BvcnRhbC52dWlraS5jb20vaG9zdC9pbnRlcm5hbC9wcm90by9wb3J0YWwvdjE7cG9ydGFsdjGiAgNQWFiqAglQb3J0YWwuVjHKAglQb3J0YWxcVjHiAhVQb3J0YWxcVjFcR1BCTWV0YWRhdGHqAgpQb3J0YWw6OlYxYgZwcm90bzM");
+  fileDesc("ChVwb3J0YWwvdjEvaW5wdXQucHJvdG8SCXBvcnRhbC52MSJYCgtQb2ludGVyTW92ZRILCgNzZXEYASABKA0SCQoBeBgCIAEoAhIJCgF5GAMgASgCEiYKA3JlbBgEIAEoCzIZLnBvcnRhbC52MS5SZWxhdGl2ZU1vdGlvbiI7Cg5SZWxhdGl2ZU1vdGlvbhILCgNzZXEYASABKA0SDQoFY3VtX3gYAiABKBESDQoFY3VtX3kYAyABKBEi5AEKCklucHV0RXZlbnQSIgoDa2V5GAEgASgLMhMucG9ydGFsLnYxLktleUV2ZW50SAASLQoGYnV0dG9uGAIgASgLMhsucG9ydGFsLnYxLk1vdXNlQnV0dG9uRXZlbnRIABImCgV3aGVlbBgDIAEoCzIVLnBvcnRhbC52MS5XaGVlbEV2ZW50SAASJAoEdGV4dBgEIAEoCzIULnBvcnRhbC52MS5UZXh0SW5wdXRIABIsCgtyZWxlYXNlX2FsbBgFIAEoCzIVLnBvcnRhbC52MS5SZWxlYXNlQWxsSABCBwoFZXZlbnQiNgoIS2V5RXZlbnQSDAoEY29kZRgBIAEoCRIMCgRkb3duGAIgASgIEg4KBnJlcGVhdBgDIAEoCCKGAQoQTW91c2VCdXR0b25FdmVudBImCgZidXR0b24YASABKA4yFi5wb3J0YWwudjEuTW91c2VCdXR0b24SDAoEZG93bhgCIAEoCBIJCgF4GAMgASgCEgkKAXkYBCABKAISJgoDcmVsGAUgASgLMhkucG9ydGFsLnYxLlJlbGF0aXZlTW90aW9uImIKCldoZWVsRXZlbnQSCQoBeBgBIAEoAhIJCgF5GAIgASgCEgoKAmR4GAMgASgCEgoKAmR5GAQgASgCEiYKA3JlbBgFIAEoCzIZLnBvcnRhbC52MS5SZWxhdGl2ZU1vdGlvbiIZCglUZXh0SW5wdXQSDAoEdGV4dBgBIAEoCSIMCgpSZWxlYXNlQWxsKqQBCgtNb3VzZUJ1dHRvbhIcChhNT1VTRV9CVVRUT05fVU5TUEVDSUZJRUQQABIVChFNT1VTRV9CVVRUT05fTEVGVBABEhcKE01PVVNFX0JVVFRPTl9NSURETEUQAhIWChJNT1VTRV9CVVRUT05fUklHSFQQAxIVChFNT1VTRV9CVVRUT05fQkFDSxAEEhgKFE1PVVNFX0JVVFRPTl9GT1JXQVJEEAVCmQEKDWNvbS5wb3J0YWwudjFCCklucHV0UHJvdG9QAVo3cG9ydGFsLnZ1aWtpLmNvbS9ob3N0L2ludGVybmFsL3Byb3RvL3BvcnRhbC92MTtwb3J0YWx2MaICA1BYWKoCCVBvcnRhbC5WMcoCCVBvcnRhbFxWMeICFVBvcnRhbFxWMVxHUEJNZXRhZGF0YeoCClBvcnRhbDo6VjFiBnByb3RvMw");
 
 /**
  * @generated from message portal.v1.PointerMove
@@ -32,6 +32,13 @@ export type PointerMove = Message<"portal.v1.PointerMove"> & {
    * @generated from field: float y = 3;
    */
   y: number;
+
+  /**
+   * 相对移动（网页锁定了鼠标，Pointer Lock）：忽略 x、y，按 rel 移动。
+   *
+   * @generated from field: portal.v1.RelativeMotion rel = 4;
+   */
+  rel?: RelativeMotion | undefined;
 };
 
 /**
@@ -40,6 +47,41 @@ export type PointerMove = Message<"portal.v1.PointerMove"> & {
  */
 export const PointerMoveSchema: GenMessage<PointerMove> = /*@__PURE__*/
   messageDesc(file_portal_v1_input, 0);
+
+/**
+ * 相对鼠标：网页锁定鼠标后，位移以累计值发送。cum_x、cum_y 是这条 pointer 通道打开以来所有相对位移之和
+ * （浏览器 movementX / movementY 的累加，四舍五入为整数，向右、向下为正；按 int32 回绕）。
+ * Host 记下已注入的累计值，注入“新累计 − 已注入累计”，所以丢一条消息不会丢移动；通道重新打开时两边都从 0 开始。
+ * 单位与浏览器的 movementX 相同，Host 按 1:1 作为系统的相对鼠标移动注入。
+ * 按键与滚轮也带上发送时的累计值：两条通道之间没有顺序，Host 先补上还没到的位移，再在光标当前位置按下。
+ * seq 是发送时最近一条 PointerMove 的 seq（在 PointerMove 里就是它自己的 seq），累计值只随 PointerMove 变化；
+ * Host 只接受 seq 比已注入的更新的累计值，不会因为晚到的消息往回移。
+ *
+ * @generated from message portal.v1.RelativeMotion
+ */
+export type RelativeMotion = Message<"portal.v1.RelativeMotion"> & {
+  /**
+   * @generated from field: uint32 seq = 1;
+   */
+  seq: number;
+
+  /**
+   * @generated from field: sint32 cum_x = 2;
+   */
+  cumX: number;
+
+  /**
+   * @generated from field: sint32 cum_y = 3;
+   */
+  cumY: number;
+};
+
+/**
+ * Describes the message portal.v1.RelativeMotion.
+ * Use `create(RelativeMotionSchema)` to create a new message.
+ */
+export const RelativeMotionSchema: GenMessage<RelativeMotion> = /*@__PURE__*/
+  messageDesc(file_portal_v1_input, 1);
 
 /**
  * @generated from message portal.v1.InputEvent
@@ -86,7 +128,7 @@ export type InputEvent = Message<"portal.v1.InputEvent"> & {
  * Use `create(InputEventSchema)` to create a new message.
  */
 export const InputEventSchema: GenMessage<InputEvent> = /*@__PURE__*/
-  messageDesc(file_portal_v1_input, 1);
+  messageDesc(file_portal_v1_input, 2);
 
 /**
  * 物理键，code 为 KeyboardEvent.code（如 "KeyA"、"ShiftLeft"）；Host 不认识的 code 被忽略。
@@ -118,7 +160,7 @@ export type KeyEvent = Message<"portal.v1.KeyEvent"> & {
  * Use `create(KeyEventSchema)` to create a new message.
  */
 export const KeyEventSchema: GenMessage<KeyEvent> = /*@__PURE__*/
-  messageDesc(file_portal_v1_input, 2);
+  messageDesc(file_portal_v1_input, 3);
 
 /**
  * 双击由 Host 按两次按下的间隔与距离识别。
@@ -145,6 +187,13 @@ export type MouseButtonEvent = Message<"portal.v1.MouseButtonEvent"> & {
    * @generated from field: float y = 4;
    */
   y: number;
+
+  /**
+   * 锁定鼠标时设置：忽略 x、y，在光标当前位置按下（见 RelativeMotion）。
+   *
+   * @generated from field: portal.v1.RelativeMotion rel = 5;
+   */
+  rel?: RelativeMotion | undefined;
 };
 
 /**
@@ -152,7 +201,7 @@ export type MouseButtonEvent = Message<"portal.v1.MouseButtonEvent"> & {
  * Use `create(MouseButtonEventSchema)` to create a new message.
  */
 export const MouseButtonEventSchema: GenMessage<MouseButtonEvent> = /*@__PURE__*/
-  messageDesc(file_portal_v1_input, 3);
+  messageDesc(file_portal_v1_input, 4);
 
 /**
  * 滚动量为 CSS 像素，向右、向下为正（与 WheelEvent.deltaX / deltaY 相同）。
@@ -179,6 +228,13 @@ export type WheelEvent = Message<"portal.v1.WheelEvent"> & {
    * @generated from field: float dy = 4;
    */
   dy: number;
+
+  /**
+   * 锁定鼠标时设置：忽略 x、y，在光标当前位置滚动（见 RelativeMotion）。
+   *
+   * @generated from field: portal.v1.RelativeMotion rel = 5;
+   */
+  rel?: RelativeMotion | undefined;
 };
 
 /**
@@ -186,7 +242,7 @@ export type WheelEvent = Message<"portal.v1.WheelEvent"> & {
  * Use `create(WheelEventSchema)` to create a new message.
  */
 export const WheelEventSchema: GenMessage<WheelEvent> = /*@__PURE__*/
-  messageDesc(file_portal_v1_input, 4);
+  messageDesc(file_portal_v1_input, 5);
 
 /**
  * 输入法组合完成后的文本，直接作为字符输入，不经过键码映射。
@@ -205,7 +261,7 @@ export type TextInput = Message<"portal.v1.TextInput"> & {
  * Use `create(TextInputSchema)` to create a new message.
  */
 export const TextInputSchema: GenMessage<TextInput> = /*@__PURE__*/
-  messageDesc(file_portal_v1_input, 5);
+  messageDesc(file_portal_v1_input, 6);
 
 /**
  * 释放所有按下的键和鼠标按键（页面失焦、切到后台时发送）。
@@ -220,7 +276,7 @@ export type ReleaseAll = Message<"portal.v1.ReleaseAll"> & {
  * Use `create(ReleaseAllSchema)` to create a new message.
  */
 export const ReleaseAllSchema: GenMessage<ReleaseAll> = /*@__PURE__*/
-  messageDesc(file_portal_v1_input, 6);
+  messageDesc(file_portal_v1_input, 7);
 
 /**
  * @generated from enum portal.v1.MouseButton

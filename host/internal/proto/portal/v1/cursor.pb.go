@@ -31,7 +31,10 @@ type CursorUpdate struct {
 	Y       float32 `protobuf:"fixed32,4,opt,name=y,proto3" json:"y,omitempty"`
 	Visible bool    `protobuf:"varint,5,opt,name=visible,proto3" json:"visible,omitempty"`
 	// CursorShape.id；0 表示还没有形状。
-	ShapeId       uint32 `protobuf:"varint,6,opt,name=shape_id,json=shapeId,proto3" json:"shape_id,omitempty"`
+	ShapeId uint32 `protobuf:"varint,6,opt,name=shape_id,json=shapeId,proto3" json:"shape_id,omitempty"`
+	// 光标在这个显示器上，但被隐藏（如游戏捕获了鼠标）。visible 为假而 hidden 也为假，表示光标在别的显示器上。
+	// 网页据此提示锁定鼠标（相对鼠标，见 input.proto 的 RelativeMotion）。
+	Hidden        bool `protobuf:"varint,7,opt,name=hidden,proto3" json:"hidden,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -108,11 +111,18 @@ func (x *CursorUpdate) GetShapeId() uint32 {
 	return 0
 }
 
+func (x *CursorUpdate) GetHidden() bool {
+	if x != nil {
+		return x.Hidden
+	}
+	return false
+}
+
 var File_portal_v1_cursor_proto protoreflect.FileDescriptor
 
 const file_portal_v1_cursor_proto_rawDesc = "" +
 	"\n" +
-	"\x16portal/v1/cursor.proto\x12\tportal.v1\"\x90\x01\n" +
+	"\x16portal/v1/cursor.proto\x12\tportal.v1\"\xa8\x01\n" +
 	"\fCursorUpdate\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\rR\x03seq\x12\x1d\n" +
 	"\n" +
@@ -120,7 +130,8 @@ const file_portal_v1_cursor_proto_rawDesc = "" +
 	"\x01x\x18\x03 \x01(\x02R\x01x\x12\f\n" +
 	"\x01y\x18\x04 \x01(\x02R\x01y\x12\x18\n" +
 	"\avisible\x18\x05 \x01(\bR\avisible\x12\x19\n" +
-	"\bshape_id\x18\x06 \x01(\rR\ashapeIdB\x9a\x01\n" +
+	"\bshape_id\x18\x06 \x01(\rR\ashapeId\x12\x16\n" +
+	"\x06hidden\x18\a \x01(\bR\x06hiddenB\x9a\x01\n" +
 	"\rcom.portal.v1B\vCursorProtoP\x01Z7portal.vuiki.com/host/internal/proto/portal/v1;portalv1\xa2\x02\x03PXX\xaa\x02\tPortal.V1\xca\x02\tPortal\\V1\xe2\x02\x15Portal\\V1\\GPBMetadata\xea\x02\n" +
 	"Portal::V1b\x06proto3"
 

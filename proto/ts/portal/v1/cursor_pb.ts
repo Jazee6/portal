@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file portal/v1/cursor.proto.
  */
 export const file_portal_v1_cursor: GenFile = /*@__PURE__*/
-  fileDesc("ChZwb3J0YWwvdjEvY3Vyc29yLnByb3RvEglwb3J0YWwudjEiaAoMQ3Vyc29yVXBkYXRlEgsKA3NlcRgBIAEoDRISCgpkaXNwbGF5X2lkGAIgASgJEgkKAXgYAyABKAISCQoBeRgEIAEoAhIPCgd2aXNpYmxlGAUgASgIEhAKCHNoYXBlX2lkGAYgASgNQpoBCg1jb20ucG9ydGFsLnYxQgtDdXJzb3JQcm90b1ABWjdwb3J0YWwudnVpa2kuY29tL2hvc3QvaW50ZXJuYWwvcHJvdG8vcG9ydGFsL3YxO3BvcnRhbHYxogIDUFhYqgIJUG9ydGFsLlYxygIJUG9ydGFsXFYx4gIVUG9ydGFsXFYxXEdQQk1ldGFkYXRh6gIKUG9ydGFsOjpWMWIGcHJvdG8z");
+  fileDesc("ChZwb3J0YWwvdjEvY3Vyc29yLnByb3RvEglwb3J0YWwudjEieAoMQ3Vyc29yVXBkYXRlEgsKA3NlcRgBIAEoDRISCgpkaXNwbGF5X2lkGAIgASgJEgkKAXgYAyABKAISCQoBeRgEIAEoAhIPCgd2aXNpYmxlGAUgASgIEhAKCHNoYXBlX2lkGAYgASgNEg4KBmhpZGRlbhgHIAEoCEKaAQoNY29tLnBvcnRhbC52MUILQ3Vyc29yUHJvdG9QAVo3cG9ydGFsLnZ1aWtpLmNvbS9ob3N0L2ludGVybmFsL3Byb3RvL3BvcnRhbC92MTtwb3J0YWx2MaICA1BYWKoCCVBvcnRhbC5WMcoCCVBvcnRhbFxWMeICFVBvcnRhbFxWMVxHUEJNZXRhZGF0YeoCClBvcnRhbDo6VjFiBnByb3RvMw");
 
 /**
  * @generated from message portal.v1.CursorUpdate
@@ -51,6 +51,14 @@ export type CursorUpdate = Message<"portal.v1.CursorUpdate"> & {
    * @generated from field: uint32 shape_id = 6;
    */
   shapeId: number;
+
+  /**
+   * 光标在这个显示器上，但被隐藏（如游戏捕获了鼠标）。visible 为假而 hidden 也为假，表示光标在别的显示器上。
+   * 网页据此提示锁定鼠标（相对鼠标，见 input.proto 的 RelativeMotion）。
+   *
+   * @generated from field: bool hidden = 7;
+   */
+  hidden: boolean;
 };
 
 /**
