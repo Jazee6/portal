@@ -1572,6 +1572,7 @@ function QualityControls({
                   ))}
                   <DropdownMenuRadioItem
                     value="custom"
+                    closeOnClick
                     onClick={() => setPanel(true)}
                   >
                     {m.desktop_mode_custom()}
