@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file portal/v1/control.proto.
  */
 export const file_portal_v1_control: GenFile = /*@__PURE__*/
-  fileDesc("Chdwb3J0YWwvdjEvY29udHJvbC5wcm90bxIJcG9ydGFsLnYxIoMFCg5Db250cm9sUmVxdWVzdBIKCgJpZBgBIAEoDRI7ChNsaXN0X3NoZWxsX3Nlc3Npb25zGAIgASgLMhwucG9ydGFsLnYxLkxpc3RTaGVsbFNlc3Npb25zSAASPQoUY3JlYXRlX3NoZWxsX3Nlc3Npb24YAyABKAsyHS5wb3J0YWwudjEuQ3JlYXRlU2hlbGxTZXNzaW9uSAASNwoRZW5kX3NoZWxsX3Nlc3Npb24YBCABKAsyGi5wb3J0YWwudjEuRW5kU2hlbGxTZXNzaW9uSAASPQoUcmVzaXplX3NoZWxsX3Nlc3Npb24YBSABKAsyHS5wb3J0YWwudjEuUmVzaXplU2hlbGxTZXNzaW9uSAASMAoNbGlzdF9kaXNwbGF5cxgGIAEoCzIXLnBvcnRhbC52MS5MaXN0RGlzcGxheXNIABIwCg13YXRjaF9kaXNwbGF5GAcgASgLMhcucG9ydGFsLnYxLldhdGNoRGlzcGxheUgAEjIKDnJlcXVlc3RfZHJpdmVyGAggASgLMhgucG9ydGFsLnYxLlJlcXVlc3REcml2ZXJIABIyCg5yZWxlYXNlX2RyaXZlchgJIAEoCzIYLnBvcnRhbC52MS5SZWxlYXNlRHJpdmVySAASLAoLc2V0X3F1YWxpdHkYCiABKAsyFS5wb3J0YWwudjEuU2V0UXVhbGl0eUgAEjUKEHNldF92aWRlb19jb2RlY3MYCyABKAsyGS5wb3J0YWwudjEuU2V0VmlkZW9Db2RlY3NIABI1ChBnZXRfdmlkZW9fdGltaW5nGAwgASgLMhkucG9ydGFsLnYxLkdldFZpZGVvVGltaW5nSABCCQoHcmVxdWVzdCJ5ChJDb250cm9sSG9zdE1lc3NhZ2USLgoIcmVzcG9uc2UYASABKAsyGi5wb3J0YWwudjEuQ29udHJvbFJlc3BvbnNlSAASKAoFZXZlbnQYAiABKAsyFy5wb3J0YWwudjEuQ29udHJvbEV2ZW50SABCCQoHbWVzc2FnZSKuAgoPQ29udHJvbFJlc3BvbnNlEgoKAmlkGAEgASgNEiEKBWVycm9yGAIgASgLMhAucG9ydGFsLnYxLkVycm9ySAASHQoDYWNrGAMgASgLMg4ucG9ydGFsLnYxLkFja0gAEjUKDnNoZWxsX3Nlc3Npb25zGAQgASgLMhsucG9ydGFsLnYxLlNoZWxsU2Vzc2lvbkxpc3RIABIwCg1zaGVsbF9zZXNzaW9uGAUgASgLMhcucG9ydGFsLnYxLlNoZWxsU2Vzc2lvbkgAEioKCGRpc3BsYXlzGAYgASgLMhYucG9ydGFsLnYxLkRpc3BsYXlMaXN0SAASLgoMdmlkZW9fdGltaW5nGAcgASgLMhYucG9ydGFsLnYxLlZpZGVvVGltaW5nSABCCAoGcmVzdWx0ItoDCgxDb250cm9sRXZlbnQSPQoUYWNjZXNzX2xldmVsX2NoYW5nZWQYASABKAsyHS5wb3J0YWwudjEuQWNjZXNzTGV2ZWxDaGFuZ2VkSAASPQoWc2hlbGxfc2Vzc2lvbnNfY2hhbmdlZBgCIAEoCzIbLnBvcnRhbC52MS5TaGVsbFNlc3Npb25MaXN0SAASPQoUc2hlbGxfc2Vzc2lvbl9leGl0ZWQYAyABKAsyHS5wb3J0YWwudjEuU2hlbGxTZXNzaW9uRXhpdGVkSAASMgoQZGlzcGxheXNfY2hhbmdlZBgEIAEoCzIWLnBvcnRhbC52MS5EaXNwbGF5TGlzdEgAEjIKDmRyaXZlcl9jaGFuZ2VkGAUgASgLMhgucG9ydGFsLnYxLkRyaXZlckNoYW5nZWRIABI2ChBkcml2ZXJfcmVxdWVzdGVkGAYgASgLMhoucG9ydGFsLnYxLkRyaXZlclJlcXVlc3RlZEgAEjQKD3F1YWxpdHlfY2hhbmdlZBgHIAEoCzIZLnBvcnRhbC52MS5RdWFsaXR5Q2hhbmdlZEgAEi4KDGN1cnNvcl9zaGFwZRgIIAEoCzIWLnBvcnRhbC52MS5DdXJzb3JTaGFwZUgAQgcKBWV2ZW50IkIKEkFjY2Vzc0xldmVsQ2hhbmdlZBIsCgxhY2Nlc3NfbGV2ZWwYASABKA4yFi5wb3J0YWwudjEuQWNjZXNzTGV2ZWwicwoMU2hlbGxTZXNzaW9uEgoKAmlkGAEgASgJEg0KBXNoZWxsGAIgASgJEhoKEmNyZWF0ZWRfYXRfdW5peF9tcxgDIAEoAxIMCgRjb2xzGAQgASgNEgwKBHJvd3MYBSABKA0SEAoIYXR0YWNoZWQYBiABKA0iPQoQU2hlbGxTZXNzaW9uTGlzdBIpCghzZXNzaW9ucxgBIAMoCzIXLnBvcnRhbC52MS5TaGVsbFNlc3Npb24iEwoRTGlzdFNoZWxsU2Vzc2lvbnMiMAoSQ3JlYXRlU2hlbGxTZXNzaW9uEgwKBGNvbHMYASABKA0SDAoEcm93cxgCIAEoDSIlCg9FbmRTaGVsbFNlc3Npb24SEgoKc2Vzc2lvbl9pZBgBIAEoCSJEChJSZXNpemVTaGVsbFNlc3Npb24SEgoKc2Vzc2lvbl9pZBgBIAEoCRIMCgRjb2xzGAIgASgNEgwKBHJvd3MYAyABKA0iOwoSU2hlbGxTZXNzaW9uRXhpdGVkEhIKCnNlc3Npb25faWQYASABKAkSEQoJZXhpdF9jb2RlGAIgASgFIlMKB0Rpc3BsYXkSCgoCaWQYASABKAkSDAoEbmFtZRgCIAEoCRINCgV3aWR0aBgDIAEoDRIOCgZoZWlnaHQYBCABKA0SDwoHcHJpbWFyeRgFIAEoCCIzCgtEaXNwbGF5TGlzdBIkCghkaXNwbGF5cxgBIAMoCzISLnBvcnRhbC52MS5EaXNwbGF5Ig4KDExpc3REaXNwbGF5cyIiCgxXYXRjaERpc3BsYXkSEgoKZGlzcGxheV9pZBgBIAEoCSIPCg1SZXF1ZXN0RHJpdmVyIikKDVJlbGVhc2VEcml2ZXISGAoQdG9fY29udHJvbGxlcl9pZBgBIAEoCSJ9Cg1Ecml2ZXJDaGFuZ2VkEgsKA3lvdRgBIAEoCBIbChNkcml2ZXJfZGlzcGxheV9uYW1lGAIgASgJEhIKCmhhc19kcml2ZXIYAyABKAgSEwoLaG9zdF9sb2NrZWQYBCABKAgSGQoRaW5wdXRfdW5hdmFpbGFibGUYBSABKAgiPgoPRHJpdmVyUmVxdWVzdGVkEhUKDWNvbnRyb2xsZXJfaWQYASABKAkSFAoMZGlzcGxheV9uYW1lGAIgASgJIjEKClNldFF1YWxpdHkSIwoHcXVhbGl0eRgBIAEoDjISLnBvcnRhbC52MS5RdWFsaXR5IjUKDlF1YWxpdHlDaGFuZ2VkEiMKB3F1YWxpdHkYASABKA4yEi5wb3J0YWwudjEuUXVhbGl0eSJjCgtDdXJzb3JTaGFwZRIKCgJpZBgBIAEoDRILCgNwbmcYAiABKAwSDQoFd2lkdGgYAyABKA0SDgoGaGVpZ2h0GAQgASgNEg0KBWhvdF94GAUgASgNEg0KBWhvdF95GAYgASgNIjcKDlNldFZpZGVvQ29kZWNzEiUKBmNvZGVjcxgBIAMoDjIVLnBvcnRhbC52MS5WaWRlb0NvZGVjIhAKDkdldFZpZGVvVGltaW5nIt0BCgtWaWRlb1RpbWluZxIUCgxob3N0X3RpbWVfdXMYASABKAMSEQoJaGFzX2Nsb2NrGAIgASgIEhUKDXJ0cF90aW1lc3RhbXAYAyABKA0SEwoLY2FwdHVyZWRfdXMYBCABKAMSJwoFcXVldWUYBSABKAsyGC5wb3J0YWwudjEuRHVyYXRpb25TdGF0cxIoCgZlbmNvZGUYBiABKAsyGC5wb3J0YWwudjEuRHVyYXRpb25TdGF0cxImCgRzZW5kGAcgASgLMhgucG9ydGFsLnYxLkR1cmF0aW9uU3RhdHMiPwoNRHVyYXRpb25TdGF0cxIOCgZwNTBfdXMYASABKA0SDgoGcDk1X3VzGAIgASgNEg4KBmZyYW1lcxgDIAEoDSpvCgdRdWFsaXR5EhcKE1FVQUxJVFlfVU5TUEVDSUZJRUQQABISCg5RVUFMSVRZX05BVElWRRABEhEKDVFVQUxJVFlfQ0xFQVIQAhISCg5RVUFMSVRZX1NNT09USBADEhAKDFFVQUxJVFlfQVVUTxAEKlQKClZpZGVvQ29kZWMSGwoXVklERU9fQ09ERUNfVU5TUEVDSUZJRUQQABIUChBWSURFT19DT0RFQ19IMjY0EAESEwoPVklERU9fQ09ERUNfQVYxEAJCmwEKDWNvbS5wb3J0YWwudjFCDENvbnRyb2xQcm90b1ABWjdwb3J0YWwudnVpa2kuY29tL2hvc3QvaW50ZXJuYWwvcHJvdG8vcG9ydGFsL3YxO3BvcnRhbHYxogIDUFhYqgIJUG9ydGFsLlYxygIJUG9ydGFsXFYx4gIVUG9ydGFsXFYxXEdQQk1ldGFkYXRh6gIKUG9ydGFsOjpWMWIGcHJvdG8z", [file_portal_v1_common]);
+  fileDesc("Chdwb3J0YWwvdjEvY29udHJvbC5wcm90bxIJcG9ydGFsLnYxIv0FCg5Db250cm9sUmVxdWVzdBIKCgJpZBgBIAEoDRI7ChNsaXN0X3NoZWxsX3Nlc3Npb25zGAIgASgLMhwucG9ydGFsLnYxLkxpc3RTaGVsbFNlc3Npb25zSAASPQoUY3JlYXRlX3NoZWxsX3Nlc3Npb24YAyABKAsyHS5wb3J0YWwudjEuQ3JlYXRlU2hlbGxTZXNzaW9uSAASNwoRZW5kX3NoZWxsX3Nlc3Npb24YBCABKAsyGi5wb3J0YWwudjEuRW5kU2hlbGxTZXNzaW9uSAASPQoUcmVzaXplX3NoZWxsX3Nlc3Npb24YBSABKAsyHS5wb3J0YWwudjEuUmVzaXplU2hlbGxTZXNzaW9uSAASMAoNbGlzdF9kaXNwbGF5cxgGIAEoCzIXLnBvcnRhbC52MS5MaXN0RGlzcGxheXNIABIwCg13YXRjaF9kaXNwbGF5GAcgASgLMhcucG9ydGFsLnYxLldhdGNoRGlzcGxheUgAEjIKDnJlcXVlc3RfZHJpdmVyGAggASgLMhgucG9ydGFsLnYxLlJlcXVlc3REcml2ZXJIABIyCg5yZWxlYXNlX2RyaXZlchgJIAEoCzIYLnBvcnRhbC52MS5SZWxlYXNlRHJpdmVySAASLAoLc2V0X3F1YWxpdHkYCiABKAsyFS5wb3J0YWwudjEuU2V0UXVhbGl0eUgAEjUKEHNldF92aWRlb19jb2RlY3MYCyABKAsyGS5wb3J0YWwudjEuU2V0VmlkZW9Db2RlY3NIABI1ChBnZXRfdmlkZW9fdGltaW5nGAwgASgLMhkucG9ydGFsLnYxLkdldFZpZGVvVGltaW5nSAASOwoTc2V0X3N0cmVhbV9zZXR0aW5ncxgNIAEoCzIcLnBvcnRhbC52MS5TZXRTdHJlYW1TZXR0aW5nc0gAEjsKE3NldF9yZWNlaXZlX29wdGlvbnMYDiABKAsyHC5wb3J0YWwudjEuU2V0UmVjZWl2ZU9wdGlvbnNIAEIJCgdyZXF1ZXN0InkKEkNvbnRyb2xIb3N0TWVzc2FnZRIuCghyZXNwb25zZRgBIAEoCzIaLnBvcnRhbC52MS5Db250cm9sUmVzcG9uc2VIABIoCgVldmVudBgCIAEoCzIXLnBvcnRhbC52MS5Db250cm9sRXZlbnRIAEIJCgdtZXNzYWdlIq4CCg9Db250cm9sUmVzcG9uc2USCgoCaWQYASABKA0SIQoFZXJyb3IYAiABKAsyEC5wb3J0YWwudjEuRXJyb3JIABIdCgNhY2sYAyABKAsyDi5wb3J0YWwudjEuQWNrSAASNQoOc2hlbGxfc2Vzc2lvbnMYBCABKAsyGy5wb3J0YWwudjEuU2hlbGxTZXNzaW9uTGlzdEgAEjAKDXNoZWxsX3Nlc3Npb24YBSABKAsyFy5wb3J0YWwudjEuU2hlbGxTZXNzaW9uSAASKgoIZGlzcGxheXMYBiABKAsyFi5wb3J0YWwudjEuRGlzcGxheUxpc3RIABIuCgx2aWRlb190aW1pbmcYByABKAsyFi5wb3J0YWwudjEuVmlkZW9UaW1pbmdIAEIICgZyZXN1bHQinwQKDENvbnRyb2xFdmVudBI9ChRhY2Nlc3NfbGV2ZWxfY2hhbmdlZBgBIAEoCzIdLnBvcnRhbC52MS5BY2Nlc3NMZXZlbENoYW5nZWRIABI9ChZzaGVsbF9zZXNzaW9uc19jaGFuZ2VkGAIgASgLMhsucG9ydGFsLnYxLlNoZWxsU2Vzc2lvbkxpc3RIABI9ChRzaGVsbF9zZXNzaW9uX2V4aXRlZBgDIAEoCzIdLnBvcnRhbC52MS5TaGVsbFNlc3Npb25FeGl0ZWRIABIyChBkaXNwbGF5c19jaGFuZ2VkGAQgASgLMhYucG9ydGFsLnYxLkRpc3BsYXlMaXN0SAASMgoOZHJpdmVyX2NoYW5nZWQYBSABKAsyGC5wb3J0YWwudjEuRHJpdmVyQ2hhbmdlZEgAEjYKEGRyaXZlcl9yZXF1ZXN0ZWQYBiABKAsyGi5wb3J0YWwudjEuRHJpdmVyUmVxdWVzdGVkSAASNAoPcXVhbGl0eV9jaGFuZ2VkGAcgASgLMhkucG9ydGFsLnYxLlF1YWxpdHlDaGFuZ2VkSAASLgoMY3Vyc29yX3NoYXBlGAggASgLMhYucG9ydGFsLnYxLkN1cnNvclNoYXBlSAASQwoXc3RyZWFtX3NldHRpbmdzX2NoYW5nZWQYCSABKAsyIC5wb3J0YWwudjEuU3RyZWFtU2V0dGluZ3NDaGFuZ2VkSABCBwoFZXZlbnQiQgoSQWNjZXNzTGV2ZWxDaGFuZ2VkEiwKDGFjY2Vzc19sZXZlbBgBIAEoDjIWLnBvcnRhbC52MS5BY2Nlc3NMZXZlbCJzCgxTaGVsbFNlc3Npb24SCgoCaWQYASABKAkSDQoFc2hlbGwYAiABKAkSGgoSY3JlYXRlZF9hdF91bml4X21zGAMgASgDEgwKBGNvbHMYBCABKA0SDAoEcm93cxgFIAEoDRIQCghhdHRhY2hlZBgGIAEoDSI9ChBTaGVsbFNlc3Npb25MaXN0EikKCHNlc3Npb25zGAEgAygLMhcucG9ydGFsLnYxLlNoZWxsU2Vzc2lvbiITChFMaXN0U2hlbGxTZXNzaW9ucyIwChJDcmVhdGVTaGVsbFNlc3Npb24SDAoEY29scxgBIAEoDRIMCgRyb3dzGAIgASgNIiUKD0VuZFNoZWxsU2Vzc2lvbhISCgpzZXNzaW9uX2lkGAEgASgJIkQKElJlc2l6ZVNoZWxsU2Vzc2lvbhISCgpzZXNzaW9uX2lkGAEgASgJEgwKBGNvbHMYAiABKA0SDAoEcm93cxgDIAEoDSI7ChJTaGVsbFNlc3Npb25FeGl0ZWQSEgoKc2Vzc2lvbl9pZBgBIAEoCRIRCglleGl0X2NvZGUYAiABKAUiUwoHRGlzcGxheRIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEg0KBXdpZHRoGAMgASgNEg4KBmhlaWdodBgEIAEoDRIPCgdwcmltYXJ5GAUgASgIIjMKC0Rpc3BsYXlMaXN0EiQKCGRpc3BsYXlzGAEgAygLMhIucG9ydGFsLnYxLkRpc3BsYXkiDgoMTGlzdERpc3BsYXlzIiIKDFdhdGNoRGlzcGxheRISCgpkaXNwbGF5X2lkGAEgASgJIg8KDVJlcXVlc3REcml2ZXIiKQoNUmVsZWFzZURyaXZlchIYChB0b19jb250cm9sbGVyX2lkGAEgASgJIn0KDURyaXZlckNoYW5nZWQSCwoDeW91GAEgASgIEhsKE2RyaXZlcl9kaXNwbGF5X25hbWUYAiABKAkSEgoKaGFzX2RyaXZlchgDIAEoCBITCgtob3N0X2xvY2tlZBgEIAEoCBIZChFpbnB1dF91bmF2YWlsYWJsZRgFIAEoCCI+Cg9Ecml2ZXJSZXF1ZXN0ZWQSFQoNY29udHJvbGxlcl9pZBgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkiMQoKU2V0UXVhbGl0eRIjCgdxdWFsaXR5GAEgASgOMhIucG9ydGFsLnYxLlF1YWxpdHkiNQoOUXVhbGl0eUNoYW5nZWQSIwoHcXVhbGl0eRgBIAEoDjISLnBvcnRhbC52MS5RdWFsaXR5InEKDlN0cmVhbVNldHRpbmdzEi8KDmZyYW1lX3JhdGVfY2FwGAEgASgOMhcucG9ydGFsLnYxLkZyYW1lUmF0ZUNhcBIuCg1lbmNvZGVfYnVmZmVyGAIgASgOMhcucG9ydGFsLnYxLkVuY29kZUJ1ZmZlciJAChFTZXRTdHJlYW1TZXR0aW5ncxIrCghzZXR0aW5ncxgBIAEoCzIZLnBvcnRhbC52MS5TdHJlYW1TZXR0aW5ncyJEChVTdHJlYW1TZXR0aW5nc0NoYW5nZWQSKwoIc2V0dGluZ3MYASABKAsyGS5wb3J0YWwudjEuU3RyZWFtU2V0dGluZ3MiNgoRU2V0UmVjZWl2ZU9wdGlvbnMSIQoZbG93X2xhdGVuY3lfaml0dGVyX2J1ZmZlchgBIAEoCCJjCgtDdXJzb3JTaGFwZRIKCgJpZBgBIAEoDRILCgNwbmcYAiABKAwSDQoFd2lkdGgYAyABKA0SDgoGaGVpZ2h0GAQgASgNEg0KBWhvdF94GAUgASgNEg0KBWhvdF95GAYgASgNIjcKDlNldFZpZGVvQ29kZWNzEiUKBmNvZGVjcxgBIAMoDjIVLnBvcnRhbC52MS5WaWRlb0NvZGVjIhAKDkdldFZpZGVvVGltaW5nIt0BCgtWaWRlb1RpbWluZxIUCgxob3N0X3RpbWVfdXMYASABKAMSEQoJaGFzX2Nsb2NrGAIgASgIEhUKDXJ0cF90aW1lc3RhbXAYAyABKA0SEwoLY2FwdHVyZWRfdXMYBCABKAMSJwoFcXVldWUYBSABKAsyGC5wb3J0YWwudjEuRHVyYXRpb25TdGF0cxIoCgZlbmNvZGUYBiABKAsyGC5wb3J0YWwudjEuRHVyYXRpb25TdGF0cxImCgRzZW5kGAcgASgLMhgucG9ydGFsLnYxLkR1cmF0aW9uU3RhdHMiPwoNRHVyYXRpb25TdGF0cxIOCgZwNTBfdXMYASABKA0SDgoGcDk1X3VzGAIgASgNEg4KBmZyYW1lcxgDIAEoDSpvCgdRdWFsaXR5EhcKE1FVQUxJVFlfVU5TUEVDSUZJRUQQABISCg5RVUFMSVRZX05BVElWRRABEhEKDVFVQUxJVFlfQ0xFQVIQAhISCg5RVUFMSVRZX1NNT09USBADEhAKDFFVQUxJVFlfQVVUTxAEKmQKDEZyYW1lUmF0ZUNhcBIeChpGUkFNRV9SQVRFX0NBUF9VTlNQRUNJRklFRBAAEhsKF0ZSQU1FX1JBVEVfQ0FQX1NUQU5EQVJEEAESFwoTRlJBTUVfUkFURV9DQVBfSElHSBACKmUKDEVuY29kZUJ1ZmZlchIdChlFTkNPREVfQlVGRkVSX1VOU1BFQ0lGSUVEEAASGQoVRU5DT0RFX0JVRkZFUl9ERUZBVUxUEAESGwoXRU5DT0RFX0JVRkZFUl9PTkVfRlJBTUUQAipUCgpWaWRlb0NvZGVjEhsKF1ZJREVPX0NPREVDX1VOU1BFQ0lGSUVEEAASFAoQVklERU9fQ09ERUNfSDI2NBABEhMKD1ZJREVPX0NPREVDX0FWMRACQpsBCg1jb20ucG9ydGFsLnYxQgxDb250cm9sUHJvdG9QAVo3cG9ydGFsLnZ1aWtpLmNvbS9ob3N0L2ludGVybmFsL3Byb3RvL3BvcnRhbC92MTtwb3J0YWx2MaICA1BYWKoCCVBvcnRhbC5WMcoCCVBvcnRhbFxWMeICFVBvcnRhbFxWMVxHUEJNZXRhZGF0YeoCClBvcnRhbDo6VjFiBnByb3RvMw", [file_portal_v1_common]);
 
 /**
  * @generated from message portal.v1.ControlRequest
@@ -94,6 +94,18 @@ export type ControlRequest = Message<"portal.v1.ControlRequest"> & {
      */
     value: GetVideoTiming;
     case: "getVideoTiming";
+  } | {
+    /**
+     * @generated from field: portal.v1.SetStreamSettings set_stream_settings = 13;
+     */
+    value: SetStreamSettings;
+    case: "setStreamSettings";
+  } | {
+    /**
+     * @generated from field: portal.v1.SetReceiveOptions set_receive_options = 14;
+     */
+    value: SetReceiveOptions;
+    case: "setReceiveOptions";
   } | { case: undefined; value?: undefined };
 };
 
@@ -248,6 +260,12 @@ export type ControlEvent = Message<"portal.v1.ControlEvent"> & {
      */
     value: CursorShape;
     case: "cursorShape";
+  } | {
+    /**
+     * @generated from field: portal.v1.StreamSettingsChanged stream_settings_changed = 9;
+     */
+    value: StreamSettingsChanged;
+    case: "streamSettingsChanged";
   } | { case: undefined; value?: undefined };
 };
 
@@ -678,6 +696,89 @@ export const QualityChangedSchema: GenMessage<QualityChanged> = /*@__PURE__*/
   messageDesc(file_portal_v1_control, 21);
 
 /**
+ * 编码侧单项。
+ *
+ * @generated from message portal.v1.StreamSettings
+ */
+export type StreamSettings = Message<"portal.v1.StreamSettings"> & {
+  /**
+   * @generated from field: portal.v1.FrameRateCap frame_rate_cap = 1;
+   */
+  frameRateCap: FrameRateCap;
+
+  /**
+   * @generated from field: portal.v1.EncodeBuffer encode_buffer = 2;
+   */
+  encodeBuffer: EncodeBuffer;
+};
+
+/**
+ * Describes the message portal.v1.StreamSettings.
+ * Use `create(StreamSettingsSchema)` to create a new message.
+ */
+export const StreamSettingsSchema: GenMessage<StreamSettings> = /*@__PURE__*/
+  messageDesc(file_portal_v1_control, 22);
+
+/**
+ * 修改编码侧单项（仅 Driver）。有变化时正在采集的显示器重新开始采集，结果以 StreamSettingsChanged 告知所有 Controller。
+ *
+ * @generated from message portal.v1.SetStreamSettings
+ */
+export type SetStreamSettings = Message<"portal.v1.SetStreamSettings"> & {
+  /**
+   * @generated from field: portal.v1.StreamSettings settings = 1;
+   */
+  settings?: StreamSettings | undefined;
+};
+
+/**
+ * Describes the message portal.v1.SetStreamSettings.
+ * Use `create(SetStreamSettingsSchema)` to create a new message.
+ */
+export const SetStreamSettingsSchema: GenMessage<SetStreamSettings> = /*@__PURE__*/
+  messageDesc(file_portal_v1_control, 23);
+
+/**
+ * 当前的编码侧单项。Controller 打开 control 通道后 Host 先推送一次，之后每次变化时推送。旧版 Host 不推送。
+ *
+ * @generated from message portal.v1.StreamSettingsChanged
+ */
+export type StreamSettingsChanged = Message<"portal.v1.StreamSettingsChanged"> & {
+  /**
+   * @generated from field: portal.v1.StreamSettings settings = 1;
+   */
+  settings?: StreamSettings | undefined;
+};
+
+/**
+ * Describes the message portal.v1.StreamSettingsChanged.
+ * Use `create(StreamSettingsChangedSchema)` to create a new message.
+ */
+export const StreamSettingsChangedSchema: GenMessage<StreamSettingsChanged> = /*@__PURE__*/
+  messageDesc(file_portal_v1_control, 24);
+
+/**
+ * 本 Controller 的接收侧单项（View 与 Full 均可）。只对当前 P2P 连接有效，每次连通后重新发送；没有发送过按默认处理。
+ *
+ * @generated from message portal.v1.SetReceiveOptions
+ */
+export type SetReceiveOptions = Message<"portal.v1.SetReceiveOptions"> & {
+  /**
+   * 低延迟抖动缓冲：Host 在这个 Controller 的视频轨上加 playout-delay 扩展头（min 0，max 很小），网页把 jitterBufferTarget 设为 0。
+   *
+   * @generated from field: bool low_latency_jitter_buffer = 1;
+   */
+  lowLatencyJitterBuffer: boolean;
+};
+
+/**
+ * Describes the message portal.v1.SetReceiveOptions.
+ * Use `create(SetReceiveOptionsSchema)` to create a new message.
+ */
+export const SetReceiveOptionsSchema: GenMessage<SetReceiveOptions> = /*@__PURE__*/
+  messageDesc(file_portal_v1_control, 25);
+
+/**
  * 光标形状（见 cursor.proto）。Host 在第一次推送引用它的 CursorUpdate 之前经 control 推送；同一 id 的内容不变，
  * Controller 按 id 缓存，每个 Controller 每个 id 只推送一次。
  *
@@ -724,7 +825,7 @@ export type CursorShape = Message<"portal.v1.CursorShape"> & {
  * Use `create(CursorShapeSchema)` to create a new message.
  */
 export const CursorShapeSchema: GenMessage<CursorShape> = /*@__PURE__*/
-  messageDesc(file_portal_v1_control, 22);
+  messageDesc(file_portal_v1_control, 26);
 
 /**
  * 上报本 Controller 除 H.264 之外还愿意接收的编码（View 与 Full 均可）。每次 P2P 连通后在 WatchDisplay 之前发送一次，
@@ -744,7 +845,7 @@ export type SetVideoCodecs = Message<"portal.v1.SetVideoCodecs"> & {
  * Use `create(SetVideoCodecsSchema)` to create a new message.
  */
 export const SetVideoCodecsSchema: GenMessage<SetVideoCodecs> = /*@__PURE__*/
-  messageDesc(file_portal_v1_control, 23);
+  messageDesc(file_portal_v1_control, 27);
 
 /**
  * ===== 延迟测量 =====
@@ -763,7 +864,7 @@ export type GetVideoTiming = Message<"portal.v1.GetVideoTiming"> & {
  * Use `create(GetVideoTimingSchema)` to create a new message.
  */
 export const GetVideoTimingSchema: GenMessage<GetVideoTiming> = /*@__PURE__*/
-  messageDesc(file_portal_v1_control, 24);
+  messageDesc(file_portal_v1_control, 28);
 
 /**
  * @generated from message portal.v1.VideoTiming
@@ -817,7 +918,7 @@ export type VideoTiming = Message<"portal.v1.VideoTiming"> & {
  * Use `create(VideoTimingSchema)` to create a new message.
  */
 export const VideoTimingSchema: GenMessage<VideoTiming> = /*@__PURE__*/
-  messageDesc(file_portal_v1_control, 25);
+  messageDesc(file_portal_v1_control, 29);
 
 /**
  * @generated from message portal.v1.DurationStats
@@ -846,7 +947,7 @@ export type DurationStats = Message<"portal.v1.DurationStats"> & {
  * Use `create(DurationStatsSchema)` to create a new message.
  */
 export const DurationStatsSchema: GenMessage<DurationStats> = /*@__PURE__*/
-  messageDesc(file_portal_v1_control, 26);
+  messageDesc(file_portal_v1_control, 30);
 
 /**
  * 画质档位，所有显示器共用。档位给出分辨率和码率上限，实际码率和帧率跟随 Driver 的带宽估计。
@@ -897,6 +998,75 @@ export const QualitySchema: GenEnum<Quality> = /*@__PURE__*/
   enumDesc(file_portal_v1_control, 0);
 
 /**
+ * 帧率上限。
+ *
+ * @generated from enum portal.v1.FrameRateCap
+ */
+export enum FrameRateCap {
+  /**
+   * 未指定按标准处理。
+   *
+   * @generated from enum value: FRAME_RATE_CAP_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * 60 fps。
+   *
+   * @generated from enum value: FRAME_RATE_CAP_STANDARD = 1;
+   */
+  STANDARD = 1,
+
+  /**
+   * 按 H.264 Level 5.2 的宏块速率（每秒 2,073,600 个宏块）计算编码尺寸能达到的帧率，够 120 时为 120，否则仍为 60。
+   * 码率低于 4 Mbps 时先降到 60，再按现有规则降到 30、15。实际帧率还受 Host 显示器刷新率限制。
+   *
+   * @generated from enum value: FRAME_RATE_CAP_HIGH = 2;
+   */
+  HIGH = 2,
+}
+
+/**
+ * Describes the enum portal.v1.FrameRateCap.
+ */
+export const FrameRateCapSchema: GenEnum<FrameRateCap> = /*@__PURE__*/
+  enumDesc(file_portal_v1_control, 1);
+
+/**
+ * 编码器码率控制的缓冲（VBV）。
+ *
+ * @generated from enum portal.v1.EncodeBuffer
+ */
+export enum EncodeBuffer {
+  /**
+   * 未指定按默认处理。
+   *
+   * @generated from enum value: ENCODE_BUFFER_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * 编码器的默认值。
+   *
+   * @generated from enum value: ENCODE_BUFFER_DEFAULT = 1;
+   */
+  DEFAULT = 1,
+
+  /**
+   * 约一帧的数据量：每帧大小更平均，不会有一个大帧占住链路，但关键帧和画面突变时更模糊。
+   *
+   * @generated from enum value: ENCODE_BUFFER_ONE_FRAME = 2;
+   */
+  ONE_FRAME = 2,
+}
+
+/**
+ * Describes the enum portal.v1.EncodeBuffer.
+ */
+export const EncodeBufferSchema: GenEnum<EncodeBuffer> = /*@__PURE__*/
+  enumDesc(file_portal_v1_control, 2);
+
+/**
  * 视频编码。
  *
  * @generated from enum portal.v1.VideoCodec
@@ -922,5 +1092,5 @@ export enum VideoCodec {
  * Describes the enum portal.v1.VideoCodec.
  */
 export const VideoCodecSchema: GenEnum<VideoCodec> = /*@__PURE__*/
-  enumDesc(file_portal_v1_control, 1);
+  enumDesc(file_portal_v1_control, 3);
 

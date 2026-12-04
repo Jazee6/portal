@@ -22,6 +22,8 @@ message ControlRequest {
     SetQuality set_quality = 10;
     SetVideoCodecs set_video_codecs = 11;
     GetVideoTiming get_video_timing = 12;
+    SetStreamSettings set_stream_settings = 13;
+    SetReceiveOptions set_receive_options = 14;
   }
 }
 
@@ -55,6 +57,7 @@ message ControlEvent {
     DriverRequested driver_requested = 6;
     QualityChanged quality_changed = 7;
     CursorShape cursor_shape = 8;
+    StreamSettingsChanged stream_settings_changed = 9;
   }
 }
 
@@ -181,6 +184,54 @@ message SetQuality {
 // 当前画质。Controller 打开 control 通道后 Host 先推送一次，之后每次变化时推送。
 message QualityChanged {
   Quality quality = 1;
+}
+
+// ===== 模式（StreamMode）=====
+// 界面上的“模式”（均衡 / 低延迟）是一组单项的预设，Host 只保存单项，模式名由网页按预设反推（对不上任何预设时显示“自定义”）。
+// 编码侧单项影响共享码流，所有观看者共用，只有 Driver 能改；接收侧单项（抖动缓冲）每个 Controller 自己设定。
+// 和画质一样只保存在内存中，Driver 变化后保留。
+
+// 帧率上限。
+enum FrameRateCap {
+  // 未指定按标准处理。
+  FRAME_RATE_CAP_UNSPECIFIED = 0;
+  // 60 fps。
+  FRAME_RATE_CAP_STANDARD = 1;
+  // 按 H.264 Level 5.2 的宏块速率（每秒 2,073,600 个宏块）计算编码尺寸能达到的帧率，够 120 时为 120，否则仍为 60。
+  // 码率低于 4 Mbps 时先降到 60，再按现有规则降到 30、15。实际帧率还受 Host 显示器刷新率限制。
+  FRAME_RATE_CAP_HIGH = 2;
+}
+
+// 编码器码率控制的缓冲（VBV）。
+enum EncodeBuffer {
+  // 未指定按默认处理。
+  ENCODE_BUFFER_UNSPECIFIED = 0;
+  // 编码器的默认值。
+  ENCODE_BUFFER_DEFAULT = 1;
+  // 约一帧的数据量：每帧大小更平均，不会有一个大帧占住链路，但关键帧和画面突变时更模糊。
+  ENCODE_BUFFER_ONE_FRAME = 2;
+}
+
+// 编码侧单项。
+message StreamSettings {
+  FrameRateCap frame_rate_cap = 1;
+  EncodeBuffer encode_buffer = 2;
+}
+
+// 修改编码侧单项（仅 Driver）。有变化时正在采集的显示器重新开始采集，结果以 StreamSettingsChanged 告知所有 Controller。
+message SetStreamSettings {
+  StreamSettings settings = 1;
+}
+
+// 当前的编码侧单项。Controller 打开 control 通道后 Host 先推送一次，之后每次变化时推送。旧版 Host 不推送。
+message StreamSettingsChanged {
+  StreamSettings settings = 1;
+}
+
+// 本 Controller 的接收侧单项（View 与 Full 均可）。只对当前 P2P 连接有效，每次连通后重新发送；没有发送过按默认处理。
+message SetReceiveOptions {
+  // 低延迟抖动缓冲：Host 在这个 Controller 的视频轨上加 playout-delay 扩展头（min 0，max 很小），网页把 jitterBufferTarget 设为 0。
+  bool low_latency_jitter_buffer = 1;
 }
 
 // 光标形状（见 cursor.proto）。Host 在第一次推送引用它的 CursorUpdate 之前经 control 推送；同一 id 的内容不变，
