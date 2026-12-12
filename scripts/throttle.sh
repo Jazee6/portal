@@ -4,6 +4,8 @@
 #   scripts/throttle.sh off                       解除限速，恢复 /etc/pf.conf
 #   scripts/throttle.sh status
 # 方向：out 限这台 Mac 发出的包（Mac 做 Host），in 限收到的包（Mac 做观看者），both 两个方向都限。
+# 队列长度用环境变量 THROTTLE_QUEUE 指定（包数，默认 100；也可写成 200KBytes 这样的字节数）。
+# dummynet 默认只有 50 个包，Host 不做 pacing，大帧一冲就溢出丢包，比真实网络差得多。
 # 规则放在独立的 anchor 里，不改 /etc/pf.conf；pf 由本脚本打开时，off 用打开时拿到的 token 关掉，
 # 原本就开着的 pf 保持开着。
 set -eu
@@ -13,7 +15,7 @@ PIPE=4242
 TOKEN_FILE="${HOME}/.cache/portal-throttle.token"
 
 usage() {
-	sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
 	exit 2
 }
 
@@ -36,7 +38,8 @@ on() {
 dummynet in on $ifc proto udp all pipe $PIPE" ;;
 	*) usage ;;
 	esac
-	sudo dnctl pipe "$PIPE" config bw "$rate"
+	queue=${THROTTLE_QUEUE:-100}
+	sudo dnctl pipe "$PIPE" config bw "$rate" queue "$queue"
 	# 在系统规则之后挂上 anchor；/etc/pf.conf 本身不变。
 	(cat /etc/pf.conf && printf 'dummynet-anchor "%s"\nanchor "%s"\n' "$ANCHOR" "$ANCHOR") | sudo pfctl -q -f -
 	printf '%s\n' "$rules" | sudo pfctl -q -a "$ANCHOR" -f -
@@ -45,7 +48,7 @@ dummynet in on $ifc proto udp all pipe $PIPE" ;;
 		mkdir -p "$(dirname "$TOKEN_FILE")"
 		printf '%s\n' "$token" >"$TOKEN_FILE"
 	fi
-	echo "throttle: $ifc 的 UDP（$dir）限速 $rate；解除：$0 off"
+	echo "throttle: $ifc 的 UDP（$dir）限速 $rate，队列 $queue；解除：$0 off"
 }
 
 off() {
