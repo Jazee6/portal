@@ -316,6 +316,9 @@ type macStream struct {
 	tmu       sync.Mutex
 	submitted map[time.Duration]time.Time
 
+	// refine 安排静止补清（见 refine.go）。
+	refine *refiner
+
 	scStream objc.ID
 	output   objc.ID
 	// cursor 轮询光标并推送；为 nil 时光标由 showsCursor 画进画面。
@@ -340,6 +343,7 @@ func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 	s := &macStream{out: out, start: time.Now(), forceKey: true, cursor: watchCursor(id, cfg.Cursor),
 		fpsCap: refreshCap(cmp.Or(cfg.FPS, maxFPS), refreshRate(id)), lowDelay: cfg.LowDelayBuffer}
 	s.wantFPS.Store(int32(s.fpsCap))
+	s.refine = newRefiner(displayID, rate, s.fpsCap, s.refineTick)
 	streamsMu.Lock()
 	refconSeq++
 	s.refcon = refconSeq
@@ -537,14 +541,14 @@ func onCapturedFrame(self objc.ID, _ objc.SEL, _ objc.ID, sampleBuffer uintptr, 
 					defer s.mu.Unlock()
 					s.trailing = false
 					if s.dirty && s.last != 0 && !s.closed {
-						s.encodeLocked(s.last, s.lastCaptured)
+						s.encodeLocked(s.last, s.lastCaptured, false)
 					}
 				})
 			})
 		}
 		return
 	}
-	s.encodeLocked(pb, s.lastCaptured)
+	s.encodeLocked(pb, s.lastCaptured, false)
 }
 
 // frameComplete 检查 SCStreamFrameInfoStatus：画面没有变化时 ScreenCaptureKit 也会回调（Idle），不需要编码。
@@ -580,12 +584,14 @@ func dataRateLimits(bitRate, fps int) uintptr {
 }
 
 // encodeLocked 提交一帧，captured 是这一帧的采集时刻（PTS 由它算出，经 sourceFrameRefCon 带到编码回调）。
-func (s *macStream) encodeLocked(pb uintptr, captured time.Time) {
+// refine：这是静止补清帧（重新编码最近一帧）；否则是画面变化或关键帧，之前的补清作废。
+func (s *macStream) encodeLocked(pb uintptr, captured time.Time, refine bool) {
 	if r := int(s.wantRate.Load()); r > 0 && r != s.rate {
 		s.rate = r
 		vtSessionSetProperty(s.session, vtKeys["kVTCompressionPropertyKey_AverageBitRate"], uintptr(nsNumberInt(r)))
 		s.limitFPS = 0
 	}
+	s.refine.setRate(s.rate, int(max(s.wantFPS.Load(), 1)))
 	// 约一帧的缓冲按当前帧率算（码率降低时帧率也降）：按上限算的话，实际帧率较低时每帧最多只能用到一部分码率。
 	if fps := int(max(s.wantFPS.Load(), 1)); s.lowDelay && fps != s.limitFPS {
 		s.limitFPS = fps
@@ -613,6 +619,12 @@ func (s *macStream) encodeLocked(pb uintptr, captured time.Time) {
 	s.submitted[d] = now
 	s.tmu.Unlock()
 	pts := cmTime{Value: int64(d), Timescale: 1_000_000_000, Flags: cmTimeValid}
+	// 先记账再提交：编码回调在别的线程上，可能比这里先到。
+	if refine {
+		s.refine.refined(now)
+	} else {
+		s.refine.changed(now)
+	}
 	var props uintptr
 	if s.forceKey {
 		s.forceKey = false
@@ -621,15 +633,43 @@ func (s *macStream) encodeLocked(pb uintptr, captured time.Time) {
 	vtCompressionSessionEncodeFrame(s.session, pb, pts, cmTime{}, props, uintptr(d), nil)
 }
 
+// refineTick 在静止补清到时重新编码最近一帧（refiner 的 wake）。
+func (s *macStream) refineTick() {
+	withPool(func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.closed || s.last == 0 || s.dirty {
+			// dirty：新画面正等着按帧率编码，编码时会重新安排补清。
+			return
+		}
+		now := time.Now()
+		t, ok := s.refine.due(now)
+		if !ok {
+			return
+		}
+		if t.After(now) {
+			s.refine.arm(now)
+			return
+		}
+		s.encodeLocked(s.last, now, true)
+	})
+}
+
+// vtEncodeInfoFrameDropped 是 kVTEncodeInfo_FrameDropped：编码器为了守住码率丢掉了这一帧。
+const vtEncodeInfoFrameDropped = 1 << 1
+
 // onEncodedFrame 是 VTCompressionOutputCallback。
-func onEncodedFrame(refcon, frameRefcon uintptr, status int32, _ uint32, sb uintptr) {
-	if status != 0 || sb == 0 {
-		return
-	}
+func onEncodedFrame(refcon, frameRefcon uintptr, status int32, info uint32, sb uintptr) {
 	streamsMu.Lock()
 	s := byRefcon[refcon]
 	streamsMu.Unlock()
 	if s == nil {
+		return
+	}
+	if status != 0 || sb == 0 {
+		if info&vtEncodeInfoFrameDropped != 0 && s.refine != nil {
+			s.refine.output(time.Now(), 0)
+		}
 		return
 	}
 	pts := time.Duration(frameRefcon)
@@ -639,6 +679,9 @@ func onEncodedFrame(refcon, frameRefcon uintptr, status int32, _ uint32, sb uint
 	s.tmu.Unlock()
 	if smp, ok2 := annexB(sb); ok2 {
 		smp.Encoded = time.Now()
+		if s.refine != nil {
+			s.refine.output(smp.Encoded, len(smp.Data))
+		}
 		if ok {
 			smp.Captured, smp.Submitted = s.start.Add(pts), sub
 		}
@@ -724,7 +767,7 @@ func (s *macStream) Keyframe() {
 			defer s.mu.Unlock()
 			if s.forceKey && s.last != 0 && !s.closed {
 				// 画面静止：重新编码的这一帧代表现在的画面。
-				s.encodeLocked(s.last, time.Now())
+				s.encodeLocked(s.last, time.Now(), false)
 			}
 		})
 	})
@@ -747,6 +790,9 @@ func (s *macStream) Close() {
 	}
 	s.closed = true
 	s.mu.Unlock()
+	if s.refine != nil {
+		s.refine.close()
+	}
 	if s.cursor != nil {
 		s.cursor.Close()
 	}

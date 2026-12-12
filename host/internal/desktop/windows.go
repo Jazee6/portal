@@ -237,10 +237,12 @@ type winStream struct {
 	wantFPS  atomic.Int32
 	// noZeroCopy：零拷贝路径持续出错过，这一路之后只走系统内存。
 	noZeroCopy atomic.Bool
-	start      chan struct{}
-	quit       chan struct{}
-	done       chan struct{}
-	once       sync.Once
+	// refine 安排静止补清（见 refine.go），由采集循环按 due 轮询。
+	refine *refiner
+	start  chan struct{}
+	quit   chan struct{}
+	done   chan struct{}
+	once   sync.Once
 
 	mu   sync.Mutex
 	diag captureDiag
@@ -262,6 +264,7 @@ type captureDiag struct {
 	ZeroCopy          bool    // 纹理直接送进编码器
 	ZeroCopyNote      string  // 没有用零拷贝的原因
 	SlotsBusy         int     // 纹理都在编码器手里、延后出帧的次数
+	Refined           int     // 静止补清帧数
 	Convert, Total    durations
 }
 
@@ -275,7 +278,8 @@ func (d *durations) add(v time.Duration) {
 
 func (winSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Stream, error) {
 	cfg.FPS = cmp.Or(cfg.FPS, maxFPS)
-	s := &winStream{display: displayID, cfg: cfg, out: out, start: make(chan struct{}), quit: make(chan struct{}), done: make(chan struct{})}
+	s := &winStream{display: displayID, cfg: cfg, out: out, start: make(chan struct{}), quit: make(chan struct{}), done: make(chan struct{}),
+		refine: newRefiner(displayID, 0, cfg.FPS, nil)}
 	s.wantFPS.Store(int32(cfg.FPS))
 	ready := make(chan error, 1)
 	go s.run(ready)
@@ -369,6 +373,7 @@ func (s *winStream) run(ready chan<- error) {
 	var busySince time.Time
 	pending, key := false, true
 	rate, encFPS := c.enc.bitRate, c.fps
+	s.refine.setRate(rate, encFPS)
 	for {
 		select {
 		case <-s.quit:
@@ -381,6 +386,7 @@ func (s *winStream) run(ready chan<- error) {
 		if r := cmp.Or(int(s.wantRate.Load()), rate); r != rate || fps != encFPS {
 			c.enc.SetRate(r, fps)
 			rate, encFPS = r, fps
+			s.refine.setRate(rate, fps)
 			s.mu.Lock()
 			s.diag.BitRate, s.diag.FPS = rate, fps
 			s.mu.Unlock()
@@ -388,6 +394,12 @@ func (s *winStream) run(ready chan<- error) {
 		wait := acquireIdle
 		if (pending || key) && c.haveImage {
 			wait = max(frameGap-time.Since(lastEmit), 0)
+		} else if at, ok := s.refine.due(time.Now()); ok && c.haveImage {
+			// AcquireNextFrame 不会被编码输出唤醒：等补清帧输出时短间隔轮询。
+			wait = min(wait, max(time.Until(at), 0))
+			if s.refine.awaiting() {
+				wait = min(wait, refinePoll)
+			}
 		}
 		changed, err := c.acquire(wait)
 		if err != nil {
@@ -397,6 +409,7 @@ func (s *winStream) run(ready chan<- error) {
 			}
 			key = true
 			rate, encFPS = c.enc.bitRate, c.fps // 新的编码器按档位码率与上限创建
+			s.refine.setRate(rate, encFPS)
 			continue
 		}
 		if changed {
@@ -431,6 +444,7 @@ func (s *winStream) run(ready chan<- error) {
 				pending, key, busySince = false, false, time.Time{}
 			default:
 				pending, key, busySince = false, false, time.Time{}
+				s.refine.changed(lastEmit)
 				s.diag.Emitted++
 				if conv > 0 {
 					s.diag.Convert.add(conv)
@@ -457,12 +471,42 @@ func (s *winStream) run(ready chan<- error) {
 				}
 				key = true
 				rate, encFPS = c.enc.bitRate, c.fps
+				s.refine.setRate(rate, encFPS)
 			}
+		} else if !pending && !key && c.haveImage {
+			s.refineStep(c, frameGap)
 		}
 	}
 }
 
+// refinePoll 是等补清帧输出时的轮询间隔。
+const refinePoll = 4 * time.Millisecond
+
+// refineStep 到时就把最近一帧再编码一次（静止补清）。编码器还没取走上一帧、或者纹理都被占用时稍后再试。
+func (s *winStream) refineStep(c *capture, frameGap time.Duration) {
+	now := time.Now()
+	if at, ok := s.refine.due(now); !ok || at.After(now) {
+		return
+	}
+	if c.enc.Busy() {
+		s.refine.delay(now, now.Add(frameGap))
+		return
+	}
+	s.refine.refined(now)
+	if _, err := c.emit(false, now); err != nil {
+		if !errors.Is(err, errSlotsBusy) {
+			s.setErr(err)
+		}
+		s.refine.retry(now, now.Add(frameGap))
+		return
+	}
+	s.mu.Lock()
+	s.diag.Refined++
+	s.mu.Unlock()
+}
+
 func (s *winStream) emit(smp Sample) {
+	s.refine.output(time.Now(), len(smp.Data))
 	select {
 	case <-s.start:
 		s.out(smp)

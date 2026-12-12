@@ -573,6 +573,13 @@ func (e *mfEncoder) timesLocked(s com) (captured, submitted time.Time) {
 	return e.start.Add(time.Duration(t) * 100), submitted
 }
 
+// Busy 报告异步编码器是否还没取走上一帧（再提交会把它顶掉）。
+func (e *mfEncoder) Busy() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.pending != 0
+}
+
 // GPUFailed 报告零拷贝路径上编码器是否持续出错（之后应改走系统内存）。
 func (e *mfEncoder) GPUFailed() bool {
 	e.mu.Lock()

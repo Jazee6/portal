@@ -62,6 +62,7 @@ func TestWinProbe(t *testing.T) {
 		{"QPChange", probeQPChange},
 		{"TenBit", probeTenBit},
 		{"ZeroCopy", probeZeroCopy},
+		{"Refine", probeRefine},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			defer comThread()()
