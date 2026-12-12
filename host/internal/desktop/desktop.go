@@ -674,12 +674,12 @@ func (h *Hub) retarget(id string, st *stream) {
 	if h.autoSwitch(id, st, now) {
 		return
 	}
-	_, _, limit := encodeSize(h.encodeQuality(st), st.width, st.height)
+	ew, eh, limit := encodeSize(h.encodeQuality(st), st.width, st.height)
 	rate := limit
 	if st.rate.target > 0 {
 		rate = min(st.rate.target, limit)
 	}
-	fps := frameRate(rate, h.fpsCap(st))
+	fps := frameRate(rate, h.fpsCap(st), ew, eh)
 	if rateLog != nil {
 		r := &st.rate
 		rateLog.Printf("display=%s est=%d target=%d sent=%d rate=%d fps=%d quality=%v low=%v probing=%v", id, est, r.target, r.sentRate, rate, fps, h.encodeQuality(st), r.low, r.probing)

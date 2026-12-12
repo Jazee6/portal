@@ -248,19 +248,28 @@ func TestRefreshCap(t *testing.T) {
 	}
 }
 
-// 高帧率时 4 Mbps 以下先降到 60，再按原来的规则降到 30、15；上限为 60 时与原来相同。
+// 高帧率的门槛按编码像素数缩放（2560×1600 为 4 Mbps，1080p 约 2 Mbps），再往下先降到 60，再按原来的规则降到 30、15；
+// 上限为 60 时与原来相同。
 func TestFrameRateTiers(t *testing.T) {
-	for _, c := range []struct{ rate, limit, want int }{
-		{8_000_000, highFPS, highFPS},
-		{4_000_000, highFPS, highFPS},
-		{3_900_000, highFPS, maxFPS},
-		{1_800_000, highFPS, 30},
-		{500_000, highFPS, 15},
-		{8_000_000, maxFPS, maxFPS},
-		{1_800_000, maxFPS, 30},
+	for _, c := range []struct{ rate, limit, w, h, want int }{
+		{8_000_000, highFPS, 2560, 1600, highFPS},
+		{4_000_000, highFPS, 2560, 1600, highFPS},
+		{3_900_000, highFPS, 2560, 1600, maxFPS},
+		{3_600_000, highFPS, 2560, 1440, highFPS},
+		{3_500_000, highFPS, 2560, 1440, maxFPS},
+		{4_000_000, highFPS, 1920, 1080, highFPS},
+		{2_100_000, highFPS, 1920, 1080, highFPS},
+		{2_000_000, highFPS, 1920, 1080, maxFPS},
+		{1_900_000, highFPS, 1920, 1080, 30},
+		{2_000_000, highFPS, 1280, 720, highFPS},
+		{1_800_000, highFPS, 2560, 1600, 30},
+		{500_000, highFPS, 2560, 1600, 15},
+		{8_000_000, maxFPS, 2560, 1600, maxFPS},
+		{4_000_000, maxFPS, 1920, 1080, maxFPS},
+		{1_800_000, maxFPS, 2560, 1600, 30},
 	} {
-		if got := frameRate(c.rate, c.limit); got != c.want {
-			t.Errorf("frameRate(%d, %d) = %d，期望 %d", c.rate, c.limit, got, c.want)
+		if got := frameRate(c.rate, c.limit, c.w, c.h); got != c.want {
+			t.Errorf("frameRate(%d, %d, %d×%d) = %d，期望 %d", c.rate, c.limit, c.w, c.h, got, c.want)
 		}
 	}
 }

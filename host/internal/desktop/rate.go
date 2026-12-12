@@ -26,12 +26,12 @@ var (
 	probeAfter = 10 * time.Second
 )
 
-// frameRate 返回码率 bitRate 下的帧率：码率低时少出帧，每帧更清楚。limit 是帧率上限（见 fpsCap）。
-// 高帧率时每帧的比特数与 60 fps 一档相同（约 33 kbit），所以 4 Mbps 以下先降到 60，再按原来的规则降到 30、15；
+// frameRate 返回编码尺寸 w×h、码率 bitRate 下的帧率：码率低时少出帧，每帧更清楚。limit 是帧率上限（见 fpsCap）。
+// 高帧率要求码率不低于 highRateMin（见 highRate），再往下先降到 60，再按原来的规则降到 30、15；
 // 自动档在 2.5 Mbps 以下才降分辨率，所以先降帧率、再降分辨率。
-func frameRate(bitRate, limit int) int {
+func frameRate(bitRate, limit, w, h int) int {
 	switch {
-	case limit > maxFPS && bitRate >= 4_000_000:
+	case limit > maxFPS && bitRate >= highRate(w, h):
 		return limit
 	case bitRate >= 2_000_000:
 		return maxFPS
@@ -40,6 +40,13 @@ func frameRate(bitRate, limit int) int {
 	default:
 		return 15
 	}
+}
+
+// highRate 返回编码尺寸 w×h 下开到高帧率所需的最低码率：按像素数从 2560×1600 的 4 Mbps 缩放
+// （每像素每帧的比特数与 2560×1600 在 60 fps、2 Mbps 时相同），最低 2 Mbps，不低于 60 fps 一档的门槛。
+// 例如 2560×1440 为 3.6 Mbps，1920×1080 约 2 Mbps；固定 4 Mbps 时流畅档（上限正好 4 Mbps）几乎开不到 120。
+func highRate(w, h int) int {
+	return max(int(int64(4_000_000)*int64(w*h)/(2560*1600)), 2_000_000)
 }
 
 // rateState 是一个显示器的码率控制状态。
