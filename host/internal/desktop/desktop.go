@@ -12,7 +12,8 @@ import (
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
-// rateLog 记录码率控制的每一步，设置 PORTAL_RATE_LOG=<文件> 时开启（终端被 TUI 占用，只能写文件）。调试弱网用。
+// rateLog 记录码率控制的每一步（Windows 上还有采集管线的建立与出错，如零拷贝回落），设置 PORTAL_RATE_LOG=<文件> 时开启
+// （终端被 TUI 占用，只能写文件）。调试弱网与真机诊断用。
 var rateLog = func() *log.Logger {
 	path := os.Getenv("PORTAL_RATE_LOG")
 	if path == "" {

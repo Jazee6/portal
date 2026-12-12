@@ -310,6 +310,9 @@ func (s *winStream) setErr(err error) {
 	s.mu.Lock()
 	s.diag.LastErr = err.Error()
 	s.mu.Unlock()
+	if rateLog != nil {
+		rateLog.Printf("capture error: %v", err)
+	}
 }
 
 // capture 是采集线程上的全部状态。
@@ -492,6 +495,9 @@ func (s *winStream) noteSetup(c *capture) {
 	s.diag.BitRate, s.diag.FPS = c.enc.bitRate, int(s.wantFPS.Load())
 	s.diag.Format, s.diag.HDR, s.diag.White, s.diag.HDRNote = c.format, c.hdrOn, c.hdr.white, c.hdrNote
 	s.diag.ZeroCopy, s.diag.ZeroCopyNote = c.zeroCopy, c.zeroCopyNote
+	if rateLog != nil {
+		rateLog.Printf("capture setup: size=%s output=%s encoder=%q gpu=%v zeroCopy=%v note=%q hdr=%v", s.diag.Size, s.diag.Output, s.diag.Encoder, c.gpu, c.zeroCopy, c.zeroCopyNote, c.hdrOn)
+	}
 }
 
 // rebuild 在采集失效（分辨率变化、桌面切换、安全桌面）后按退避重建整条管线，直到成功或关闭。
