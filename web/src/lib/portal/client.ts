@@ -125,6 +125,8 @@ export interface Options {
   env?: Partial<Env>;
   // 等待 HelloReply / JoinResponse 的时长（毫秒）。
   replyTimeoutMs?: number;
+  // 建立 PeerConnection 后等待 control 通道打开的时长（毫秒），超时按断线续连。
+  connectTimeoutMs?: number;
 }
 
 type ControlListener = (
@@ -188,6 +190,8 @@ export class PortalClient {
   private readonly env: Env;
   private readonly base: string;
   private readonly replyTimeoutMs: number;
+  private readonly connectTimeoutMs: number;
+  private connectTimer: ReturnType<typeof setTimeout> | undefined;
 
   private state: State = { phase: "idle" };
   private listeners = new Set<() => void>();
@@ -234,6 +238,7 @@ export class PortalClient {
     this.env = { ...defaultEnv(), ...options.env };
     this.base = options.base ?? location.origin;
     this.replyTimeoutMs = options.replyTimeoutMs ?? 20_000;
+    this.connectTimeoutMs = options.connectTimeoutMs ?? 15_000;
   }
 
   // ===== 订阅 =====
@@ -699,6 +704,14 @@ export class PortalClient {
         this.lost("connectionLost");
       }
     };
+    // ICE 可能一直停在 checking 而不报 failed（如 Windows 防火墙的放行提示还没点、入站 UDP 被挡住）：
+    // 限定时间内 control 通道没打开就按断线处理，重建 PeerConnection。
+    clearTimeout(this.connectTimer);
+    this.connectTimer = setTimeout(() => {
+      if (this.pc === pc && this.control?.readyState !== "open") {
+        this.lost("connectionLost");
+      }
+    }, this.connectTimeoutMs);
     const early = this.earlySignals;
     this.earlySignals = [];
     for (const m of early) void this.onRtcSignal(m);
@@ -929,6 +942,8 @@ export class PortalClient {
   }
 
   private closePeer() {
+    clearTimeout(this.connectTimer);
+    this.connectTimer = undefined;
     const pc = this.pc;
     this.pc = null;
     this.control = null;

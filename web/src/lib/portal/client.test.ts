@@ -570,10 +570,11 @@ class FakePeer {
 }
 
 // 进入并建立 control 通道。
-async function connectControl() {
+async function connectControl(options: Options = {}) {
   peers = [];
   storeLink(host.portalKey);
   const client = newClient({
+    ...options,
     env: {
       WebSocket: FakeSocket as unknown as typeof WebSocket,
       RTCPeerConnection: FakePeer as unknown as typeof RTCPeerConnection,
@@ -588,6 +589,39 @@ async function connectControl() {
   await until(client, (s) => s.phase === "admitted" && s.rtc === "connected");
   return { client, control, peer: peers[0]! };
 }
+
+describe("P2P 连通超时", () => {
+  test("control 通道迟迟不打开：按断线处理，凭 resumeToken 重连", async () => {
+    peers = [];
+    storeLink(host.portalKey);
+    const c = newClient({
+      connectTimeoutMs: 100,
+      env: {
+        WebSocket: FakeSocket as unknown as typeof WebSocket,
+        RTCPeerConnection: FakePeer as unknown as typeof RTCPeerConnection,
+      },
+    });
+    c.enter("Alice");
+    await until(c, (st) => st.phase === "admitted");
+    sockets[0]!.deliver({ case: "iceServers", value: { servers: [] } });
+    await vi.waitFor(() => expect(peers.length).toBe(1));
+    await until(
+      c,
+      (st) => st.phase === "admitted" && st.rtc === "reconnecting",
+    );
+    await vi.waitFor(() => expect(sockets.length).toBe(2), { timeout: 3000 });
+    expect(hello?.resumeToken).toEqual(new Uint8Array(32).fill(7));
+  });
+
+  test("control 通道已打开：不会超时", async () => {
+    const { client } = await connectControl({ connectTimeoutMs: 100 });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(client.getState()).toMatchObject({
+      phase: "admitted",
+      rtc: "connected",
+    });
+  });
+});
 
 describe("control 请求", () => {
   test("按 id 对应响应，Host 的错误作为响应返回", async () => {
