@@ -16,7 +16,9 @@ import (
 )
 
 // macOS 光标（ADR-0009）：采集时关掉 showsCursor，另外轮询系统光标——位置用 CGEvent，形状用 NSCursor.currentSystemCursor，
-// 是否隐藏用 CGCursorIsVisible。做法与 WebRTC 的 MouseCursorMonitorMac 相同，不需要屏幕录制或辅助功能权限。
+// 做法与 WebRTC 的 MouseCursorMonitorMac 相同，不需要屏幕录制或辅助功能权限。
+// 不判断光标是否被隐藏：CGCursorIsVisible 自 macOS 10.9 起不再支持，实测光标显示时也一直返回 false，
+// 而且没有可替代的公开 API；所以光标在这个显示器上就当作可见，Hidden 恒为 false。
 
 const (
 	// cursorPoll 是轮询光标的间隔。
@@ -33,7 +35,6 @@ var (
 	curOnce sync.Once
 	curErr  error
 
-	cgCursorIsVisible           func() bool
 	cgColorSpaceCreateDeviceRGB func() uintptr
 	cgColorSpaceRelease         func(cs uintptr)
 	cgBitmapContextCreate       func(data unsafe.Pointer, w, h, bitsPerComponent, bytesPerRow, cs uintptr, info uint32) uintptr
@@ -66,7 +67,6 @@ func doLoadCursor() (err error) {
 		return err
 	}
 	reg := func(fptr any, name string) { purego.RegisterLibFunc(fptr, cg, name) }
-	reg(&cgCursorIsVisible, "CGCursorIsVisible")
 	reg(&cgColorSpaceCreateDeviceRGB, "CGColorSpaceCreateDeviceRGB")
 	reg(&cgColorSpaceRelease, "CGColorSpaceRelease")
 	reg(&cgBitmapContextCreate, "CGBitmapContextCreate")
@@ -210,10 +210,8 @@ func (w *cursorWatch) poll() (Cursor, bool) {
 	}
 	c.X = (pt.X - b.Origin.X) / b.Size.W
 	c.Y = (pt.Y - b.Origin.Y) / b.Size.H
-	// 光标在别的显示器上时，这个显示器上不显示，也不算隐藏。
-	inside := c.X >= 0 && c.X < 1 && c.Y >= 0 && c.Y < 1
-	shown := cgCursorIsVisible()
-	c.Visible, c.Hidden = shown && inside, !shown && inside
+	// 光标在别的显示器上时，这个显示器上不显示。
+	c.Visible = c.X >= 0 && c.X < 1 && c.Y >= 0 && c.Y < 1
 	if c.Visible {
 		scale := 1.0
 		if pw, _ := pixelSize(w.display); pw > 0 {
