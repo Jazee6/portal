@@ -189,7 +189,10 @@ export class Desktop {
     const changed = !sameReceive(receive, this.snapshot.receive);
     this.patch({ receive, receiveCustom });
     if (!changed) return;
-    this.client.setJitterBufferTarget(receive.lowLatencyJitter ? 0 : null);
+    const parts = lowJitterParts();
+    this.client.setJitterBufferTarget(
+      receive.lowLatencyJitter && parts.target ? 0 : null,
+    );
     if (this.usable) void this.reportReceive();
   }
 
@@ -201,7 +204,9 @@ export class Desktop {
         request: {
           case: "setReceiveOptions",
           value: {
-            lowLatencyJitterBuffer: this.snapshot.receive.lowLatencyJitter,
+            lowLatencyJitterBuffer:
+              this.snapshot.receive.lowLatencyJitter &&
+              lowJitterParts().playout,
           },
         },
       });
@@ -349,4 +354,17 @@ export function desktop(client: PortalClient): Desktop {
     stores.set(client, s);
   }
   return s;
+}
+
+// 调试用：低延迟抖动缓冲只开其中一半，排查浏览器上的问题（如 Safari 开启后画面卡住）。
+// localStorage 的 portal.lowJitter 为 "target" 时只设 jitterBufferTarget = 0，为 "playout" 时只让 Host 带 playout-delay；
+// 没有设置时两者都开。
+function lowJitterParts(): { target: boolean; playout: boolean } {
+  let v: string | null = null;
+  try {
+    v = localStorage.getItem("portal.lowJitter");
+  } catch {
+    // 隐私模式等：按默认。
+  }
+  return { target: v !== "playout", playout: v !== "target" };
 }
