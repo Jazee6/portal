@@ -563,6 +563,15 @@ function Surface({
   const boxOf = (g: NonNullable<ReturnType<typeof geometry>>) =>
     contentBox(g.box.width, g.box.height, g.vw, g.vh);
 
+  // 输入法的候选窗跟着隐藏的 textarea 走：把它放到最近一次点击的位置（通常就是 Host 上的输入框），
+  // 而不是画面左上角。Host 的文本插入点拿不到，点击位置是最接近的估计。
+  const placeText = (clientX: number, clientY: number) => {
+    const t = textRef.current;
+    const g = geometry();
+    if (!t || !g) return;
+    t.style.transform = `translate(${clientX - g.box.left}px, ${clientY - g.box.top}px)`;
+  };
+
   const placeCursor = () => {
     const el = cursorRef.current;
     const g = geometry();
@@ -692,6 +701,9 @@ function Surface({
         const button = b === "left" ? MouseButton.LEFT : MouseButton.RIGHT;
         const { x, y } = cursor.current;
         if (down) {
+          const g = geometry();
+          const p = g && videoToClient(g.rect, g.vw, g.vh, x, y);
+          if (p) placeText(p.x, p.y);
           heldMods.current = modsDown();
           input.button(button, true, x, y);
         } else {
@@ -940,6 +952,7 @@ function Surface({
     const b = mouseButton(e.button);
     if (!p || b === null) return;
     e.preventDefault();
+    placeText(e.clientX, e.clientY);
     textRef.current?.focus({ preventScroll: true });
     e.currentTarget.setPointerCapture(e.pointerId);
     input.button(b, true, p.x, p.y);
