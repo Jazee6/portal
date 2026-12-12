@@ -14,6 +14,8 @@ import {
   encodeMode,
   normalizeEncode,
   presetEncode,
+  type LowJitterParts,
+  pickLowJitterParts,
   presetReceive,
   type ReceiveSettings,
   type StreamMode,
@@ -356,15 +358,13 @@ export function desktop(client: PortalClient): Desktop {
   return s;
 }
 
-// 调试用：低延迟抖动缓冲只开其中一半，排查浏览器上的问题（如 Safari 开启后画面卡住）。
-// localStorage 的 portal.lowJitter 为 "target" 时只设 jitterBufferTarget = 0，为 "playout" 时只让 Host 带 playout-delay；
-// 没有设置时两者都开。
-function lowJitterParts(): { target: boolean; playout: boolean } {
+// 低延迟抖动缓冲实际开哪几部分（见 stream-mode.ts 的 pickLowJitterParts），按本浏览器与调试开关。
+function lowJitterParts(): LowJitterParts {
   let v: string | null = null;
   try {
     v = localStorage.getItem("portal.lowJitter");
   } catch {
     // 隐私模式等：按默认。
   }
-  return { target: v !== "playout", playout: v !== "target" };
+  return pickLowJitterParts(v, navigator.userAgent);
 }

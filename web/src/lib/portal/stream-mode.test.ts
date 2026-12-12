@@ -8,6 +8,7 @@ import {
 import { describe, expect, it } from "vitest";
 import type { PortalClient } from "./client";
 import { Desktop } from "./desktop";
+import { pickLowJitterParts } from "./stream-mode";
 import {
   displayMode,
   encodeMode,
@@ -125,5 +126,53 @@ describe("Desktop 模式", () => {
     const sent = requests.filter((r) => r.case === "setStreamSettings");
     expect(sent.at(-1)?.value.settings).toEqual(lowLatency);
     expect(d.getSnapshot().receive.lowLatencyJitter).toBe(true);
+  });
+});
+
+describe("低延迟抖动缓冲的两部分", () => {
+  const chrome =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
+  const safari =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15";
+  const iosChrome =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/159.0.0.0 Mobile/15E148 Safari/604.1";
+  const firefox =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:150.0) Gecko/20100101 Firefox/150.0";
+
+  it("Chrome、Firefox 两者都开", () => {
+    expect(pickLowJitterParts(null, chrome)).toEqual({
+      target: true,
+      playout: true,
+    });
+    expect(pickLowJitterParts(null, firefox)).toEqual({
+      target: true,
+      playout: true,
+    });
+  });
+
+  it("WebKit（Safari、iOS 上的 Chrome）不带 playout-delay", () => {
+    expect(pickLowJitterParts(null, safari)).toEqual({
+      target: true,
+      playout: false,
+    });
+    expect(pickLowJitterParts(null, iosChrome)).toEqual({
+      target: true,
+      playout: false,
+    });
+  });
+
+  it("调试开关优先", () => {
+    expect(pickLowJitterParts("target", chrome)).toEqual({
+      target: true,
+      playout: false,
+    });
+    expect(pickLowJitterParts("playout", chrome)).toEqual({
+      target: false,
+      playout: true,
+    });
+    expect(pickLowJitterParts("both", safari)).toEqual({
+      target: true,
+      playout: true,
+    });
   });
 });

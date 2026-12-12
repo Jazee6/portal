@@ -87,3 +87,30 @@ export function displayMode(
   const mode = encodeMode(e);
   return mode && sameReceive(r, PRESETS[mode].receive) ? mode : "custom";
 }
+
+// 低延迟抖动缓冲的两部分：浏览器的 jitterBufferTarget = 0，Host 带 playout-delay 扩展头。
+export interface LowJitterParts {
+  target: boolean;
+  playout: boolean;
+}
+
+// 低延迟抖动缓冲实际开哪几部分。Safari 等 WebKit 浏览器收到 playout-delay（min 0）后画面卡住不动
+// （2026-12-12 Safari 27.2 实测，只设 jitterBufferTarget 则正常），所以只开 jitterBufferTarget。
+// override 是调试开关（localStorage 的 portal.lowJitter）："target" / "playout" 只开一半，"both" 两者都开（不管浏览器）。
+export function pickLowJitterParts(
+  override: string | null,
+  userAgent: string,
+): LowJitterParts {
+  if (override === "target") return { target: true, playout: false };
+  if (override === "playout") return { target: false, playout: true };
+  if (override === "both") return { target: true, playout: true };
+  return { target: true, playout: !isWebKit(userAgent) };
+}
+
+// 是否为 WebKit 内核（Safari，以及 iOS 上的所有浏览器）；Chromium 系的 UA 也带 AppleWebKit，要排除。
+function isWebKit(userAgent: string): boolean {
+  return (
+    /AppleWebKit\//.test(userAgent) &&
+    !/\b(Chrome|Chromium|Edg|OPR)\//.test(userAgent)
+  );
+}
