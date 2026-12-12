@@ -210,6 +210,15 @@ export function DebugSheet({
     ["Quality", Quality[snap.quality]],
     ["Codec preference", snap.codecPreference],
     ["AV1 decode", snap.av1],
+    [
+      "Jitter target",
+      info.jitterBufferTarget === null
+        ? "default"
+        : typeof info.jitterBufferTarget === "number"
+          ? fmt(info.jitterBufferTarget, 0, "ms")
+          : info.jitterBufferTarget,
+    ],
+    ["Playout-delay", info.playoutDelay],
   ];
 
   const copy = async () => {

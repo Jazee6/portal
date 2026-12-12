@@ -994,12 +994,26 @@ export class PortalClient {
     signaling: boolean;
     connectionState: RTCPeerConnectionState | null;
     iceConnectionState: RTCIceConnectionState | null;
+    // 视频接收端的 jitterBufferTarget（毫秒，null 为浏览器默认）；浏览器不支持时为 "unsupported"，没有视频时为 undefined。
+    jitterBufferTarget: number | null | "unsupported" | undefined;
+    // 应答里是否接受了 playout-delay 扩展头（还没协商时为 null）。
+    playoutDelay: boolean | null;
   } {
+    const pc = this.pc;
+    const r = pc?.getReceivers().find((x) => x.track.kind === "video");
+    const sdp = pc?.currentLocalDescription?.sdp;
     return {
       controllerId: this.controllerId,
       signaling: this.ws?.readyState === 1, // OPEN
-      connectionState: this.pc?.connectionState ?? null,
-      iceConnectionState: this.pc?.iceConnectionState ?? null,
+      connectionState: pc?.connectionState ?? null,
+      iceConnectionState: pc?.iceConnectionState ?? null,
+      jitterBufferTarget: !r
+        ? undefined
+        : "jitterBufferTarget" in r
+          ? (r as RTCRtpReceiver & { jitterBufferTarget: number | null })
+              .jitterBufferTarget
+          : "unsupported",
+      playoutDelay: sdp ? sdp.includes(PLAYOUT_DELAY_URI) : null,
     };
   }
 
@@ -1014,6 +1028,10 @@ export class PortalClient {
     for (const l of this.videoListeners) l();
   }
 }
+
+// playout-delay RTP 扩展头（Host 在低延迟抖动缓冲时带上，见 host/internal/rtc/video.go）。
+const PLAYOUT_DELAY_URI =
+  "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay";
 
 // 设置接收端的抖动缓冲目标；不支持 jitterBufferTarget 的浏览器忽略。
 function applyJitterTarget(r: RTCRtpReceiver, ms: number | null) {
