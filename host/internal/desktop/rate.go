@@ -24,6 +24,8 @@ var (
 	autoFlap    = time.Minute
 	// probeAfter：拥塞降码率后画面静止这么久，就假定带宽已经恢复（见 rateState.probe）。
 	probeAfter = 10 * time.Second
+	// probeRecheck：还在发送（如静止补清）时，过这么久再查一次是否静止了（静止时没有新的估计回调）。
+	probeRecheck = 2 * time.Second
 )
 
 // frameRate 返回编码尺寸 w×h、码率 bitRate 下的帧率：码率低时少出帧，每帧更清楚。limit 是帧率上限（见 fpsCap）。
@@ -134,7 +136,8 @@ func (r *rateState) probe(now time.Time) time.Duration {
 		return 0
 	}
 	if r.sent(now, 0) >= r.bitRate/2 {
-		return 0
+		// 还在发送：画面在动时估计会继续回调；但静止补清的流量停下之后不会再有回调，所以到时再查一次。
+		return probeRecheck
 	}
 	if wait := probeAfter - now.Sub(r.dropAt); wait > 0 {
 		return wait

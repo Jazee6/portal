@@ -279,7 +279,7 @@ func (d *durations) add(v time.Duration) {
 func (winSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Stream, error) {
 	cfg.FPS = cmp.Or(cfg.FPS, maxFPS)
 	s := &winStream{display: displayID, cfg: cfg, out: out, start: make(chan struct{}), quit: make(chan struct{}), done: make(chan struct{}),
-		refine: newRefiner(displayID, 0, cfg.FPS, nil)}
+		refine: newRefiner(displayID, 0, cfg.FPS, cfg.LowDelayBuffer, nil)}
 	s.wantFPS.Store(int32(cfg.FPS))
 	ready := make(chan error, 1)
 	go s.run(ready)

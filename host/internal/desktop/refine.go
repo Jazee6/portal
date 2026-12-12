@@ -38,6 +38,8 @@ type refiner struct {
 	label string
 	// wake 在下一次补清到时调用（在新的 goroutine 上）；为 nil 时由调用方自己按 due 轮询。
 	wake func()
+	// off：不补清（PORTAL_REFINE=0，或低延迟的一帧缓冲，见 newRefiner）。
+	off bool
 
 	mu           sync.Mutex
 	bitRate, fps int
@@ -56,8 +58,11 @@ type refiner struct {
 	timer *time.Timer
 }
 
-func newRefiner(label string, bitRate, fps int, wake func()) *refiner {
-	return &refiner{label: label, bitRate: bitRate, fps: max(fps, 1), wake: wake}
+// newRefiner 创建一路采集的补清调度。lowDelay（编码缓冲约一帧）时不补清：补清帧的大小不受码率控制的缓冲约束
+// （2026-12-12 实测 VideoToolbox 的 DataRateLimits 设置成功但限不住，8 Mbps 下补清帧 100–160 KB、2 Mbps 下 215 KB；
+// 补清期间临时调低 AverageBitRate 也压不住峰值，只是补得更少），画面变化时变化帧要排在一个补清帧后面，与低延迟冲突。
+func newRefiner(label string, bitRate, fps int, lowDelay bool, wake func()) *refiner {
+	return &refiner{label: label, bitRate: bitRate, fps: max(fps, 1), wake: wake, off: refineOff || lowDelay}
 }
 
 // setRate 更新当前码率与帧率（用于排空时间、每帧预算与补清间隔）。
@@ -69,7 +74,7 @@ func (r *refiner) setRate(bitRate, fps int) {
 
 // changed 在按正常方式编码一帧（画面变化或关键帧请求）时调用：之前的补清作废，静止 refineAfter 后重新开始。
 func (r *refiner) changed(now time.Time) {
-	if refineOff {
+	if r.off {
 		return
 	}
 	r.mu.Lock()

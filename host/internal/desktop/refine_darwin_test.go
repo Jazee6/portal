@@ -98,6 +98,7 @@ func TestVTRefineProbe(t *testing.T) {
 		qps      []int // 补清每一步的 QP 上限；0 表示不改上限，只重新编码
 		noDrain  bool  // 只按帧间隔，不等排空
 		auto     bool  // 由 refiner 自己安排（实际的实现）
+		div      int   // 补清期间把 AverageBitRate 降到 rate/div（0 表示不改）
 	}
 	var cases []scenario
 	for _, rate := range []int{8_000_000, 2_000_000} {
@@ -113,6 +114,11 @@ func TestVTRefineProbe(t *testing.T) {
 					scenario{name: "只重编 不等排空", rate: rate, lowDelay: ld, qps: make([]int, 16), noDrain: true})
 			}
 			cases = append(cases, scenario{name: "refiner", rate: rate, lowDelay: ld, qps: []int{0}, auto: true})
+			if ld && os.Getenv("PORTAL_VT_PROBE_DIV") != "" {
+				for _, div := range []int{2, 4, 8} {
+					cases = append(cases, scenario{name: fmt.Sprintf("refiner 码率÷%d", div), rate: rate, lowDelay: ld, qps: []int{0}, auto: true, div: div})
+				}
+			}
 		}
 	}
 	for _, sc := range cases {
@@ -137,9 +143,10 @@ func TestVTRefineProbe(t *testing.T) {
 				mu.Unlock()
 			}}
 			s.wantFPS.Store(60)
-			s.refine = newRefiner("probe", sc.rate, 60, nil)
+			// 低延迟时 refiner 默认关闭，这里照样打开，看补清帧有多大。
+			s.refine = newRefiner("probe", sc.rate, 60, false, nil)
 			if sc.auto {
-				s.refine = newRefiner("probe", sc.rate, 60, s.refineTick)
+				s.refine = newRefiner("probe", sc.rate, 60, false, s.refineTick)
 			}
 			defer s.refine.close()
 			streamsMu.Lock()
@@ -150,6 +157,13 @@ func TestVTRefineProbe(t *testing.T) {
 			defer s.unregister()
 			if err := s.createEncoder(w, h, sc.rate); err != nil {
 				t.Fatal(err)
+			}
+			if sc.lowDelay {
+				var st int32
+				withPool(func() {
+					st = vtSessionSetProperty(s.session, vtKeys["kVTCompressionPropertyKey_DataRateLimits"], dataRateLimits(sc.rate, 60))
+				})
+				t.Logf("DataRateLimits(%d B / %.4f s) 返回 %d", sc.rate/8/60, 1/60.0, st)
 			}
 			defer func() {
 				vtCompressionSessionInvalidate(s.session)
@@ -184,6 +198,19 @@ func TestVTRefineProbe(t *testing.T) {
 			beforeRefine := count()
 			refineStart := time.Now()
 			// 2. 补清：每步等输出，再按输出大小 / 码率留出排空的时间
+			setRate := func(r int) {
+				withPool(func() {
+					s.mu.Lock()
+					vtSessionSetProperty(s.session, vtKeys["kVTCompressionPropertyKey_AverageBitRate"], uintptr(nsNumberInt(r)))
+					if sc.lowDelay {
+						vtSessionSetProperty(s.session, vtKeys["kVTCompressionPropertyKey_DataRateLimits"], dataRateLimits(r, 60))
+					}
+					s.mu.Unlock()
+				})
+			}
+			if sc.div > 0 {
+				setRate(sc.rate / sc.div)
+			}
 			if sc.auto {
 				t0 := time.Now()
 				for time.Since(t0) < 5*time.Second {
@@ -216,6 +243,9 @@ func TestVTRefineProbe(t *testing.T) {
 			refineEnd := time.Now()
 			afterRefine := count()
 			// 3. 恢复上限，画面再变化 20 帧
+			if sc.div > 0 {
+				setRate(sc.rate)
+			}
 			if len(sc.qps) > 0 && sc.qps[0] > 0 {
 				withPool(func() { vtSessionSetProperty(s.session, maxQPKey, uintptr(nsNumberInt(51))) })
 			}

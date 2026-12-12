@@ -206,6 +206,38 @@ func TestHubRateRecoversAfterIdle(t *testing.T) {
 	eventually(t, "又降到流畅", func() bool { return src.last.Load().quality == QualitySmooth })
 }
 
+// 最后一次估计落在静止补清期间（实际发送还接近码率），之后静止、不再有新的估计：补清结束后仍要按 probeAfter 放回上限。
+func TestHubRateRecoversAfterRefine(t *testing.T) {
+	oldDown, oldUp, oldProbe, oldRecheck := autoDownAfter, autoUpAfter, probeAfter, probeRecheck
+	autoDownAfter, autoUpAfter, probeAfter, probeRecheck = 30*time.Millisecond, 60*time.Millisecond, 50*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { autoDownAfter, autoUpAfter, probeAfter, probeRecheck = oldDown, oldUp, oldProbe, oldRecheck })
+
+	src := &flakySource{}
+	h := NewHub(src)
+	defer h.Close()
+	a := &countWriter{}
+	if err := h.Attach("1", a); err != nil {
+		t.Fatal(err)
+	}
+	h.SetLead(a)
+	eventually(t, "按清晰打开", func() bool { s := src.last.Load(); return s != nil && s.quality == QualityClear })
+	h.sending("1", clearBitRate)
+	h.SetEstimate(a, 2_000_000)
+	eventually(t, "降到流畅", func() bool { return src.last.Load().quality == QualitySmooth })
+
+	// 补清期间：实际发送接近码率，估计不变。之后没有流量，也没有新的估计。
+	h.sending("1", 1_800_000)
+	h.SetEstimate(a, 2_000_000)
+	h.mu.Lock()
+	h.streams["1"].rate.sentSince = time.Now().Add(-time.Second + 50*time.Millisecond)
+	h.mu.Unlock()
+	eventually(t, "补清结束后升回清晰", func() bool {
+		s := src.last.Load()
+		r, _ := streamRate(s)
+		return s.quality == QualityClear && r == clearBitRate
+	})
+}
+
 func (h *Hub) testStreamLocked(id string) *stream { return h.streams[id] }
 
 // 高帧率按编码尺寸的宏块速率封顶：2560×1600 及以下到 120，4K、带鱼屏仍为 60。

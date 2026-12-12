@@ -7,7 +7,7 @@ import (
 
 func TestRefinerStartsAfterStill(t *testing.T) {
 	t0 := time.Unix(1000, 0)
-	r := newRefiner("1", 8_000_000, 60, nil)
+	r := newRefiner("1", 8_000_000, 60, false, nil)
 	if _, ok := r.due(t0); ok {
 		t.Fatal("没有编码过画面时不应补清")
 	}
@@ -24,9 +24,18 @@ func TestRefinerStartsAfterStill(t *testing.T) {
 	}
 }
 
+func TestRefinerOffForLowDelay(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	r := newRefiner("1", 8_000_000, 60, true, nil)
+	r.changed(t0)
+	if _, ok := r.due(t0.Add(time.Second)); ok {
+		t.Fatal("一帧缓冲时不应补清")
+	}
+}
+
 func TestRefinerPacesByDrain(t *testing.T) {
 	t0 := time.Unix(1000, 0)
-	r := newRefiner("1", 8_000_000, 60, nil)
+	r := newRefiner("1", 8_000_000, 60, false, nil)
 	r.changed(t0)
 	now := t0.Add(refineAfter)
 	r.refined(now)
@@ -77,7 +86,7 @@ func refineStep(t *testing.T, r *refiner, now time.Time, n int) (time.Time, bool
 
 func TestRefinerSettles(t *testing.T) {
 	t0 := time.Unix(1000, 0)
-	r := newRefiner("1", 8_000_000, 60, nil)
+	r := newRefiner("1", 8_000_000, 60, false, nil)
 	r.changed(t0)
 	now := t0
 	small := 8_000_000 / 60 / 8 / refineSmall / 2
@@ -103,7 +112,7 @@ func TestRefinerSettles(t *testing.T) {
 
 func TestRefinerBacksOffOnDrop(t *testing.T) {
 	t0 := time.Unix(1000, 0)
-	r := newRefiner("1", 2_000_000, 60, nil)
+	r := newRefiner("1", 2_000_000, 60, false, nil)
 	r.changed(t0)
 	now := t0
 	// 编码器一直丢帧：每次退避，不算收敛，直到 refineMax 次。
@@ -124,7 +133,7 @@ func TestRefinerBacksOffOnDrop(t *testing.T) {
 
 func TestRefinerNoOutputCountsAsDrop(t *testing.T) {
 	t0 := time.Unix(1000, 0)
-	r := newRefiner("1", 8_000_000, 60, nil)
+	r := newRefiner("1", 8_000_000, 60, false, nil)
 	r.changed(t0)
 	now, _ := refineStep(t, r, t0, -1)
 	// 一直等不到输出：超时后按丢帧处理，退避后再试。
@@ -140,7 +149,7 @@ func TestRefinerNoOutputCountsAsDrop(t *testing.T) {
 
 func TestRefinerChangeCancels(t *testing.T) {
 	t0 := time.Unix(1000, 0)
-	r := newRefiner("1", 8_000_000, 60, nil)
+	r := newRefiner("1", 8_000_000, 60, false, nil)
 	r.changed(t0)
 	now, _ := refineStep(t, r, t0, 10_000)
 	now, _ = refineStep(t, r, now, 10_000)
@@ -157,7 +166,7 @@ func TestRefinerChangeCancels(t *testing.T) {
 
 func TestRefinerSyncOutputAndRetry(t *testing.T) {
 	t0 := time.Unix(1000, 0)
-	r := newRefiner("1", 8_000_000, 60, nil)
+	r := newRefiner("1", 8_000_000, 60, false, nil)
 	r.changed(t0)
 	now := t0.Add(refineAfter)
 	// 同步编码器在提交的调用里就输出：refined 在提交之前调用，输出照样算到补清帧上。
@@ -183,7 +192,7 @@ func TestRefinerWake(t *testing.T) {
 	refineAfter = 10 * time.Millisecond
 	defer func() { refineAfter = old }()
 	woke := make(chan struct{}, 1)
-	r := newRefiner("1", 8_000_000, 60, func() { woke <- struct{}{} })
+	r := newRefiner("1", 8_000_000, 60, false, func() { woke <- struct{}{} })
 	defer r.close()
 	r.changed(time.Now())
 	select {

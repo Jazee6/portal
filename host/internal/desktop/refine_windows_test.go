@@ -81,7 +81,7 @@ func refineOnce(t *testing.T, dir string, codec Codec, info encoderInfo, idx, ra
 	var outs []rec
 	imgOf := map[int64]int{}
 	cur := 0
-	r := newRefiner("probe", rate, maxFPS, nil)
+	r := newRefiner("probe", rate, maxFPS, false, nil)
 	var e *mfEncoder
 	out := func(s Sample) {
 		r.output(time.Now(), len(s.Data))

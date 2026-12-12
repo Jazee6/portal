@@ -343,7 +343,7 @@ func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 	s := &macStream{out: out, start: time.Now(), forceKey: true, cursor: watchCursor(id, cfg.Cursor),
 		fpsCap: refreshCap(cmp.Or(cfg.FPS, maxFPS), refreshRate(id)), lowDelay: cfg.LowDelayBuffer}
 	s.wantFPS.Store(int32(s.fpsCap))
-	s.refine = newRefiner(displayID, rate, s.fpsCap, s.refineTick)
+	s.refine = newRefiner(displayID, rate, s.fpsCap, s.lowDelay, s.refineTick)
 	streamsMu.Lock()
 	refconSeq++
 	s.refcon = refconSeq
@@ -598,7 +598,11 @@ func (s *macStream) encodeLocked(pb uintptr, captured time.Time, refine bool) {
 		vtSessionSetProperty(s.session, vtKeys["kVTCompressionPropertyKey_DataRateLimits"], dataRateLimits(s.rate, fps))
 	}
 	now := time.Now()
-	s.lastEncode, s.dirty = now, false
+	s.dirty = false
+	if !refine {
+		// 补清帧不占帧率间隔：画面一变化就能马上编码。
+		s.lastEncode = now
+	}
 	d := captured.Sub(s.start)
 	if d <= s.lastPTS {
 		d = s.lastPTS + 1
