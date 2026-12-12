@@ -34,7 +34,6 @@
   "route_relay": "TURN",
   "rtc_connecting": "Connecting",
   "rtc_reconnecting": "Reconnecting",
-  "reconnecting_alert": "Connection lost. Reconnecting…",
   "leave": "Leave",
   "view_disabled": "{capability} isn't open",
   "view_disabled_description": "The Host has disabled it.",

@@ -34,7 +34,6 @@
   "route_relay": "TURN",
   "rtc_connecting": "连接中",
   "rtc_reconnecting": "正在重连",
-  "reconnecting_alert": "连接中断，正在重连…",
   "leave": "离开",
   "view_disabled": "{capability} 未开放",
   "view_disabled_description": "Host 已禁用该 Capability。",

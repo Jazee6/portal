@@ -6,7 +6,6 @@ import {
   LogOutIcon,
   MonitorIcon,
   TerminalIcon,
-  WifiOffIcon,
 } from "lucide-react";
 import {
   type ReactNode,
@@ -20,7 +19,6 @@ import { DebugSheet } from "@/components/debug-sheet";
 import { DriverRequestToasts } from "@/components/desktop-view";
 import { LanguageMenu } from "@/components/language-menu";
 import { type Admitted, usePortal } from "@/components/portal-context";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -198,14 +196,6 @@ export function Workspace({ children }: { children: ReactNode }) {
             <LanguageMenu />
           </div>
         </header>
-        {state.rtc === "reconnecting" && (
-          <div className="p-3 pb-0">
-            <Alert>
-              <WifiOffIcon />
-              <AlertDescription>{m.reconnecting_alert()}</AlertDescription>
-            </Alert>
-          </div>
-        )}
         <div className="flex min-h-0 flex-1 flex-col">{children}</div>
         <DriverRequestToasts />
       </SidebarInset>
