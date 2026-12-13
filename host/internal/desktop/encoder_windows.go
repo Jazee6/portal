@@ -196,12 +196,13 @@ type mfEncoder struct {
 	bitRate int
 	// fps 是帧率上限，用于输出类型、GOP 与样本时长；curFPS 是当前的帧率（随码率降低），约一帧的缓冲按它算。
 	fps, curFPS int
-	// buffer 是码率控制的缓冲（AVEncCommonBufferSize）。
-	buffer   EncodeBuffer
-	mft      com
-	codec    com // ICodecAPI，可能没有
-	events   com // IMFMediaEventGenerator（异步 MFT）
-	provides bool
+	// buffer 是码率控制的缓冲（AVEncCommonBufferSize）；defaultBuffer 是打开时读到的编码器默认值（比特，读不到为 0）。
+	buffer        EncodeBuffer
+	defaultBuffer uint32
+	mft           com
+	codec         com // ICodecAPI，可能没有
+	events        com // IMFMediaEventGenerator（异步 MFT）
+	provides      bool
 	// gpu：绑定了 DXGI 设备管理器，输入是纹理样本；gpuNote 是没能绑定的原因。
 	gpu     bool
 	gpuNote string
@@ -333,6 +334,9 @@ func openEncoder(info encoderInfo, codec Codec, w, h int, rc rateConfig, out fun
 	e.setCodec(&codecRateControlMode, vtUI4, rateControlCBR)
 	e.setCodec(&codecMeanBitRate, vtUI4, uint64(bitRate))
 	e.setCodec(&codecGOPSize, vtUI4, uint64(e.fps*gopSeconds))
+	if e.buffer == BufferHalfSecond {
+		e.defaultBuffer, _ = e.codecUint32(&codecBufferSize)
+	}
 	e.setBufferSize()
 	e.setCodec(&codecBPictureCount, vtUI4, 0)
 	e.setCodec(&codecLowLatency, vtBool, 0xffff)
@@ -388,15 +392,28 @@ func (e *mfEncoder) SetRate(r, fps int) {
 }
 
 // setBufferSize 设置码率控制的缓冲：约一帧为 bitRate / 当前帧率 比特（按上限算的话，实际帧率较低时每帧最多只能
-// 用到一部分码率）；约 0.5 秒为 bitRate / 2 比特，与帧率无关。默认时不设，用编码器的默认值
-// （NVIDIA 约 22 Mbit，8 Mbps 下约 2.7 秒）。不支持中途修改的编码器只在打开时生效。
+// 用到一部分码率）；约 0.5 秒为 bitRate / 2 比特，与帧率无关，但不小于编码器的默认值：它的用意是放大缓冲，
+// 而 NVIDIA 的默认值（约 22 Mbit，8 Mbps 下约 2.7 秒）本来就更大（AMD 读不出默认值，按 bitRate / 2）。
+// 默认时不设。不支持中途修改的编码器只在打开时生效。
 func (e *mfEncoder) setBufferSize() {
 	switch e.buffer {
 	case BufferOneFrame:
 		e.setCodec(&codecBufferSize, vtUI4, uint64(e.bitRate/e.curFPS))
 	case BufferHalfSecond:
-		e.setCodec(&codecBufferSize, vtUI4, uint64(e.bitRate/2))
+		e.setCodec(&codecBufferSize, vtUI4, max(uint64(e.bitRate/2), uint64(e.defaultBuffer)))
 	}
+}
+
+// codecUint32 读一个 VT_UI4 的 ICodecAPI 属性（GetValue）。
+func (e *mfEncoder) codecUint32(api *windows.GUID) (uint32, bool) {
+	if e.codec == 0 {
+		return 0, false
+	}
+	var v variant
+	if r := vcall(e.codec, 8, uintptr(unsafe.Pointer(api)), uintptr(unsafe.Pointer(&v))); int32(r) < 0 || v.VT != vtUI4 {
+		return 0, false
+	}
+	return uint32(v.Val), true
 }
 
 func (e *mfEncoder) setCodec(api *windows.GUID, vt uint16, v uint64) {
