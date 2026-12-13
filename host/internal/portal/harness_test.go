@@ -154,6 +154,9 @@ type sim struct {
 	videoSSRC atomic.Uint32
 	// api 不为空时用它创建 PeerConnection（模拟不同浏览器的编码支持）。
 	api *webrtc.API
+	// auxVideo 是 Hello.aux_video；auxRTP 是色度辅助轨上收到的 RTP 包数（不计入 rtp）。
+	auxVideo bool
+	auxRTP   atomic.Int64
 }
 
 func (s *sim) deliver(f *portalv1.BeaconFrame) { s.inbox <- f }
@@ -219,7 +222,7 @@ func (s *sim) sendHello(portalKey []byte, name string, resumeToken []byte) []byt
 	priv := crypto.NewEphemeral()
 	b, _ := proto.Marshal(&portalv1.Hello{
 		Protocol: &portalv1.ProtocolVersion{Major: 1}, DisplayName: name,
-		PublicKey: priv.PublicKey().Bytes(), ResumeToken: resumeToken,
+		PublicKey: priv.PublicKey().Bytes(), ResumeToken: resumeToken, AuxVideo: s.auxVideo,
 	})
 	kind := portalv1.EnvelopeKind_ENVELOPE_KIND_HELLO
 	s.send(kind, crypto.Seal(crypto.HelloKey(portalKey), b, crypto.AAD(kind, s.id, crypto.HostID)))
@@ -324,13 +327,18 @@ func (s *sim) connectRTC() {
 	s.control = make(chan *portalv1.ControlHostMessage, 1024)
 	opened := make(chan *webrtc.DataChannel, 1)
 	pc.OnTrack(func(tr *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-		s.videoSSRC.Store(uint32(tr.SSRC()))
+		count := &s.rtp
+		if tr.ID() == "desktop-aux" {
+			count = &s.auxRTP
+		} else {
+			s.videoSSRC.Store(uint32(tr.SSRC()))
+		}
 		go func() {
 			for {
 				if _, _, err := tr.ReadRTP(); err != nil {
 					return
 				}
-				s.rtp.Add(1)
+				count.Add(1)
 			}
 		}()
 	})
@@ -400,7 +408,14 @@ func (s *sim) connectRTC() {
 // connected 进入 Portal 并完成 WebRTC。
 func (h *host) connected(name string) *sim {
 	h.t.Helper()
+	return h.connectedWith(name, false)
+}
+
+// connectedWith 同 connected，auxVideo 为 Hello.aux_video。
+func (h *host) connectedWith(name string, auxVideo bool) *sim {
+	h.t.Helper()
 	s := h.hub.connect()
+	s.auxVideo = auxVideo
 	s.enter(h.link(), name)
 	s.connectRTC()
 	return s

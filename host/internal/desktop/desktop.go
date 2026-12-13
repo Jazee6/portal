@@ -55,6 +55,8 @@ type Sample struct {
 	// 延迟测量（见 Hub.Timing）：Captured 是画面的采集时刻（画面静止时重新编码的帧为重新编码的时刻），同一路严格递增；
 	// Submitted 是交给编码器的时刻，Encoded 是编码器输出的时刻。取不到时为零。
 	Captured, Submitted, Encoded time.Time
+	// Aux：4:4:4 的色度辅助帧（见 aux.go），只写给打开了辅助轨的观看者；Captured 是编码它的时刻，晚于它对应的主码流帧。
+	Aux bool
 }
 
 // StreamConfig 是打开采集时的设置。
@@ -80,6 +82,19 @@ type Source interface {
 	Displays() ([]Display, error)
 	// Open 按 cfg 开始采集并编码一个显示器。out 在任意 goroutine 上按顺序调用，不能在 Open 返回之前调用。
 	Open(displayID string, cfg StreamConfig, out func(Sample)) (Stream, error)
+}
+
+// AuxSource 由能编 4:4:4 色度辅助码流的 Source 实现（目前只有 Windows）。
+type AuxSource interface {
+	// Aux 报告是否支持色度辅助码流（StreamSettings.Chroma444）。
+	Aux() bool
+}
+
+// AuxStream 由 AuxSource 打开的 Stream 实现。
+type AuxStream interface {
+	// SetAux 打开或关闭色度辅助码流：打开时画面静止、主码流补完后输出 Aux 的 Sample。编码尺寸放不下辅助帧时不输出。
+	// 调用方可能持有锁，实现不能阻塞。
+	SetAux(on bool)
 }
 
 // AV1Source 由可能有硬件 AV1 编码器的 Source 实现。
@@ -130,8 +145,10 @@ type Hub struct {
 	lead      Writer
 	estimates map[Writer]int
 	// av1 记录能接收 AV1 的观看者；av1Off：AV1 编码器出过错，之后只用 H.264。
-	av1        map[Writer]bool
-	av1Off     bool
+	av1    map[Writer]bool
+	av1Off bool
+	// aux 是打开了色度辅助的观看者 → 它的辅助轨（见 SetAux）。
+	aux        map[Writer]Writer
 	onFallback func(error)
 	onCursor   func(displayID string, c Cursor)
 }
@@ -160,6 +177,8 @@ type stream struct {
 	codec Codec
 	// timing 是 Host 内各段耗时（延迟测量）。
 	timing streamTiming
+	// auxOn：已经让 s 编色度辅助码流（见 reaux）。
+	auxOn bool
 }
 
 type viewer struct {
@@ -172,7 +191,7 @@ type viewer struct {
 
 // NewHub 创建 Hub。
 func NewHub(src Source) *Hub {
-	return &Hub{src: src, streams: map[string]*stream{}, estimates: map[Writer]int{}, av1: map[Writer]bool{}}
+	return &Hub{src: src, streams: map[string]*stream{}, estimates: map[Writer]int{}, av1: map[Writer]bool{}, aux: map[Writer]Writer{}}
 }
 
 // OnFallback 设置 AV1 编码器打不开或运行中出错、改用 H.264 时的回调（在新的 goroutine 上调用）。
@@ -217,6 +236,7 @@ func (h *Hub) Attach(displayID string, w Writer) error {
 	} else {
 		st.codec = h.wantCodec(st)
 	}
+	h.reaux(st)
 	h.keyframe(st)
 	if w == h.lead {
 		h.retarget(displayID, st)
@@ -293,6 +313,8 @@ func (h *Hub) open(displayID string, st *stream) {
 	// 新的编码器按档位码率创建，交一次当前的码率与帧率。
 	st.rate.fresh = true
 	h.retarget(displayID, st)
+	st.auxOn = false
+	h.reaux(st)
 	if st.keyWanted {
 		st.keyWanted = false
 		h.keyframe(st)
@@ -315,6 +337,7 @@ func (h *Hub) Detach(displayID string, w Writer) {
 	if w == h.lead {
 		h.retarget(displayID, st)
 	}
+	h.reaux(st)
 	if len(st.viewers) > 0 {
 		h.recodec(displayID, st)
 		return
@@ -388,6 +411,10 @@ func (h *Hub) write(st *stream, epoch int, codec Codec, smp Sample) {
 	}
 	now := time.Now()
 	st.rate.sent(now, len(smp.Data))
+	if smp.Aux {
+		h.writeAux(st, codec, smp)
+		return
+	}
 	st.timing.frame(smp)
 	if smp.Encoded.IsZero() {
 		smp.Encoded = now
@@ -425,6 +452,20 @@ func (h *Hub) write(st *stream, epoch int, codec Codec, smp Sample) {
 		}
 	}
 	h.mu.Unlock()
+}
+
+// writeAux 把色度辅助帧写给打开了辅助轨的观看者，调用时持有 h.mu，返回时已释放。
+func (h *Hub) writeAux(st *stream, codec Codec, smp Sample) {
+	var outs []Writer
+	for w := range st.viewers {
+		if a := h.aux[w]; a != nil {
+			outs = append(outs, a)
+		}
+	}
+	h.mu.Unlock()
+	for _, a := range outs {
+		_ = a.WriteFrame(string(codec), media.Sample{Data: smp.Data, Timestamp: smp.Captured})
+	}
 }
 
 // Timing 返回 w 正在观看的显示器的 Host 内各段耗时；没有在观看时 ok 为假。
@@ -532,6 +573,49 @@ func (h *Hub) SetAV1(w Writer, ok bool) {
 			h.recodec(id, st)
 		}
 	}
+}
+
+// AuxSupported 报告 Host 能否编 4:4:4 的色度辅助码流（StreamSettings.Chroma444）。
+func (h *Hub) AuxSupported() bool {
+	a, ok := h.src.(AuxSource)
+	return ok && a.Aux()
+}
+
+// SetAux 设置观看者 w 的色度辅助轨（aux 为 nil 表示关闭）。只有走接收路径 B、协商出了辅助视频段的观看者才打开。
+// 观看者离开 Portal 时应以 nil 调用，释放记录。
+func (h *Hub) SetAux(w, aux Writer) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if aux == nil {
+		delete(h.aux, w)
+	} else {
+		h.aux[w] = aux
+	}
+	for _, st := range h.streams {
+		if st.viewers[w] != nil {
+			h.reaux(st)
+		}
+	}
+}
+
+// reaux 按设置与观看者重新判断显示器要不要编色度辅助码流：打开了 4:4:4，并且至少一个观看者打开了辅助轨。
+func (h *Hub) reaux(st *stream) {
+	on := h.settings.Chroma444 && h.AuxSupported()
+	if on {
+		on = false
+		for w := range st.viewers {
+			if h.aux[w] != nil {
+				on = true
+				break
+			}
+		}
+	}
+	a, ok := st.s.(AuxStream)
+	if !ok || on == st.auxOn {
+		return
+	}
+	st.auxOn = on
+	a.SetAux(on)
 }
 
 // Codec 返回显示器当前的编码；没有在采集时返回空串。

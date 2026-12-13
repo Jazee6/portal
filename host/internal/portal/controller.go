@@ -55,6 +55,8 @@ type controller struct {
 	webcodecs bool
 	// av1 表示 Controller 上报愿意接收 AV1（SetVideoCodecs）。
 	av1 bool
+	// auxVideo：Hello.aux_video，网页能处理第二个视频段（4:4:4 的色度辅助轨）。
+	auxVideo bool
 	// cursor 是 Controller 打开的 cursor 通道，没有时为 nil。
 	cursor *cursorConn
 	// rel 是相对鼠标已注入的累计位移，只在注入 goroutine 上读写（见 input.go）。
@@ -158,6 +160,7 @@ func (p *Portal) onHello(c *controller, payload []byte) {
 	}}})
 	c.session = session
 	c.displayName = sanitizeName(hello.GetDisplayName())
+	c.auxVideo = hello.GetAuxVideo()
 
 	switch {
 	case resume != nil:
@@ -280,7 +283,7 @@ func (p *Portal) startPeer(c *controller) {
 		ice = p.ice
 	}
 	mine := func() bool { return p.controllers[c.id] == c }
-	peer, err := rtc.NewPeer(p.cfg.WebRTC, rtc.ICEServers(ice), rtc.Options{Video: p.desktopEnabled(), StartBitRate: desktop.StartBitRate, MaxBitRate: desktop.MaxBitRate}, rtc.Handlers{
+	peer, err := rtc.NewPeer(p.cfg.WebRTC, rtc.ICEServers(ice), rtc.Options{Video: p.desktopEnabled(), AuxVideo: p.desktopEnabled() && c.auxVideo, StartBitRate: desktop.StartBitRate, MaxBitRate: desktop.MaxBitRate}, rtc.Handlers{
 		Signal: func(m *portalv1.SignalMessage) {
 			p.post(func() {
 				if mine() {

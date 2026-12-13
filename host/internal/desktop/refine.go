@@ -56,6 +56,10 @@ type refiner struct {
 	began time.Time
 	bytes int
 	timer *time.Timer
+	// 4:4:4 色度辅助（见 aux.go）：auxOn 时主码流补完后进入辅助阶段（aux），把色度辅助帧按同样的规则补若干次。
+	// auxKey：辅助阶段的下一帧要求关键帧（每次静止都从关键帧开始，网页不用为辅助码流请求关键帧）。
+	// mainDone：这次静止的主码流已经补完，之后再打开辅助时直接进入辅助阶段。
+	auxOn, aux, auxKey, mainDone bool
 }
 
 // newRefiner 创建一路采集的补清调度。lowDelay（编码缓冲约一帧）时不补清：补清帧的大小不受码率控制的缓冲约束
@@ -80,17 +84,48 @@ func (r *refiner) changed(now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.active, r.n, r.small, r.waiting, r.bytes = true, 0, 0, false, 0
+	r.aux, r.mainDone = false, false
 	r.at = now.Add(refineAfter)
 	r.armLocked(now)
 }
 
+// setAux 打开或关闭色度辅助阶段。打开时这次静止的主码流已经补完，就马上开始补辅助帧；关闭时正在补的辅助阶段停下。
+func (r *refiner) setAux(now time.Time, on bool) {
+	if r.off {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if on == r.auxOn {
+		return
+	}
+	r.auxOn = on
+	switch {
+	case !on && r.aux && r.active:
+		r.stop(now, "aux off")
+	case on && !r.active && r.mainDone:
+		r.beginAux(now)
+	}
+	r.armLocked(now)
+}
+
+// beginAux 开始辅助阶段：第一帧是关键帧，仍要等已输出的帧按码率发完。
+func (r *refiner) beginAux(now time.Time) {
+	r.active, r.aux, r.auxKey = true, true, true
+	r.n, r.small, r.waiting, r.bytes = 0, 0, false, 0
+	r.at = now
+}
+
 // refined 在提交补清帧之前调用（编码器可能在提交的调用里就同步输出）；提交失败时调用 retry。
-func (r *refiner) refined(now time.Time) {
+// aux 为真时这一帧是色度辅助帧，key 为真时要编成关键帧。
+func (r *refiner) refined(now time.Time) (aux, key bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.active {
-		return
+		return false, false
 	}
+	aux, key = r.aux, r.aux && r.auxKey
+	r.auxKey = false
 	if r.n == 0 {
 		r.began = now
 	}
@@ -98,6 +133,7 @@ func (r *refiner) refined(now time.Time) {
 	r.waiting, r.sentAt = true, now
 	r.at = now.Add(time.Second / time.Duration(r.fps))
 	r.armLocked(now)
+	return aux, key
 }
 
 // retry 撤回刚记下的补清帧（没能提交），到 t 再试。
@@ -109,6 +145,9 @@ func (r *refiner) retry(now, t time.Time) {
 	}
 	r.n--
 	r.waiting = false
+	if r.aux && r.n == 0 {
+		r.auxKey = true
+	}
 	r.at = t
 	r.armLocked(now)
 }
@@ -127,7 +166,7 @@ func (r *refiner) output(now time.Time, n int) {
 	r.waiting = false
 	r.bytes += n
 	if rateLog != nil {
-		rateLog.Printf("refine display=%s frame=%d bytes=%d after=%v", r.label, r.n, n, now.Sub(r.sentAt).Round(time.Millisecond))
+		rateLog.Printf("refine display=%s aux=%v frame=%d bytes=%d after=%v", r.label, r.aux, r.n, n, now.Sub(r.sentAt).Round(time.Millisecond))
 	}
 	r.count(now, n)
 	r.armLocked(now)
@@ -152,10 +191,19 @@ func (r *refiner) count(now time.Time, n int) {
 	}
 }
 
+// stop 结束这一阶段。主码流补完后如果打开了色度辅助，接着进入辅助阶段。
 func (r *refiner) stop(now time.Time, reason string) {
 	r.active = false
 	if rateLog != nil {
-		rateLog.Printf("refine display=%s frames=%d bytes=%d took=%v reason=%s", r.label, r.n, r.bytes, now.Sub(r.began).Round(time.Millisecond), reason)
+		rateLog.Printf("refine display=%s aux=%v frames=%d bytes=%d took=%v reason=%s", r.label, r.aux, r.n, r.bytes, now.Sub(r.began).Round(time.Millisecond), reason)
+	}
+	if r.aux {
+		r.aux = false
+		return
+	}
+	r.mainDone = true
+	if r.auxOn {
+		r.beginAux(now)
 	}
 }
 

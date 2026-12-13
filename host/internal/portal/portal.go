@@ -358,6 +358,7 @@ func (p *Portal) remove(id string) *controller {
 		p.unwatch(c)
 		if c.peer != nil && c.peer.Video() != nil {
 			p.desktop.SetAV1(c.peer.Video(), false)
+			p.desktop.SetAux(c.peer.Video(), nil)
 		}
 	}
 	p.dropClip(c)

@@ -135,6 +135,7 @@ func settingsFromProto(s *portalv1.StreamSettings) (desktop.StreamSettings, bool
 	default:
 		return out, false
 	}
+	out.Chroma444 = s.GetChroma444()
 	return out, true
 }
 
@@ -157,7 +158,10 @@ func (p *Portal) settingsMessage() *portalv1.ControlHostMessage {
 	if s.KeepResolution {
 		m.Degradation = portalv1.Degradation_DEGRADATION_KEEP_RESOLUTION
 	}
-	return controlEvent(&portalv1.ControlEvent{Event: &portalv1.ControlEvent_StreamSettingsChanged{StreamSettingsChanged: &portalv1.StreamSettingsChanged{Settings: m, WebcodecsReceive: true, HighQuality: true}}})
+	m.Chroma444 = s.Chroma444
+	return controlEvent(&portalv1.ControlEvent{Event: &portalv1.ControlEvent_StreamSettingsChanged{StreamSettingsChanged: &portalv1.StreamSettingsChanged{
+		Settings: m, WebcodecsReceive: true, HighQuality: true, Chroma444: p.desktop.AuxSupported(),
+	}}})
 }
 
 func (p *Portal) qualityMessage() *portalv1.ControlHostMessage {
@@ -348,6 +352,7 @@ func (p *Portal) handleDesktop(c *controller, id uint32, req any) *portalv1.Cont
 			c.peer.Video().SetLowDelay(r.SetReceiveOptions.GetLowLatencyJitterBuffer())
 		}
 		c.webcodecs = r.SetReceiveOptions.GetWebcodecs()
+		p.syncAux(c)
 		return ack
 	case *portalv1.ControlRequest_RequestKeyframe:
 		if c.watching != "" {
@@ -391,6 +396,18 @@ func (p *Portal) syncAV1(c *controller) {
 		return
 	}
 	p.desktop.SetAV1(c.peer.Video(), c.av1 && c.peer.AV1())
+}
+
+// syncAux 把 c 的色度辅助轨交给 Hub：走接收路径 B，并且协商出了辅助视频段时打开。
+func (p *Portal) syncAux(c *controller) {
+	if c.peer == nil || c.peer.Video() == nil {
+		return
+	}
+	var aux desktop.Writer
+	if a := c.peer.Aux(); a != nil && c.webcodecs {
+		aux = a
+	}
+	p.desktop.SetAux(c.peer.Video(), aux)
 }
 
 func (p *Portal) displayList() (*portalv1.DisplayList, error) {

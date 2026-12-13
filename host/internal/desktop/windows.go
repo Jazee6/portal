@@ -237,6 +237,9 @@ type winStream struct {
 	wantFPS  atomic.Int32
 	// noZeroCopy：零拷贝路径持续出错过，这一路之后只走系统内存。
 	noZeroCopy atomic.Bool
+	// wantAux 是 SetAux 的要求；auxFailed：辅助编码器打不开或编码出错过，这一路之后不再编辅助码流。
+	wantAux   atomic.Bool
+	auxFailed atomic.Bool
 	// refine 安排静止补清（见 refine.go），由采集循环按 due 轮询。
 	refine *refiner
 	start  chan struct{}
@@ -265,6 +268,7 @@ type captureDiag struct {
 	ZeroCopyNote      string  // 没有用零拷贝的原因
 	SlotsBusy         int     // 纹理都在编码器手里、延后出帧的次数
 	Refined           int     // 静止补清帧数
+	AuxFrames         int     // 色度辅助帧数
 	Convert, Total    durations
 }
 
@@ -350,6 +354,15 @@ type capture struct {
 	zc           []*zcSlot
 	zeroCopy     bool
 	zeroCopyNote string
+	// 色度辅助码流（见 aux_windows.go）：auxOK 表示编码尺寸放得下辅助帧；auxEnc 在第一次用到时打开（系统内存输入），
+	// auxBuf 是辅助帧，auxStaging 是 GPU 路径回读 BGRA 用的暂存纹理。codec、buffer 是打开辅助编码器用的设置。
+	auxOK      bool
+	auxEnc     *mfEncoder
+	auxBuf     []byte
+	auxStaging com
+	auxOut     func(Sample)
+	codec      Codec
+	buffer     EncodeBuffer
 }
 
 func (s *winStream) run(ready chan<- error) {
@@ -383,8 +396,12 @@ func (s *winStream) run(ready chan<- error) {
 		// 不超过这一路的上限（已按显示器刷新率截过）。
 		fps := min(int(max(s.wantFPS.Load(), 1)), c.fps)
 		frameGap := time.Second / time.Duration(fps)
+		s.syncAux(c)
 		if r := cmp.Or(int(s.wantRate.Load()), rate); r != rate || fps != encFPS {
 			c.enc.SetRate(r, fps)
+			if c.auxEnc != nil {
+				c.auxEnc.SetRate(r, fps)
+			}
 			rate, encFPS = r, fps
 			s.refine.setRate(rate, fps)
 			s.mu.Lock()
@@ -488,11 +505,14 @@ func (s *winStream) refineStep(c *capture, frameGap time.Duration) {
 	if at, ok := s.refine.due(now); !ok || at.After(now) {
 		return
 	}
-	if c.enc.Busy() {
+	if c.enc.Busy() || (c.auxEnc != nil && c.auxEnc.Busy()) {
 		s.refine.delay(now, now.Add(frameGap))
 		return
 	}
-	s.refine.refined(now)
+	if aux, key := s.refine.refined(now); aux {
+		s.refineAux(c, key, now)
+		return
+	}
 	if _, err := c.emit(false, now); err != nil {
 		if !errors.Is(err, errSlotsBusy) {
 			s.setErr(err)
@@ -647,6 +667,11 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), curs
 	}
 	c.clean = make([]byte, c.ow*c.oh*3/2)
 	codec := cmp.Or(cfg.Codec, CodecH264)
+	c.codec, c.buffer, c.auxOK = codec, cfg.Buffer, auxFits(c.ow, c.oh)
+	c.auxOut = func(smp Sample) {
+		smp.Aux = true
+		out(smp)
+	}
 	switch {
 	case !zeroCopy:
 		c.zeroCopyNote = "off"
@@ -736,6 +761,7 @@ func (c *capture) teardown() {
 		c.enc.Close()
 		c.enc = nil
 	}
+	c.closeAux()
 	// 编码器关闭之后才释放它可能还拿着的纹理和设备管理器。
 	c.teardownZeroCopy()
 	c.hdr.release()

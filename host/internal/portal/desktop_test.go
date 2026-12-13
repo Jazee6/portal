@@ -24,6 +24,9 @@ type fakeSource struct {
 	open      int
 	// cursors 是各显示器最近一次打开时的 StreamConfig.Cursor。
 	cursors map[string]func(desktop.Cursor)
+	// aux 为 true 时假装支持色度辅助码流；auxOn 是最近打开的 Stream 收到的 SetAux。
+	aux   atomic.Bool
+	auxOn atomic.Bool
 }
 
 func (f *fakeSource) Displays() ([]desktop.Display, error) {
@@ -38,6 +41,10 @@ type fakeStream struct {
 }
 
 func (f *fakeSource) AV1() bool { return f.av1.Load() }
+
+func (f *fakeSource) Aux() bool { return f.aux.Load() }
+
+func (s *fakeStream) SetAux(on bool) { s.f.auxOn.Store(on) }
 
 func (f *fakeSource) Open(id string, cfg desktop.StreamConfig, out func(desktop.Sample)) (desktop.Stream, error) {
 	f.opens.Add(1)
@@ -58,7 +65,11 @@ func (f *fakeSource) Open(id string, cfg desktop.StreamConfig, out func(desktop.
 			case <-s.stop:
 				return
 			case <-t.C:
-				out(desktop.Sample{Data: []byte{0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x33}, Keyframe: s.key.Swap(false)})
+				now := time.Now()
+				out(desktop.Sample{Data: []byte{0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x33}, Keyframe: s.key.Swap(false), Captured: now})
+				if f.auxOn.Load() {
+					out(desktop.Sample{Data: []byte{0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x33}, Keyframe: true, Captured: now.Add(time.Millisecond), Aux: true})
+				}
 			}
 		}
 	}()
@@ -592,3 +603,58 @@ func TestWebCodecsReceive(t *testing.T) {
 
 // keyframeSettle 不短于 Hub 合并关键帧请求的间隔（desktop.keyframeGap，250 ms）。
 const keyframeSettle = 300 * time.Millisecond
+
+// 色度辅助码流：Hello.aux_video 的观看者多一个视频段；开了 4:4:4、走接收路径 B 时，辅助帧写进这条辅助轨，不进主视频轨。
+func TestDesktopChroma444(t *testing.T) {
+	h, src := startDesktop(t, nil)
+	src.aux.Store(true)
+	a := h.connectedWith("Alice", true)
+	ev := a.event("StreamSettingsChanged", func(e *portalv1.ControlEvent) bool { return e.GetStreamSettingsChanged() != nil }).GetStreamSettingsChanged()
+	if !ev.GetChroma444() || ev.GetSettings().GetChroma444() {
+		t.Fatalf("初始推送：%v", ev)
+	}
+	if n := len(a.pc.GetTransceivers()); n != 2 {
+		t.Fatalf("aux_video 的观看者有 %d 个 transceiver，应为 2", n)
+	}
+	old := h.connected("Bob")
+	if n := len(old.pc.GetTransceivers()); n != 1 {
+		t.Fatalf("旧版网页有 %d 个 transceiver，应为 1", n)
+	}
+	watch(t, a, "1")
+	watch(t, old, "1")
+	set := &portalv1.StreamSettings{Chroma444: true}
+	if r := a.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_SetStreamSettings{SetStreamSettings: &portalv1.SetStreamSettings{Settings: set}}}); r.GetAck() == nil {
+		t.Fatalf("SetStreamSettings: %v", r)
+	}
+	if got := a.settingsChanged(); !got.GetChroma444() {
+		t.Fatalf("收到的设置：%v", got)
+	}
+	if !h.p.desktop.Settings().Chroma444 {
+		t.Fatal("Hub 没有开 4:4:4")
+	}
+	// 还没走接收路径 B：不编辅助码流。
+	time.Sleep(100 * time.Millisecond)
+	if src.auxOn.Load() || a.auxRTP.Load() != 0 {
+		t.Fatal("没走接收路径 B 时不应编辅助码流")
+	}
+	recv := func(s *sim, on bool) {
+		t.Helper()
+		if r := s.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_SetReceiveOptions{SetReceiveOptions: &portalv1.SetReceiveOptions{Webcodecs: on}}}); r.GetAck() == nil {
+			t.Fatalf("SetReceiveOptions: %v", r)
+		}
+	}
+	// 旧版网页走接收路径 B：没有辅助视频段，也不开。
+	recv(old, true)
+	time.Sleep(100 * time.Millisecond)
+	if src.auxOn.Load() {
+		t.Fatal("没有辅助视频段的观看者不应打开辅助码流")
+	}
+	recv(a, true)
+	waitFor(t, "打开辅助码流", src.auxOn.Load)
+	waitFor(t, "辅助轨收到 RTP", func() bool { return a.auxRTP.Load() > 3 })
+	if old.auxRTP.Load() != 0 {
+		t.Fatal("旧版网页不应收到辅助帧")
+	}
+	recv(a, false)
+	waitFor(t, "关掉辅助码流", func() bool { return !src.auxOn.Load() })
+}

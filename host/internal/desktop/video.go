@@ -107,6 +107,8 @@ type StreamSettings struct {
 	HighBitRate bool
 	// KeepResolution：带宽不足时不降分辨率（自动档停在清晰），帧率最低降到 5（见 frameRate）。
 	KeepResolution bool
+	// Chroma444：给走接收路径 B 的观看者编色度辅助码流（见 aux.go、Hub.SetAux）。
+	Chroma444 bool
 }
 
 // fpsCap 返回编码尺寸 w×h 的帧率上限：high 为假时是 maxFPS；为真时按 H.264 Level 5.2 的宏块速率算，
