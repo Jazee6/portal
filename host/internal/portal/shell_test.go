@@ -144,6 +144,11 @@ func TestShellSession(t *testing.T) {
 	b := h.connected("Bob")
 	bsh := b.openShell(sess.GetId())
 	replay := bsh.waitFor("D1ONE")
+	// D1ONE 之后 shell 还会输出提示符，回放可能比 full 多出这一截：等第一个接入者也收到。
+	for deadline := time.Now().Add(5 * time.Second); !strings.HasSuffix(full, replay) && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+		full = ash.output()
+	}
 	if !strings.HasSuffix(full, replay) || !strings.Contains(replay, "hello-3") {
 		t.Fatalf("回放与原始输出不一致（%d / %d 字节）", len(replay), len(full))
 	}
