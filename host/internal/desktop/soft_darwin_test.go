@@ -43,8 +43,9 @@ func TestSoftDarwin(t *testing.T) {
 				f[y*w+x] = byte(v)
 			}
 		}
-		for j := w * h; j < len(f); j++ {
-			f[j] = byte(120 + j%16)
+		// NV12 的色度交错排列：U 取 60 左右、V 取 190 左右，拆反了就看得出来。
+		for j := w * h; j < len(f); j += 2 {
+			f[j], f[j+1] = byte(60+j%8), byte(190-j%6)
 		}
 		return f
 	}
@@ -78,6 +79,8 @@ func TestSoftDarwin(t *testing.T) {
 		t.Fatalf("createSoft: %dx%d fpsCap=%d", ew, eh, s.fpsCap)
 	}
 	srcs := make([][]byte, n)
+	// byCaptured 把输出帧对回源图（码率控制会跳帧）。
+	byCaptured := map[time.Time]int{}
 	s.mu.Lock()
 	for i := range n {
 		srcs[i] = img(i)
@@ -85,7 +88,9 @@ func TestSoftDarwin(t *testing.T) {
 		if i == 10 {
 			s.forceKey = true
 		}
-		s.encodeLocked(pb, time.Now(), false)
+		captured := time.Now()
+		s.encodeLocked(pb, captured, false)
+		byCaptured[s.start.Add(s.lastPTS)] = i
 		cvPixelBufferRelease(pb)
 		time.Sleep(time.Second / 30)
 	}
@@ -131,20 +136,35 @@ func TestSoftDarwin(t *testing.T) {
 	if len(raw) != size*len(out) {
 		t.Fatalf("decoded %d frames, encoded %d", len(raw)/size, len(out))
 	}
-	if len(out) != n {
-		t.Logf("encoder skipped %d frames", n-len(out))
-		return // 跳过的帧使画面与源图错开，只比较全部输出时的画面
+	t.Logf("encoder skipped %d of %d frames", n-len(out), n)
+	chroma := func(f []byte) (u, v float64) {
+		for j := w * h; j < len(f); j += 2 {
+			u += float64(f[j])
+			v += float64(f[j+1])
+		}
+		k := float64(w * h / 4)
+		return u / k, v / k
 	}
-	for i := 0; i < n; i += 5 {
+	for k, smp := range out {
+		i, ok := byCaptured[smp.Captured]
+		if !ok {
+			t.Fatalf("output %d: Captured %v matches no input", k, smp.Captured)
+		}
+		dec := raw[k*size : (k+1)*size]
 		var se float64
 		for j := range w * h {
-			d := float64(raw[i*size+j]) - float64(srcs[i][j])
+			d := float64(dec[j]) - float64(srcs[i][j])
 			se += d * d
 		}
 		p := 10 * math.Log10(255*255/(se/float64(w*h)))
-		t.Logf("frame %d: Y PSNR %.1f dB, %d bytes", i, p, len(out[i].Data))
+		du, dv := chroma(dec)
+		su, sv := chroma(srcs[i])
+		t.Logf("output %d = frame %d: Y PSNR %.1f dB, U %.1f (src %.1f), V %.1f (src %.1f), %d bytes", k, i, p, du, su, dv, sv, len(smp.Data))
 		if p < 25 {
 			t.Errorf("frame %d: Y PSNR %.1f dB", i, p)
+		}
+		if math.Abs(du-su) > 3 || math.Abs(dv-sv) > 3 {
+			t.Errorf("frame %d: chroma U %.1f V %.1f, source U %.1f V %.1f", i, du, dv, su, sv)
 		}
 	}
 }

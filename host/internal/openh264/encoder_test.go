@@ -51,8 +51,9 @@ func frame(w, h, i int) (y, u, v []byte) {
 	}
 	for r := range h / 2 {
 		for c := range w / 2 {
-			u[r*w/2+c] = byte(128 + (c % 20) - 10)
-			v[r*w/2+c] = byte(128 + (r % 20) - 10)
+			// U、V 取明显不同的值，拆反了就看得出来。
+			u[r*w/2+c] = byte(60 + c%8)
+			v[r*w/2+c] = byte(190 - r%8)
 		}
 	}
 	return
@@ -155,12 +156,25 @@ func TestEncoder(t *testing.T) {
 		t.Fatalf("decoded %d bytes, want %d frames", len(raw), len(frames))
 	}
 	for i := 0; i < len(frames); i += 10 {
-		p := psnr(frames[i][0], raw[i*size:i*size+w*h])
-		t.Logf("frame %d: Y PSNR %.1f dB", i, p)
+		f := raw[i*size : (i+1)*size]
+		p := psnr(frames[i][0], f[:w*h])
+		mu, mv := mean(f[w*h:w*h*5/4]), mean(f[w*h*5/4:])
+		t.Logf("frame %d: Y PSNR %.1f dB, U mean %.1f (src %.1f), V mean %.1f (src %.1f)", i, p, mu, mean(frames[i][1]), mv, mean(frames[i][2]))
 		if p < 25 {
 			t.Errorf("frame %d: Y PSNR %.1f dB, picture looks wrong", i, p)
 		}
+		if math.Abs(mu-mean(frames[i][1])) > 3 || math.Abs(mv-mean(frames[i][2])) > 3 {
+			t.Errorf("frame %d: chroma means U %.1f V %.1f differ from the source", i, mu, mv)
+		}
 	}
+}
+
+func mean(b []byte) float64 {
+	s := 0
+	for _, v := range b {
+		s += int(v)
+	}
+	return float64(s) / float64(len(b))
 }
 
 func psnr(a, b []byte) float64 {

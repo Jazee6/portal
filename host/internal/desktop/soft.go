@@ -33,8 +33,10 @@ var (
 
 	softMu sync.Mutex
 	// softNotify 在第一次加载成功（err 为 nil）或加载失败时调用；softNoted 记下已经通知过的结果，同样的结果不重复通知。
+	// softErr 是最近一次加载失败的原因（成功后清空）：回调注册得晚时（Windows 在 NewSource 里就开始加载）补发。
 	softNotify func(err error)
 	softNoted  = map[bool]bool{}
+	softErr    error
 	// softLoading 是正在进行的加载（下载可能要数秒，不随某次打开超时而中断）。
 	softLoading chan struct{}
 	softLib     *openh264.Lib
@@ -48,6 +50,34 @@ func OnOpenH264(f func(err error)) {
 	softMu.Lock()
 	defer softMu.Unlock()
 	softNotify = f
+	switch {
+	case softLib != nil:
+		softNoteLocked(nil)
+	case softErr != nil:
+		softNoteLocked(softErr)
+	}
+}
+
+// softNoteLocked 通知一次加载结果（同样的结果只通知一次）；还没有回调时不记，等注册时补发。调用时持有 softMu。
+func softNoteLocked(err error) {
+	if softNotify == nil || softNoted[err == nil] {
+		return
+	}
+	softNoted[err == nil] = true
+	go softNotify(err)
+}
+
+// softDone 记下一次加载的结果。
+func softDone(lib *openh264.Lib, err error) {
+	softMu.Lock()
+	defer softMu.Unlock()
+	softLoading = nil
+	if err == nil {
+		softLib, softErr = lib, nil
+	} else {
+		softErr = err
+	}
+	softNoteLocked(err)
 }
 
 // softAllowed 报告本机能否用 OpenH264：没有被停用，且 Cisco 提供了这个平台的二进制。
@@ -72,19 +102,8 @@ func loadSoft(ctx context.Context) (*openh264.Lib, error) {
 		softLoading = done
 		go func() {
 			lib, err := openh264.Load(context.Background())
-			softMu.Lock()
-			softLoading = nil
-			if err == nil {
-				softLib = lib
-			}
-			notify := softNotify
-			first := !softNoted[err == nil]
-			softNoted[err == nil] = true
-			softMu.Unlock()
+			softDone(lib, err)
 			close(done)
-			if notify != nil && first {
-				go notify(err)
-			}
 		}()
 	}
 	done := softLoading
