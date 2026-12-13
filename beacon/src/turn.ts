@@ -22,15 +22,20 @@ type TurnResponse = {
 /**
  * 签发 STUN + TURN（customIdentifier = portalId）。未配置 TURN 密钥或 API 出错时只返回 STUN。
  */
+export function stunOnly(): IceServers {
+  return create(IceServersSchema, { servers: [STUN], expiresAtUnixMs: 0n });
+}
+
+/** IceServers 中 TURN 凭证的 username（去重）。 */
+export function turnUsernames(ice: IceServers): string[] {
+  return [...new Set(ice.servers.map((s) => s.username).filter(Boolean))];
+}
+
 export async function issueIceServers(
   env: Env,
   portalId: string,
 ): Promise<IceServers> {
-  const stunOnly = create(IceServersSchema, {
-    servers: [STUN],
-    expiresAtUnixMs: 0n,
-  });
-  if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return stunOnly;
+  if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return stunOnly();
 
   const issuedAt = Date.now();
   let body: TurnResponse;
@@ -51,12 +56,12 @@ export async function issueIceServers(
     );
     if (!res.ok) {
       console.error("TURN API error", res.status, await res.text());
-      return stunOnly;
+      return stunOnly();
     }
     body = await res.json();
   } catch (err) {
     console.error("TURN API request failed", err);
-    return stunOnly;
+    return stunOnly();
   }
 
   const servers = (body.iceServers ?? []).map((s) =>
@@ -67,9 +72,38 @@ export async function issueIceServers(
       credential: s.credential ?? "",
     }),
   );
-  if (servers.length === 0) return stunOnly;
+  if (servers.length === 0) return stunOnly();
   return create(IceServersSchema, {
     servers,
     expiresAtUnixMs: BigInt(issuedAt + TURN_TTL_SECONDS * 1000),
   });
+}
+
+/** 吊销 TURN 凭证，已经过期或不存在的凭证（404）视为成功。返回未能吊销的 username。 */
+export async function revokeTurnCredentials(
+  env: Env,
+  usernames: string[],
+): Promise<string[]> {
+  const failed: string[] = [];
+  await Promise.all(
+    usernames.map(async (u) => {
+      try {
+        const res = await fetch(
+          `${TURN_API}/${encodeURIComponent(env.TURN_KEY_ID)}/credentials/${encodeURIComponent(u)}/revoke`,
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${env.TURN_KEY_API_TOKEN}` },
+          },
+        );
+        if (!res.ok && res.status !== 404) {
+          console.error("TURN revoke error", res.status, await res.text());
+          failed.push(u);
+        }
+      } catch (err) {
+        console.error("TURN revoke failed", err);
+        failed.push(u);
+      }
+    }),
+  );
+  return failed;
 }

@@ -395,6 +395,13 @@ func TestJoinCodeResolvedBeforeRequest(t *testing.T) {
 	}
 }
 
+func TestTurnQuotaExceeded(t *testing.T) {
+	h := start(t, nil)
+	f := &portalv1.BeaconFrame{Frame: &portalv1.BeaconFrame_TurnQuotaExceeded{TurnQuotaExceeded: &portalv1.TurnQuotaExceeded{QuotaBytes: 1 << 31}}}
+	h.hub.events <- f
+	h.wait("配额提示", func(v View) bool { return v.TurnQuotaExceeded })
+}
+
 func TestJoinCodePausesAfterFailures(t *testing.T) {
 	h := start(t, func(c *Config) { c.JoinTimeout = 100 * time.Millisecond })
 	for i := range MaxJoinFailures {

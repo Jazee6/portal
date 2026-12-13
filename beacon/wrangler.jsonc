@@ -52,6 +52,8 @@
     "RELEASE_URL": "https://github.com/Jazee6/portal/releases",
     // Host 断线后保留 Portal 的秒数。
     "HOST_GRACE_SECONDS": "60",
+    // TURN 软配额的查询间隔（秒）。配额本身默认关闭，启用方法见 beacon/README.md。
+    "TURN_QUOTA_CHECK_SECONDS": "300",
   },
   // Cloudflare Realtime TURN 的密钥。部署时必须配置；本地开发未配置时只下发 STUN。
   "secrets": {

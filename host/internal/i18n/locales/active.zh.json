@@ -41,6 +41,7 @@
   "notice.hdrFallback": "HEVC（HDR）编码出错，已改用 SDR：{{.Err}}",
   "notice.openH264": "本机没有可用的 H.264 编码器，Desktop 改用 OpenH264 软件编码（OpenH264 Video Codec provided by Cisco Systems, Inc.），可用 --no-openh264 停用",
   "notice.openH264Failed": "OpenH264 加载失败，Desktop 暂时没有画面：{{.Err}}",
+  "notice.turnQuota": "这个 Portal 已用完 Beacon 的 TURN 中继配额，需要中继的连接会断开，直连不受影响。自部署 Beacon 可解除限制（见 README）。",
   "approval.title": "Approval 请求",
   "approval.name": "显示名",
   "approval.location": "地区",

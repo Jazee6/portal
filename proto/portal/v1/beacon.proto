@@ -124,6 +124,8 @@ message BeaconFrame {
     Disconnected disconnected = 9;
     // → Host：每次连接（含断线重连）后的第一帧
     ControllerRoster controller_roster = 10;
+    // → Host 和已接纳的 Controller
+    TurnQuotaExceeded turn_quota_exceeded = 11;
   }
 }
 
@@ -158,6 +160,13 @@ message IceServers {
   repeated IceServer servers = 1;
   // 凭证过期时间（Unix 毫秒）；0 表示不过期（无 TURN 时）。
   int64 expires_at_unix_ms = 2;
+}
+
+// 本 Portal 的 TURN 流量超过 Beacon 的软配额：已签发的 TURN 凭证已吊销，之后只下发 STUN。
+// 经 TURN 中继的连接会断开，P2P 直连不受影响。Host 重连、Controller 被接纳时若已超额会再收到一次。
+message TurnQuotaExceeded {
+  // 配额（字节，按 TURN 服务器发出的流量计）。
+  int64 quota_bytes = 1;
 }
 
 message NameplateAllocated {

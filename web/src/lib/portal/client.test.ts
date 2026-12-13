@@ -623,6 +623,21 @@ describe("P2P 连通超时", () => {
   });
 });
 
+describe("TURN 配额", () => {
+  test("Beacon 报告超额后，admitted 状态带上 turnQuotaExceeded", async () => {
+    const { client } = await connectControl();
+    expect(client.getState()).toMatchObject({ turnQuotaExceeded: false });
+    sockets[0]!.deliver({
+      case: "turnQuotaExceeded",
+      value: { quotaBytes: 2n ** 31n },
+    });
+    await until(
+      client,
+      (s) => s.phase === "admitted" && s.turnQuotaExceeded,
+    );
+  });
+});
+
 describe("control 请求", () => {
   test("按 id 对应响应，Host 的错误作为响应返回", async () => {
     const { client, control } = await connectControl();

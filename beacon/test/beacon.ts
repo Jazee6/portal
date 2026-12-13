@@ -23,6 +23,13 @@ export const CF = { country: "CN", region: "Shanghai", city: "Shanghai" };
 
 export type TurnCall = { url: string; body: unknown };
 
+/** TURN 软配额的模拟：egressBytes 为 GraphQL 返回的用量，调用记录在 queries / revoked 中。 */
+export type QuotaMock = {
+  egressBytes: number;
+  queries: string[];
+  revoked: string[];
+};
+
 /** 在 workerd 中启动 Beacon。TURN API 由 outboundService 模拟，调用记录在 turnCalls 中。 */
 export function startBeacon(
   opts: {
@@ -32,9 +39,12 @@ export function startBeacon(
     releaseUrl?: string;
     /** 模拟静态资源绑定 ASSETS。 */
     assets?: (req: Request) => Response | Promise<Response>;
+    /** 启用 TURN 软配额（需同时 turn: true），查询间隔 1 秒。 */
+    quotaBytes?: number;
   } = {},
 ) {
   const turnCalls: TurnCall[] = [];
+  const quota: QuotaMock = { egressBytes: 0, queries: [], revoked: [] };
   // 用 v4 的扁平写法描述 Worker，再转换成 Miniflare 5 的配置结构。
   const options = convertV4MiniflareOptions({
     // wrangler 把 scripts/ 下的 run 脚本打包成单独的文本模块，与入口一起显式列出。
@@ -66,8 +76,38 @@ export function startBeacon(
       HOST_GRACE_SECONDS: String(opts.graceSeconds ?? 60),
       TURN_KEY_ID: opts.turn ? "key-id" : "",
       TURN_KEY_API_TOKEN: opts.turn ? "key-token" : "",
+      TURN_QUOTA_CHECK_SECONDS: "1",
+      ...(opts.quotaBytes && {
+        TURN_QUOTA_BYTES: String(opts.quotaBytes),
+        TURN_QUOTA_ACCOUNT_ID: "account-id",
+        TURN_QUOTA_API_TOKEN: "analytics-token",
+      }),
     },
     outboundService: async (req) => {
+      const url = new URL(req.url);
+      if (url.hostname === "api.cloudflare.com") {
+        const { query } = (await req.json()) as { query: string };
+        quota.queries.push(query);
+        return Response.json({
+          data: {
+            viewer: {
+              accounts: [
+                {
+                  callsTurnUsageAdaptiveGroups: [
+                    { sum: { egressBytes: quota.egressBytes } },
+                  ],
+                },
+              ],
+            },
+          },
+          errors: null,
+        }) as never;
+      }
+      const revoke = /\/credentials\/([^/]+)\/revoke$/.exec(url.pathname);
+      if (revoke) {
+        quota.revoked.push(decodeURIComponent(revoke[1]!));
+        return new Response(null, { status: 204 }) as never;
+      }
       turnCalls.push({ url: req.url, body: await req.json() });
       return new Response(
         JSON.stringify({
@@ -84,7 +124,7 @@ export function startBeacon(
                 "turn:turn.cloudflare.com:53?transport=udp",
                 "turns:turn.cloudflare.com:443?transport=tcp",
               ],
-              username: "user",
+              username: `user-${turnCalls.length}`,
               credential: "secret",
             },
           ],
@@ -94,7 +134,7 @@ export function startBeacon(
     },
   });
   const mf = new Miniflare(options);
-  return { mf, turnCalls };
+  return { mf, turnCalls, quota };
 }
 
 let ipCounter = 0;

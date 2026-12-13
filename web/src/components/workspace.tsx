@@ -121,6 +121,16 @@ export function Workspace({ children }: { children: ReactNode }) {
     }
   }, [state.access]);
 
+  // Beacon 吊销了 TURN 凭证：提示一次，不自动消失。
+  useEffect(() => {
+    if (state.turnQuotaExceeded)
+      toast.warning(m.turn_quota_exceeded(), {
+        id: "turn-quota",
+        duration: Infinity,
+        closeButton: true,
+      });
+  }, [state.turnQuotaExceeded]);
+
   const current = views.find((v) =>
     matchRoute({ to: `/p/$portalId/${v.view}`, params: { portalId } }),
   );

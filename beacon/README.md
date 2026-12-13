@@ -45,7 +45,27 @@ Beacon 不保存任何持久的业务数据：每个 Portal 一个 `PortalDO`，
    bun run --filter @portal/beacon deploy
    ```
 
-5. 用自部署实例的 `/run`（`curl -fsSL https://<你的域名>/run | sh`）启动的 Host 会自动连接该实例；已安装的 Host 用 `--beacon https://<你的域名>` 或环境变量 `PORTAL_BEACON` 指定。
+5. （可选）TURN 软配额，默认关闭，见下一节。
+6. 用自部署实例的 `/run`（`curl -fsSL https://<你的域名>/run | sh`）启动的 Host 会自动连接该实例；已安装的 Host 用 `--beacon https://<你的域名>` 或环境变量 `PORTAL_BEACON` 指定。
+
+## TURN 软配额（可选）
+
+Cloudflare 不支持给单个 TURN 凭证设流量上限，所以 Beacon 自己做软配额：Host 在线期间，`PortalDO` 的 Alarm 每 `vars.TURN_QUOTA_CHECK_SECONDS` 秒（默认 300）向 GraphQL Analytics 查一次这个 Portal 的 TURN 用量（`callsTurnUsageAdaptiveGroups`，按 `customIdentifier = portalId` 汇总 `egressBytes`，也就是计费的流量）。超过阈值后：
+
+- 吊销这个 Portal 签发过的全部 TURN 凭证，之后只下发 STUN。经 TURN 中继的连接会断开，P2P 直连不受影响；
+- 向 Host 和已接纳的 Controller 发 `TurnQuotaExceeded`，两端提示可以自部署 Beacon 解除限制。
+
+只有签发过 TURN 凭证的 Portal 才会查询。Analytics 的数据有延迟，实际截断会晚于超额的时刻。GraphQL 的限额是每个账号 5 分钟 300 次，按默认间隔，同时在用 TURN 的 Portal 超过约 300 个时部分查询会失败，下次 Alarm 再查。
+
+启用时配置三个 secret（三个都有才启用；用 secret 是为了不被下一次部署覆盖）：
+
+```sh
+bunx wrangler secret put TURN_QUOTA_BYTES       # 每个 Portal 的配额（字节），如 2147483648
+bunx wrangler secret put TURN_QUOTA_ACCOUNT_ID  # TURN Key 所在的 Cloudflare 账号 ID
+bunx wrangler secret put TURN_QUOTA_API_TOKEN   # 具有 Account → Account Analytics → Read 权限的 API 令牌
+```
+
+`TURN_QUOTA_API_TOKEN` 是 Cloudflare 的 API 令牌，与 TURN Key 的 `TURN_KEY_API_TOKEN` 不是一回事。
 
 ## 开发与测试
 

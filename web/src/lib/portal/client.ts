@@ -104,6 +104,8 @@ export type State =
       route: Route | null;
       // Desktop 未开放或尚未收到时为 null。
       driver: DriverState | null;
+      // Beacon 已吊销本 Portal 的 TURN 凭证（流量超过配额），只能直连。
+      turnQuotaExceeded: boolean;
     }
   | { phase: "closed"; reason: CloseReason; hostVersion?: string };
 
@@ -218,6 +220,7 @@ export class PortalClient {
   private nextRequestId = 1;
   private requests = new Map<number, PendingRequest>();
   private iceServers: IceServers | null = null;
+  private turnQuotaExceeded = false;
   private earlySignals: SignalMessage[] = [];
   private remoteCandidates: RTCIceCandidateInit[] = [];
   private capabilities: Capability[] = [];
@@ -370,6 +373,11 @@ export class PortalClient {
         return this.setHostOnline(frame.frame.value.connected);
       case "iceServers":
         return this.onIceServers(frame.frame.value);
+      case "turnQuotaExceeded":
+        this.turnQuotaExceeded = true;
+        if (this.state.phase === "admitted")
+          this.patchAdmitted({ turnQuotaExceeded: true });
+        return;
       case "disconnected":
         return this.onDisconnected(frame.frame.value.reason);
       case "envelope": {
@@ -656,6 +664,7 @@ export class PortalClient {
       rtc: "connecting",
       route: null,
       driver: null,
+      turnQuotaExceeded: this.turnQuotaExceeded,
     });
     // IceServers 可能先于 Admitted 被处理（两者经不同路径到达）。
     if (this.iceServers && !this.pc) this.createPeer();

@@ -60,6 +60,7 @@ class FakeClient {
     capabilities: [],
     hostVersion: "",
     hostOs: "",
+    turnQuotaExceeded: false,
     rtc: "connected",
     route: "direct",
     driver: null,

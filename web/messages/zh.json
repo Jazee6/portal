@@ -250,6 +250,7 @@
   "desktop_receive_path_video": "浏览器解码",
   "desktop_receive_path_webcodecs": "WebCodecs（实验）",
   "desktop_webcodecs_failed": "这里用不了 WebCodecs，已改回浏览器解码。",
+  "turn_quota_exceeded": "这个 Portal 已用完此 Beacon 的 TURN 中继配额，需要中继的连接会断开，直连不受影响。自部署 Beacon 可解除限制。",
   "desktop_shortcuts": "快捷键",
   "desktop_shortcut_start": "开始菜单",
   "desktop_shortcut_show_desktop": "显示桌面",

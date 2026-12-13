@@ -18,7 +18,14 @@ import {
 } from "./frames";
 import { hashesEqual, hashToken, newControllerId } from "./ids";
 import { nameplateRegistry } from "./nameplate-registry";
-import { issueIceServers } from "./turn";
+import { quotaConfig, turnEgressBytes } from "./quota";
+import {
+  issueIceServers,
+  revokeTurnCredentials,
+  stunOnly,
+  TURN_TTL_SECONDS,
+  turnUsernames,
+} from "./turn";
 
 /** 每个 Portal 同时存在的未接纳 Controller 上限。 */
 export const MAX_PENDING_CONTROLLERS = 10;
@@ -30,6 +37,8 @@ export const MAX_FRAME_BYTES = 64 * 1024;
 const WATCHDOG_MS = 10 * 60 * 1000;
 /** Host 的 TURN 凭证剩余有效期低于该值时重新签发。 */
 const HOST_ICE_REFRESH_MS = 60 * 60 * 1000;
+/** 记录的 TURN username 上限（用于超额时吊销），超出时丢掉最早的。 */
+const MAX_TURN_USERS = 500;
 
 const HOST = "host";
 
@@ -55,6 +64,7 @@ export const DO_HEADER = {
 
 type Stored = {
   portalId: string;
+  createdAt: number;
   hostTokenHash: string;
   /** 当前 Host 连接的代号；被新连接替换的旧连接据此忽略自己的 close 事件。 */
   hostConn?: string;
@@ -65,6 +75,10 @@ type Stored = {
   resolvedWhileAway?: string;
   joinTimes?: number[];
   hostIce?: Uint8Array;
+  /** 本 Portal 签发过的 TURN 凭证，超过配额时逐个吊销。 */
+  turnUsers?: string[];
+  /** TURN 流量已超过配额：凭证已吊销，不再签发。 */
+  turnQuotaExceeded?: boolean;
 };
 
 /**
@@ -89,7 +103,12 @@ export class PortalDO extends DurableObject<Env> {
   async init(portalId: string, hostTokenHash: string): Promise<boolean> {
     if (await this.get("portalId")) return false;
     const now = Date.now();
-    await this.ctx.storage.put({ portalId, hostTokenHash, hostLostAt: now });
+    await this.ctx.storage.put({
+      portalId,
+      hostTokenHash,
+      createdAt: now,
+      hostLostAt: now,
+    });
     // Host 一直没连上时由 Alarm 清理。
     await this.ctx.storage.setAlarm(now + this.graceMs);
     return true;
@@ -143,7 +162,7 @@ export class PortalDO extends DurableObject<Env> {
     server.serializeAttachment({ role: "host", conn } satisfies HostAttachment);
     await this.ctx.storage.put("hostConn", conn);
     await this.ctx.storage.delete("hostLostAt");
-    await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_MS);
+    await this.ctx.storage.setAlarm(Date.now() + this.watchdogMs);
 
     // 第一帧：当前在线的完整名单，Host 据此替换本地列表。
     const controllers = this.controllers();
@@ -165,6 +184,12 @@ export class PortalDO extends DurableObject<Env> {
         value: { nameplate: resolved },
       });
       await this.ctx.storage.delete("resolvedWhileAway");
+    }
+    if (await this.get("turnQuotaExceeded")) {
+      sendFrame(server, {
+        case: "turnQuotaExceeded",
+        value: this.quotaFrame(),
+      });
     }
     if (!wasConnected) {
       for (const { ws } of controllers)
@@ -290,7 +315,8 @@ export class PortalDO extends DurableObject<Env> {
     }
     const now = Date.now();
     if (await this.hostSocket()) {
-      await this.ctx.storage.setAlarm(now + WATCHDOG_MS);
+      await this.checkTurnQuota();
+      await this.ctx.storage.setAlarm(Date.now() + this.watchdogMs);
       return;
     }
     const lostAt = await this.get("hostLostAt");
@@ -376,10 +402,20 @@ export class PortalDO extends DurableObject<Env> {
     } satisfies ControllerAttachment);
 
     const portalId = (await this.get("portalId"))!;
+    if (await this.get("turnQuotaExceeded")) {
+      sendFrame(target.ws, { case: "iceServers", value: stunOnly() });
+      sendFrame(target.ws, {
+        case: "turnQuotaExceeded",
+        value: this.quotaFrame(),
+      });
+      await this.sendToHost({ case: "iceServers", value: stunOnly() });
+      return;
+    }
     const [controllerIce, hostIce] = await Promise.all([
       issueIceServers(this.env, portalId),
       this.hostIceServers(portalId),
     ]);
+    await this.recordTurnUsers(controllerIce);
     sendFrame(target.ws, { case: "iceServers", value: controllerIce });
     await this.sendToHost({ case: "iceServers", value: hostIce });
   }
@@ -393,9 +429,60 @@ export class PortalDO extends DurableObject<Env> {
         return ice;
     }
     const ice = await issueIceServers(this.env, portalId);
-    if (ice.expiresAtUnixMs > 0n)
+    if (ice.expiresAtUnixMs > 0n) {
       await this.ctx.storage.put("hostIce", toBinary(IceServersSchema, ice));
+      await this.recordTurnUsers(ice);
+    }
     return ice;
+  }
+
+  // ===== TURN 软配额 =====
+
+  /** 启用配额时按查询间隔巡检（不长于 WATCHDOG_MS）。 */
+  private get watchdogMs(): number {
+    const cfg = quotaConfig(this.env);
+    return cfg ? Math.min(WATCHDOG_MS, cfg.intervalMs) : WATCHDOG_MS;
+  }
+
+  private quotaFrame() {
+    return { quotaBytes: BigInt(quotaConfig(this.env)?.bytes ?? 0) };
+  }
+
+  private async recordTurnUsers(ice: IceServers): Promise<void> {
+    const added = turnUsernames(ice);
+    if (added.length === 0) return;
+    const users = [...new Set([...((await this.get("turnUsers")) ?? []), ...added])];
+    await this.ctx.storage.put("turnUsers", users.slice(-MAX_TURN_USERS));
+  }
+
+  /** 查询本 Portal 的 TURN 用量，超过配额时吊销全部凭证并通知 Host 和已接纳的 Controller。 */
+  private async checkTurnQuota(): Promise<void> {
+    const cfg = quotaConfig(this.env);
+    if (!cfg) return;
+    // 只有签发过 TURN 凭证才查询，纯 P2P 的 Portal 不消耗 GraphQL 限额；已超额时只需补吊销失败的凭证。
+    if (!(await this.get("turnUsers"))?.length) return;
+    if (!(await this.get("turnQuotaExceeded"))) {
+      const portalId = (await this.get("portalId"))!;
+      // 配额上线之前创建的 Portal 没有 createdAt：凭证 TTL 之前的流量不可能属于它。
+      const since =
+        (await this.get("createdAt")) ?? Date.now() - TURN_TTL_SECONDS * 1000;
+      const used = await turnEgressBytes(cfg, portalId, since);
+      if (used === null || used < cfg.bytes) return;
+      console.log("TURN quota exceeded", portalId, used);
+      await this.ctx.storage.put("turnQuotaExceeded", true);
+      await this.ctx.storage.delete("hostIce");
+      const frame = this.quotaFrame();
+      await this.sendToHost({ case: "turnQuotaExceeded", value: frame });
+      for (const { ws, att } of this.controllers()) {
+        if (att.admitted)
+          sendFrame(ws, { case: "turnQuotaExceeded", value: frame });
+      }
+    }
+    // 查询期间可能又签发了凭证，超额标记写入后再读一次。
+    const users = (await this.get("turnUsers")) ?? [];
+    const failed = await revokeTurnCredentials(this.env, users);
+    if (failed.length) await this.ctx.storage.put("turnUsers", failed);
+    else await this.ctx.storage.delete("turnUsers");
   }
 
   /** 通知所有人、回收编号、清空状态。 */

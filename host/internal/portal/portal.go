@@ -79,16 +79,17 @@ type Portal struct {
 	seenHello   map[string]bool
 	approvals   []string // 等待 Approval 的 controllerId，按到达顺序
 
-	online  bool
-	ice     *portalv1.IceServers
-	join    joinState
-	shells  *shell.Manager
-	files   *files.Service
-	desktop *desktop.Hub
-	driver  driverState
-	input   inputState
-	clip    clipState
-	cursor  cursorState
+	online    bool
+	ice       *portalv1.IceServers
+	turnQuota bool // Beacon 报告 TURN 配额已用完
+	join      joinState
+	shells    *shell.Manager
+	files     *files.Service
+	desktop   *desktop.Hub
+	driver    driverState
+	input     inputState
+	clip      clipState
+	cursor    cursorState
 }
 
 type resumeEntry struct {
@@ -309,6 +310,12 @@ func (p *Portal) onFrame(f *portalv1.BeaconFrame) {
 		p.join.onAllocated(p, v.NameplateAllocated.GetNameplate())
 	case *portalv1.BeaconFrame_NameplateResolved:
 		p.join.onResolved(p, v.NameplateResolved.GetNameplate())
+	case *portalv1.BeaconFrame_TurnQuotaExceeded:
+		// Host 重连、有人被接纳时 Beacon 会重发，只提示一次。
+		if !p.turnQuota {
+			p.turnQuota = true
+			p.publish(&Notice{Kind: NoticeTurnQuota})
+		}
 	}
 }
 
