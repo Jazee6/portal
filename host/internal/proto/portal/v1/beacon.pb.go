@@ -252,10 +252,13 @@ type VersionInfo struct {
 	// Controller 网页支持的协议范围（含两端）。
 	ProtocolMin *ProtocolVersion `protobuf:"bytes,2,opt,name=protocol_min,json=protocolMin,proto3" json:"protocol_min,omitempty"`
 	ProtocolMax *ProtocolVersion `protobuf:"bytes,3,opt,name=protocol_max,json=protocolMax,proto3" json:"protocol_max,omitempty"`
-	// 网页构建产物的 SHA-256（十六进制），用于可复现构建核对。
+	// 网页构建产物的哈希（十六进制）：产物清单 /SHA256SUMS（sha256sum 格式，按路径排序）的 SHA-256。
+	// 用于可复现构建核对；构建时没有算出哈希（如本地开发）时为空。
 	WebBuildSha256 string `protobuf:"bytes,4,opt,name=web_build_sha256,json=webBuildSha256,proto3" json:"web_build_sha256,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// 构建网页所用的提交（40 位十六进制，本地有未提交改动时带 -dirty）；未知时为空。
+	WebCommit     string `protobuf:"bytes,5,opt,name=web_commit,json=webCommit,proto3" json:"web_commit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *VersionInfo) Reset() {
@@ -312,6 +315,13 @@ func (x *VersionInfo) GetProtocolMax() *ProtocolVersion {
 func (x *VersionInfo) GetWebBuildSha256() string {
 	if x != nil {
 		return x.WebBuildSha256
+	}
+	return ""
+}
+
+func (x *VersionInfo) GetWebCommit() string {
+	if x != nil {
+		return x.WebCommit
 	}
 	return ""
 }
@@ -1487,13 +1497,15 @@ const file_portal_v1_beacon_proto_rawDesc = "" +
 	"\n" +
 	"host_token\x18\x02 \x01(\tR\thostToken\"7\n" +
 	"\x18ResolveNameplateResponse\x12\x1b\n" +
-	"\tportal_id\x18\x01 \x01(\tR\bportalId\"\xd6\x01\n" +
+	"\tportal_id\x18\x01 \x01(\tR\bportalId\"\xf5\x01\n" +
 	"\vVersionInfo\x12\x1f\n" +
 	"\vweb_version\x18\x01 \x01(\tR\n" +
 	"webVersion\x12=\n" +
 	"\fprotocol_min\x18\x02 \x01(\v2\x1a.portal.v1.ProtocolVersionR\vprotocolMin\x12=\n" +
 	"\fprotocol_max\x18\x03 \x01(\v2\x1a.portal.v1.ProtocolVersionR\vprotocolMax\x12(\n" +
-	"\x10web_build_sha256\x18\x04 \x01(\tR\x0ewebBuildSha256\"u\n" +
+	"\x10web_build_sha256\x18\x04 \x01(\tR\x0ewebBuildSha256\x12\x1d\n" +
+	"\n" +
+	"web_commit\x18\x05 \x01(\tR\twebCommit\"u\n" +
 	"\bEnvelope\x12\x12\n" +
 	"\x04from\x18\x01 \x01(\tR\x04from\x12\x0e\n" +
 	"\x02to\x18\x02 \x01(\tR\x02to\x12+\n" +

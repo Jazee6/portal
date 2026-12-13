@@ -8,7 +8,7 @@ Beacon 不保存任何持久的业务数据：每个 Portal 一个 `PortalDO`，
 | 路由 | 说明 |
 |---|---|
 | `GET /`、`GET /p/:portalId` | Controller 网页（静态资源，SPA） |
-| `GET /version.json` | 网页版本与协议版本范围 |
+| `GET /version.json` | 网页版本、协议版本范围、网页构建的提交与哈希（取自构建写出的 `/build.json`） |
 | `GET /run`、`GET /run.ps1` | 免安装运行脚本（`scripts/run.sh`、`scripts/run.ps1`），代入 `HOST_VERSION` 与本站源站 |
 | `GET /dl/:version/:os/:arch`、`GET /dl/:version/checksums.txt` | 302 重定向到 `RELEASE_URL` 下对应的 Release 产物；`version` 为 `X.Y.Z[-pre]` 或 `latest` |
 | `POST /api/portals` | 创建 Portal，返回 `portalId`、`hostToken`（按 IP 限流） |

@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && bun ../scripts/web-hash.ts dist/client",
     "preview": "vite preview",
     "typecheck": "paraglide-js compile --project ./project.inlang --outdir ./src/paraglide && tsc --noEmit",
     "test": "paraglide-js compile --project ./project.inlang --outdir ./src/paraglide && vitest run --passWithNoTests"

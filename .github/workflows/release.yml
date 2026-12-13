@@ -2,6 +2,7 @@ name: Release
 
 # 推送 v* tag（如 v0.1.0）时，在各平台原生 runner 上构建 Host，汇总 checksums.txt 并创建 GitHub Release。
 # 产物为 gzip 压缩的单个二进制 portal-<os>-<arch>[.exe].gz，文件名与 beacon/src/distribution.ts 一致。
+# 另附同一提交的网页构建哈希：web-build.json（提交与总哈希）和 web-SHA256SUMS（逐文件清单），见 scripts/web-hash.ts。
 on:
   push:
     tags: ["v*"]
@@ -62,8 +63,27 @@ jobs:
           path: dist/${{ env.NAME }}
           if-no-files-found: error
 
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run --filter @portal/web build
+      - name: 网页哈希
+        run: |
+          mkdir -p dist
+          cp web/dist/client/SHA256SUMS dist/web-SHA256SUMS
+          cp web/dist/client/build.json dist/web-build.json
+          cat dist/web-build.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-hash
+          path: dist/web-*
+          if-no-files-found: error
+
   release:
-    needs: build
+    needs: [build, web]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -5,6 +5,8 @@
   "compatibility_date": "2026-11-20",
   // 网页由 web/ 的 Vite 构建（@cloudflare/vite-plugin 自动设置 assets.directory）
   "assets": {
+    // /version.json 经它读取构建时写出的 build.json（见 scripts/web-hash.ts）。
+    "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "run_worker_first": [
       "/api/*",

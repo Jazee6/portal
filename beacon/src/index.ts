@@ -50,18 +50,48 @@ function clientIp(c: Ctx): string {
   return c.req.header("CF-Connecting-IP") ?? "unknown";
 }
 
-app.get("/version.json", (c) =>
-  c.json(
+type WebBuild = { commit: string; sha256: string };
+
+// 静态资源随部署固定，每个 isolate 只读一次。
+let webBuildCache: Promise<WebBuild> | undefined;
+
+/** 构建时由 scripts/web-hash.ts 写入的 /build.json；读不到（本地开发、测试）时为空。 */
+function webBuild(env: Env): Promise<WebBuild> {
+  webBuildCache ??= (async () => {
+    const empty = { commit: "", sha256: "" };
+    if (!env.ASSETS) return empty;
+    try {
+      // SPA 回落会把不存在的路径返回成 index.html，所以要核对内容。
+      const res = await env.ASSETS.fetch("https://assets.local/build.json");
+      if (!res.ok) return empty;
+      const j: unknown = await res.json();
+      const { commit, sha256 } = (j ?? {}) as Record<string, unknown>;
+      if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) {
+        return empty;
+      }
+      return { commit: typeof commit === "string" ? commit : "", sha256 };
+    } catch {
+      return empty;
+    }
+  })();
+  return webBuildCache;
+}
+
+app.get("/version.json", async (c) => {
+  const build = await webBuild(c.env);
+  return c.json(
     toJson(
       VersionInfoSchema,
       create(VersionInfoSchema, {
         webVersion: c.env.WEB_VERSION,
         protocolMin: { major: PROTOCOL_MIN_MAJOR, minor: 0 },
         protocolMax: { major: PROTOCOL_MAJOR, minor: PROTOCOL_MINOR },
+        webBuildSha256: build.sha256,
+        webCommit: build.commit,
       }),
     ),
-  ),
-);
+  );
+});
 
 app.get("/run", (c) => renderScript(c, runScripts.sh));
 app.get("/run.ps1", (c) => renderScript(c, runScripts.ps1));

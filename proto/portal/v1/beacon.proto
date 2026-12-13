@@ -25,8 +25,11 @@ message VersionInfo {
   // Controller 网页支持的协议范围（含两端）。
   ProtocolVersion protocol_min = 2;
   ProtocolVersion protocol_max = 3;
-  // 网页构建产物的 SHA-256（十六进制），用于可复现构建核对。
+  // 网页构建产物的哈希（十六进制）：产物清单 /SHA256SUMS（sha256sum 格式，按路径排序）的 SHA-256。
+  // 用于可复现构建核对；构建时没有算出哈希（如本地开发）时为空。
   string web_build_sha256 = 4;
+  // 构建网页所用的提交（40 位十六进制，本地有未提交改动时带 -dirty）；未知时为空。
+  string web_commit = 5;
 }
 
 // ===== WebSocket：GET /api/portals/:id/ws?role=host|controller =====

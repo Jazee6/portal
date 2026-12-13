@@ -30,6 +30,8 @@ export function startBeacon(
     graceSeconds?: number;
     hostVersion?: string;
     releaseUrl?: string;
+    /** 模拟静态资源绑定 ASSETS。 */
+    assets?: (req: Request) => Response | Promise<Response>;
   } = {},
 ) {
   const turnCalls: TurnCall[] = [];
@@ -45,6 +47,7 @@ export function startBeacon(
     ],
     compatibilityDate: "2026-11-20",
     cf: CF,
+    ...(opts.assets && { serviceBindings: { ASSETS: opts.assets } }),
     durableObjects: {
       PORTAL: { className: "PortalDO", useSQLite: true },
       NAMEPLATES: { className: "NameplateRegistry", useSQLite: true },

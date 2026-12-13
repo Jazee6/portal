@@ -45,7 +45,21 @@ curl -fsSL https://portal.vuiki.com/run | sh -s -- --no-desktop
 - **链接和 Join Code 等同于密码**：拿到的人可以直接进入。怀疑泄露时按 `r` 换新，按 `K` 清场；不放心就用 `--approve` 或 `--one-time`。
 - 链接里 `#` 后面的部分是密钥，不会发送给任何服务器。
 - Full 等级的人拥有你当前系统用户的全部权限。
-- 你需要信任提供网页的源站（官方或你自部署的 Beacon），详见 [ADR-0003](docs/adr/0003-fragment-key-approval-trust-model.md)。
+- 你需要信任提供网页的源站（官方或你自部署的 Beacon），详见 [ADR-0003](docs/adr/0003-fragment-key-approval-trust-model.md)。网页可以按下面的方法核对。
+
+## 核对网页
+
+网页构建是可复现的：同一个提交在任何机器上构建，产物都逐字节一致。构建时会写出 `SHA256SUMS`（逐文件的 SHA-256，按路径排序）和 `build.json`（构建所用的提交，以及 `SHA256SUMS` 本身的 SHA-256）。Beacon 在 `/version.json` 的 `webCommit`、`webBuildSha256` 中公布这两项；每个 Host Release 也附有同一提交的 `web-build.json` 和 `web-SHA256SUMS`。
+
+```sh
+curl -s https://portal.vuiki.com/version.json          # 记下 webCommit
+git checkout <webCommit>
+bun install --frozen-lockfile
+bun run --filter @portal/web build                     # 输出本地的哈希
+bun scripts/verify-web.ts https://portal.vuiki.com     # 逐个文件下载线上网页并核对
+```
+
+`verify-web.ts` 不只比较公布的哈希，还会下载清单里的每个文件，按线上实际返回的字节核对。
 
 ## 文档
 
