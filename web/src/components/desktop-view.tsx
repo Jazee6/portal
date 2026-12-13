@@ -409,11 +409,24 @@ function WebCodecsCanvas({
   canvasRef: RefObject<HTMLCanvasElement | null>;
   onFrame: (resized: boolean) => void;
 }) {
-  const { client } = usePortal();
+  const { client, state } = usePortal();
+  const connected = state.phase === "admitted" && state.rtc === "connected";
   const onFrameRef = useRef(onFrame);
   useLayoutEffect(() => {
     onFrameRef.current = onFrame;
   });
+  // 连通后迟迟画不出第一帧（worker 跑不起来、截不到帧等静默失败）：回落到 <video>。
+  // 开始观看时 Host 总会出一个关键帧，画面静止也一样，所以这里只看第一帧。
+  const drew = useRef(false);
+  useEffect(() => {
+    drew.current = false;
+    if (!connected) return;
+    const timer = setTimeout(() => {
+      if (!drew.current)
+        desktop(client).webcodecsReceiver.fail("no frame drawn in time");
+    }, FIRST_FRAME_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [client, connected]);
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -439,6 +452,7 @@ function WebCodecsCanvas({
       } finally {
         p.frame.close();
       }
+      drew.current = true;
       meter.drawn(p.rtp, performance.now());
       onFrameRef.current(resized || first);
       first = false;
@@ -471,6 +485,9 @@ function WebCodecsCanvas({
   }, [client, canvasRef]);
   return <canvas ref={canvasRef} className="size-full object-contain" />;
 }
+
+// 接收路径 B 连通后多久还没画出第一帧就回落到 <video>（Host 打开采集失败时会按 1～10 秒退避重试，所以放宽一些）。
+const FIRST_FRAME_TIMEOUT_MS = 8000;
 
 // mediaSize 返回画面元素的固有尺寸：<video> 是解码出的尺寸，canvas（接收路径 B）是最近一帧的尺寸。
 function mediaSize(el: HTMLVideoElement | HTMLCanvasElement): {

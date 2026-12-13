@@ -12,6 +12,9 @@ import type {
 
 export type FrameListener = (frame: VideoFrame, rtp: number) => void;
 
+// 视频接收端上的 transform：没挂（none）、原样写回（passthrough，开过路径 B 又关掉的连接），或自己解码（decode）。
+export type TransformState = "none" | "passthrough" | "decode";
+
 export interface WebCodecsStats extends DecodeStats {
   // 当前解码器的 codec 字符串，还没配置时为 null。
   codec: string | null;
@@ -38,6 +41,8 @@ export class WebCodecsReceiver {
 
   constructor(private readonly client: PortalClient) {
     client.onVideo(() => this.onVideo());
+    // 视频轨可能早于这里就到了（Desktop 之前先打开了别的视图）。
+    this.onVideo();
   }
 
   // 打开或关闭自己解码。关闭时 Host 那边要先改回响应 PLI（由调用方发 SetReceiveOptions），再请求关键帧。
@@ -73,6 +78,11 @@ export class WebCodecsReceiver {
     return this.stats;
   }
 
+  transformState(): TransformState {
+    if (!this.port) return "none";
+    return this.enabled ? "decode" : "passthrough";
+  }
+
   private onVideo() {
     const r = this.client.getVideoReceiver();
     if (r === this.receiver) return;
@@ -95,9 +105,17 @@ export class WebCodecsReceiver {
     // 没打开过路径 B 的连接不挂 transform，不影响路径 A。
     if (!this.enabled) return;
     try {
-      this.worker ??= new Worker(new URL("./worker.ts", import.meta.url), {
-        type: "module",
-      });
+      if (!this.worker) {
+        const w = new Worker(new URL("./worker.ts", import.meta.url), {
+          type: "module",
+        });
+        // 加载失败（404、被 CSP 拦截）不会抛错，只有 error 事件。
+        w.addEventListener("error", (e) => this.fail(`worker: ${e.message}`));
+        w.addEventListener("messageerror", () =>
+          this.fail("worker messageerror"),
+        );
+        this.worker = w;
+      }
       const ch = new MessageChannel();
       ch.port1.addEventListener("message", (e: MessageEvent<ToMain>) =>
         this.onMessage(e.data),

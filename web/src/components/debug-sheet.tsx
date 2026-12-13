@@ -220,6 +220,8 @@ export function DebugSheet({
     ],
     ["Playout-delay", info.playoutDelay],
     ["Receive path", snap.receive.webcodecs ? "webcodecs" : "video"],
+    // 开过路径 B 又关掉的连接一直挂着原样写回的 transform，测路径 A 的延迟时要刷新页面换成 none。
+    ["Transform", store.webcodecsReceiver.transformState()],
     [
       "WebCodecs",
       snap.webcodecs === null
