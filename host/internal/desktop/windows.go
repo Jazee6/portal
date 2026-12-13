@@ -279,7 +279,7 @@ func (d *durations) add(v time.Duration) {
 func (winSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Stream, error) {
 	cfg.FPS = cmp.Or(cfg.FPS, maxFPS)
 	s := &winStream{display: displayID, cfg: cfg, out: out, start: make(chan struct{}), quit: make(chan struct{}), done: make(chan struct{}),
-		refine: newRefiner(displayID, 0, cfg.FPS, cfg.LowDelayBuffer, nil)}
+		refine: newRefiner(displayID, 0, cfg.FPS, cfg.Buffer == BufferOneFrame, nil)}
 	s.wantFPS.Store(int32(cfg.FPS))
 	ready := make(chan error, 1)
 	go s.run(ready)
@@ -604,7 +604,7 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), curs
 	var dd outduplDesc
 	vcall(c.dup, dupGetDesc, uintptr(unsafe.Pointer(&dd)))
 	c.w, c.h = int(dd.Width), int(dd.Height)
-	c.ow, c.oh, c.bitRate = encodeSize(cfg.Quality, c.w, c.h)
+	c.ow, c.oh, c.bitRate = encodeSize(cfg.Quality, cfg.HighBitRate, c.w, c.h)
 	c.fps = cmp.Or(cfg.FPS, maxFPS)
 	if dd.RefreshDen > 0 {
 		c.fps = refreshCap(c.fps, float64(dd.RefreshNum)/float64(dd.RefreshDen))
@@ -657,7 +657,7 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), curs
 			c.zeroCopyNote = err.Error()
 		}
 	}
-	c.enc, err = newEncoder(codec, c.ow, c.oh, rateConfig{bitRate: c.bitRate, fps: c.fps, lowDelay: cfg.LowDelayBuffer}, encoderPrefer, out, cfg.Fail, c.mgr)
+	c.enc, err = newEncoder(codec, c.ow, c.oh, rateConfig{bitRate: c.bitRate, fps: c.fps, buffer: cfg.Buffer}, encoderPrefer, out, cfg.Fail, c.mgr)
 	if err != nil {
 		return err
 	}

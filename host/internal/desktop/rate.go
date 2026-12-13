@@ -8,6 +8,8 @@ import "time"
 const (
 	// minBitRate 是码率下限。
 	minBitRate = 300_000
+	// keepMinFPS 是不降分辨率（KeepResolution）时的最低帧率。
+	keepMinFPS = 5
 	// rateHeadroom 给 RTP 头和 NACK 重传留出余量。
 	rateHeadroom = 0.9
 	// 自动档：目标码率持续低于 autoDown 时降到流畅，持续不低于 autoUp 时升回清晰。
@@ -31,10 +33,26 @@ var (
 // frameRate 返回编码尺寸 w×h、码率 bitRate 下的帧率：码率低时少出帧，每帧更清楚。limit 是帧率上限（见 fpsCap）。
 // 高帧率要求码率不低于 highRateMin（见 highRate），再往下先降到 60，再按原来的规则降到 30、15；
 // 自动档在 2.5 Mbps 以下才降分辨率，所以先降帧率、再降分辨率。
-func frameRate(bitRate, limit, w, h int) int {
-	switch {
-	case limit > maxFPS && bitRate >= highRate(w, h):
+// keep（不降分辨率）时分辨率一直不变，门槛按编码像素数从 1920×1080 的 2 / 0.8 / 0.4 Mbps 缩放（不低于这三个值），
+// 依次降到 30、15，最低 keepMinFPS：每像素每帧的比特数与原来的规则在流畅分辨率下相同。
+func frameRate(bitRate, limit, w, h int, keep bool) int {
+	if limit > maxFPS && bitRate >= highRate(w, h) {
 		return limit
+	}
+	if keep {
+		s := max(float64(w)*float64(h)/(1920*1080), 1)
+		switch b := float64(bitRate); {
+		case b >= 2_000_000*s:
+			return maxFPS
+		case b >= 800_000*s:
+			return 30
+		case b >= 400_000*s:
+			return 15
+		default:
+			return keepMinFPS
+		}
+	}
+	switch {
 	case bitRate >= 2_000_000:
 		return maxFPS
 	case bitRate >= 800_000:

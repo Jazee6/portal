@@ -44,23 +44,30 @@ func TestParseSPS(t *testing.T) {
 func TestEncodeSize(t *testing.T) {
 	for _, c := range []struct {
 		q            Quality
+		double       bool
 		w, h, ow, oh int
 		rate         int
 	}{
-		{QualityClear, 1920, 1080, 1920, 1080, 8_000_000},
-		{QualityClear, 3024, 1964, 2462, 1600, 8_000_000},
-		{QualityClear, 5120, 2880, 2560, 1440, 8_000_000},
-		{QualityClear, 1366, 768, 1366, 768, 8_000_000},
-		{QualitySmooth, 3840, 2160, 1920, 1080, 4_000_000},
-		{QualitySmooth, 2560, 1600, 1728, 1080, 4_000_000},
-		{QualityNative, 1920, 1080, 1920, 1080, 8_000_000},
-		{QualityNative, 3840, 2160, 3840, 2160, 16_200_000},
-		{QualityNative, 5120, 2880, 4096, 2304, 18_432_000},
-		{QualityNative, 6016, 3384, 4096, 2304, 18_432_000},
+		{QualityClear, false, 1920, 1080, 1920, 1080, 8_000_000},
+		{QualityClear, false, 3024, 1964, 2462, 1600, 8_000_000},
+		{QualityClear, false, 5120, 2880, 2560, 1440, 8_000_000},
+		{QualityClear, false, 1366, 768, 1366, 768, 8_000_000},
+		{QualitySmooth, false, 3840, 2160, 1920, 1080, 4_000_000},
+		{QualitySmooth, false, 2560, 1600, 1728, 1080, 4_000_000},
+		{QualityNative, false, 1920, 1080, 1920, 1080, 8_000_000},
+		{QualityNative, false, 3840, 2160, 3840, 2160, 16_200_000},
+		{QualityNative, false, 5120, 2880, 4096, 2304, 18_432_000},
+		{QualityNative, false, 6016, 3384, 4096, 2304, 18_432_000},
+		// 码率上限翻倍：尺寸不变；原生从 16 Mbps 按像素数增加，最高 50 Mbps。
+		{QualityClear, true, 3024, 1964, 2462, 1600, 16_000_000},
+		{QualitySmooth, true, 3840, 2160, 1920, 1080, 8_000_000},
+		{QualityNative, true, 1920, 1080, 1920, 1080, 16_000_000},
+		{QualityNative, true, 3840, 2160, 3840, 2160, 32_400_000},
+		{QualityNative, true, 5120, 2880, 4096, 2304, 36_864_000},
 	} {
-		w, h, rate := encodeSize(c.q, c.w, c.h)
+		w, h, rate := encodeSize(c.q, c.double, c.w, c.h)
 		if w != c.ow || h != c.oh || rate != c.rate {
-			t.Errorf("encodeSize(%d, %d,%d) = %d,%d,%d; want %d,%d,%d", c.q, c.w, c.h, w, h, rate, c.ow, c.oh, c.rate)
+			t.Errorf("encodeSize(%d, %v, %d,%d) = %d,%d,%d; want %d,%d,%d", c.q, c.double, c.w, c.h, w, h, rate, c.ow, c.oh, c.rate)
 		}
 		if (w+15)/16*((h+15)/16) > h264MaxMBs || w > h264MaxWidth {
 			t.Errorf("encodeSize(%d, %d,%d) 超出 H.264 帧大小上限", c.q, c.w, c.h)

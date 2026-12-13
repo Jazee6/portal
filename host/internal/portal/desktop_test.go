@@ -430,7 +430,7 @@ func TestSetStreamSettings(t *testing.T) {
 		}
 	}
 	waitFor(t, "按新设置重新采集", func() bool { return src.opens.Load() == 2 && src.openCount() == 1 })
-	if s := h.p.desktop.Settings(); !s.HighFrameRate || !s.LowDelayBuffer {
+	if s := h.p.desktop.Settings(); !s.HighFrameRate || s.Buffer != desktop.BufferOneFrame {
 		t.Fatalf("Hub 的设置：%+v", s)
 	}
 
@@ -439,6 +439,38 @@ func TestSetStreamSettings(t *testing.T) {
 		if r.GetAck() == nil {
 			t.Fatalf("SetReceiveOptions: %v", r)
 		}
+	}
+}
+
+// 高画质的单项经 SetStreamSettings 往返；Host 在 StreamSettingsChanged 里表明支持；未知取值返回 INVALID_ARGUMENT。
+func TestSetStreamSettingsHighQuality(t *testing.T) {
+	h, _ := startDesktop(t, nil)
+	a := h.connected("Alice")
+	ev := a.event("StreamSettingsChanged", func(e *portalv1.ControlEvent) bool { return e.GetStreamSettingsChanged() != nil }).GetStreamSettingsChanged()
+	if !ev.GetHighQuality() || ev.GetSettings().GetBitRateCap() != portalv1.BitRateCap_BIT_RATE_CAP_STANDARD || ev.GetSettings().GetDegradation() != portalv1.Degradation_DEGRADATION_STANDARD {
+		t.Fatalf("初始推送：%v", ev)
+	}
+	if r := watch(t, a, "1"); r.GetAck() == nil {
+		t.Fatalf("WatchDisplay: %v", r)
+	}
+	set := func(v *portalv1.StreamSettings) *portalv1.ControlResponse {
+		return a.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_SetStreamSettings{SetStreamSettings: &portalv1.SetStreamSettings{Settings: v}}})
+	}
+	for _, bad := range []*portalv1.StreamSettings{{EncodeBuffer: portalv1.EncodeBuffer(99)}, {BitRateCap: portalv1.BitRateCap(99)}, {Degradation: portalv1.Degradation(99)}} {
+		if r := set(bad); r.GetError().GetCode() != portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+			t.Fatalf("未知取值 %v：%v", bad, r)
+		}
+	}
+	hq := &portalv1.StreamSettings{FrameRateCap: portalv1.FrameRateCap_FRAME_RATE_CAP_STANDARD, EncodeBuffer: portalv1.EncodeBuffer_ENCODE_BUFFER_HALF_SECOND,
+		BitRateCap: portalv1.BitRateCap_BIT_RATE_CAP_DOUBLE, Degradation: portalv1.Degradation_DEGRADATION_KEEP_RESOLUTION}
+	if r := set(hq); r.GetAck() == nil {
+		t.Fatalf("SetStreamSettings: %v", r)
+	}
+	if got := a.settingsChanged(); got.GetEncodeBuffer() != hq.GetEncodeBuffer() || got.GetBitRateCap() != hq.GetBitRateCap() || got.GetDegradation() != hq.GetDegradation() {
+		t.Fatalf("收到的设置：%v", got)
+	}
+	if s := h.p.desktop.Settings(); s != (desktop.StreamSettings{Buffer: desktop.BufferHalfSecond, HighBitRate: true, KeepResolution: true}) {
+		t.Fatalf("Hub 的设置：%+v", s)
 	}
 }
 

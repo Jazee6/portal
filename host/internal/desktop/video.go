@@ -36,16 +36,31 @@ const (
 	clearBitRate  = 8_000_000
 	smoothBitRate = 4_000_000
 	nativeMaxRate = 20_000_000
+	// highNativeMax 是码率上限翻倍（StreamSettings.HighBitRate）时原生档的上限。
+	highNativeMax = 50_000_000
 )
 
-// StartBitRate 和 MaxBitRate 是带宽估计的初始值与上限。
+// StartBitRate 和 MaxBitRate 是带宽估计的初始值与上限；上限取所有设置里最高的档位码率，按档位截断在 Hub 里做。
 const (
 	StartBitRate = clearBitRate
-	MaxBitRate   = nativeMaxRate
+	MaxBitRate   = highNativeMax
 )
 
 // encodeSize 返回物理像素 w×h 在画质 q 下的编码尺寸（偶数，保持宽高比）与码率上限。自动档按清晰处理。
-func encodeSize(q Quality, w, h int) (ow, oh, bitRate int) {
+// double：码率上限翻倍（清晰 16 Mbps、流畅 8 Mbps，原生从 16 Mbps 按像素数增加、最高 50 Mbps），尺寸不变。
+func encodeSize(q Quality, double bool, w, h int) (ow, oh, bitRate int) {
+	ow, oh, bitRate = baseEncodeSize(q, w, h)
+	if !double || bitRate == 0 {
+		return ow, oh, bitRate
+	}
+	if q == QualityNative {
+		rate := float64(2*clearBitRate) * float64(ow*oh) / (2560 * 1600)
+		return ow, oh, int(min(max(rate, 2*clearBitRate), highNativeMax))
+	}
+	return ow, oh, 2 * bitRate
+}
+
+func baseEncodeSize(q Quality, w, h int) (ow, oh, bitRate int) {
 	if w <= 0 || h <= 0 {
 		return 0, 0, 0
 	}
@@ -71,12 +86,27 @@ func encodeSize(q Quality, w, h int) (ow, oh, bitRate int) {
 	}
 }
 
+// EncodeBuffer 是编码器码率控制的缓冲（VBV）。零值是编码器的默认值。
+type EncodeBuffer int
+
+const (
+	BufferDefault EncodeBuffer = iota
+	// BufferOneFrame：约一帧（码率 / 当前帧率），低延迟模式；这时不做静止补清（见 newRefiner）。
+	BufferOneFrame
+	// BufferHalfSecond：约 0.5 秒（码率 / 2），高画质模式。
+	BufferHalfSecond
+)
+
 // StreamSettings 是编码侧单项（界面上的“模式”是它们的预设），所有显示器共用。零值是均衡模式。
 type StreamSettings struct {
 	// HighFrameRate：帧率上限按编码尺寸最高到 120（见 fpsCap）。
 	HighFrameRate bool
-	// LowDelayBuffer：编码器码率控制的缓冲约为一帧。
-	LowDelayBuffer bool
+	// Buffer 是编码器码率控制的缓冲。
+	Buffer EncodeBuffer
+	// HighBitRate：档位的码率上限翻倍（见 encodeSize）。
+	HighBitRate bool
+	// KeepResolution：带宽不足时不降分辨率（自动档停在清晰），帧率最低降到 5（见 frameRate）。
+	KeepResolution bool
 }
 
 // fpsCap 返回编码尺寸 w×h 的帧率上限：high 为假时是 maxFPS；为真时按 H.264 Level 5.2 的宏块速率算，

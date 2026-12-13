@@ -300,7 +300,7 @@ func TestFrameRateTiers(t *testing.T) {
 		{4_000_000, maxFPS, 1920, 1080, maxFPS},
 		{1_800_000, maxFPS, 2560, 1600, 30},
 	} {
-		if got := frameRate(c.rate, c.limit, c.w, c.h); got != c.want {
+		if got := frameRate(c.rate, c.limit, c.w, c.h, false); got != c.want {
 			t.Errorf("frameRate(%d, %d, %d×%d) = %d，期望 %d", c.rate, c.limit, c.w, c.h, got, c.want)
 		}
 	}
@@ -316,11 +316,11 @@ func TestHubSetSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "打开", func() bool { s := src.last.Load(); return s != nil && s.fps.Load() == maxFPS })
-	if s := src.last.Load(); s.cfg.FPS != maxFPS || s.cfg.LowDelayBuffer {
+	if s := src.last.Load(); s.cfg.FPS != maxFPS || s.cfg.Buffer != BufferDefault || s.cfg.HighBitRate {
 		t.Fatalf("均衡模式的设置不对：%+v", s.cfg)
 	}
 	first := src.last.Load()
-	h.SetSettings(StreamSettings{HighFrameRate: true, LowDelayBuffer: true})
+	h.SetSettings(StreamSettings{HighFrameRate: true, Buffer: BufferOneFrame})
 	eventually(t, "按新设置重新打开", func() bool {
 		s := src.last.Load()
 		return s != first && s.fps.Load() == highFPS
@@ -329,11 +329,11 @@ func TestHubSetSettings(t *testing.T) {
 		t.Fatal("旧的采集没有关闭")
 	}
 	s := src.last.Load()
-	if s.cfg.FPS != highFPS || !s.cfg.LowDelayBuffer {
+	if s.cfg.FPS != highFPS || s.cfg.Buffer != BufferOneFrame {
 		t.Fatalf("新设置没有带到 StreamConfig：%+v", s.cfg)
 	}
 	opens := src.opens.Load()
-	h.SetSettings(StreamSettings{HighFrameRate: true, LowDelayBuffer: true})
+	h.SetSettings(StreamSettings{HighFrameRate: true, Buffer: BufferOneFrame})
 	time.Sleep(20 * time.Millisecond)
 	if n := src.opens.Load(); n != opens {
 		t.Fatalf("设置没变也重新打开了：%d → %d", opens, n)
@@ -343,5 +343,72 @@ func TestHubSetSettings(t *testing.T) {
 	h.SetEstimate(w, 3_000_000)
 	if _, fps := streamRate(s); fps != maxFPS {
 		t.Fatalf("3 Mbps 下帧率 %d，期望 %d", fps, maxFPS)
+	}
+}
+
+// 不降分辨率：门槛按编码像素数从 1080p 的 2 / 0.8 / 0.4 Mbps 缩放（不低于这三个值），最低 5 fps；高帧率的门槛不变。
+func TestFrameRateKeepResolution(t *testing.T) {
+	for _, c := range []struct{ rate, limit, w, h, want int }{
+		{2_000_000, maxFPS, 1920, 1080, maxFPS},
+		{1_999_999, maxFPS, 1920, 1080, 30},
+		{800_000, maxFPS, 1920, 1080, 30},
+		{400_000, maxFPS, 1920, 1080, 15},
+		{399_999, maxFPS, 1920, 1080, keepMinFPS},
+		// 小于 1080p 时不缩小门槛。
+		{1_999_999, maxFPS, 1280, 720, 30},
+		// 2560×1600 约为 1080p 的 1.98 倍。
+		{4_000_000, maxFPS, 2560, 1600, maxFPS},
+		{3_900_000, maxFPS, 2560, 1600, 30},
+		{1_500_000, maxFPS, 2560, 1600, 15},
+		{700_000, maxFPS, 2560, 1600, keepMinFPS},
+		{minBitRate, maxFPS, 3840, 2160, keepMinFPS},
+		{4_000_000, highFPS, 2560, 1600, highFPS},
+	} {
+		if got := frameRate(c.rate, c.limit, c.w, c.h, true); got != c.want {
+			t.Errorf("frameRate(%d, %d, %d×%d, keep) = %d，期望 %d", c.rate, c.limit, c.w, c.h, got, c.want)
+		}
+	}
+}
+
+// 高画质的单项：码率上限翻倍、约 0.5 秒的缓冲带到 StreamConfig；不降分辨率时自动档估计再低也停在清晰，帧率最低降到 5。
+func TestHubHighQualitySettings(t *testing.T) {
+	oldDown := autoDownAfter
+	autoDownAfter = 20 * time.Millisecond
+	t.Cleanup(func() { autoDownAfter = oldDown })
+
+	src := &flakySource{}
+	h := NewHub(src)
+	defer h.Close()
+	w := &countWriter{}
+	if err := h.Attach("1", w); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "打开", func() bool { return src.last.Load() != nil })
+	first := src.last.Load()
+	h.SetSettings(StreamSettings{Buffer: BufferHalfSecond, HighBitRate: true, KeepResolution: true})
+	eventually(t, "按新设置重新打开", func() bool { s := src.last.Load(); return s != first && s.rate.Load() > 0 })
+	s := src.last.Load()
+	if !s.cfg.HighBitRate || s.cfg.Buffer != BufferHalfSecond || s.quality != QualityClear {
+		t.Fatalf("新设置没有带到 StreamConfig：%+v", s.cfg)
+	}
+	// 没有估计时用翻倍后的档位码率（清晰 16 Mbps）。
+	if r, fps := streamRate(s); r != 2*clearBitRate || fps != maxFPS {
+		t.Fatalf("码率 %d、帧率 %d，期望 %d、%d", r, fps, 2*clearBitRate, maxFPS)
+	}
+	h.SetLead(w)
+	h.sending("1", 2*clearBitRate)
+	h.SetEstimate(w, 40_000_000)
+	if r, _ := streamRate(s); r != 2*clearBitRate {
+		t.Fatalf("估计够用时码率 %d，期望截到 %d", r, 2*clearBitRate)
+	}
+	h.SetEstimate(w, 600_000)
+	if r, fps := streamRate(s); r != 540_000 || fps != keepMinFPS {
+		t.Fatalf("0.6 Mbps 下码率 %d、帧率 %d，期望 540000、%d", r, fps, keepMinFPS)
+	}
+	time.Sleep(4 * autoDownAfter)
+	h.SetEstimate(w, 600_000)
+	time.Sleep(4 * autoDownAfter)
+	if src.last.Load() != s {
+		t.Fatal("不降分辨率时自动档切换了分辨率")
 	}
 }

@@ -62,8 +62,10 @@ type StreamConfig struct {
 	Quality Quality
 	// FPS 是帧率上限（见 fpsCap），SetRate 交下的帧率不会超过它；0 表示 maxFPS。
 	FPS int
-	// LowDelayBuffer：编码器码率控制的缓冲约为一帧（码率变化时跟着改）。
-	LowDelayBuffer bool
+	// Buffer 是编码器码率控制的缓冲（约一帧时按当前帧率算，码率变化时跟着改）。
+	Buffer EncodeBuffer
+	// HighBitRate：码率上限翻倍（见 encodeSize），编码尺寸不变。
+	HighBitRate bool
 	// Codec 是编码。只有实现了 AV1Source 且 AV1() 为真的 Source 才会收到 CodecAV1。
 	Codec Codec
 	// Fail 在编码器运行中出错、无法继续时调用（目前只用于 AV1），在任意 goroutine 上，可以为 nil。
@@ -239,9 +241,9 @@ func (h *Hub) findDisplay(displayID string) (Display, error) {
 func (h *Hub) open(displayID string, st *stream) {
 	h.mu.Lock()
 	epoch, q, codec := st.epoch, h.encodeQuality(st), st.codec
-	fps, lowDelay := h.fpsCap(st), h.settings.LowDelayBuffer
+	fps, set := h.fpsCap(st), h.settings
 	h.mu.Unlock()
-	cfg := StreamConfig{Quality: q, FPS: fps, LowDelayBuffer: lowDelay, Codec: codec, Fail: func(err error) { h.codecFailed(st, epoch, err) },
+	cfg := StreamConfig{Quality: q, FPS: fps, Buffer: set.Buffer, HighBitRate: set.HighBitRate, Codec: codec, Fail: func(err error) { h.codecFailed(st, epoch, err) },
 		Cursor: func(c Cursor) { h.cursor(displayID, st, epoch, c) }}
 	s, err := h.src.Open(displayID, cfg, func(smp Sample) { h.write(st, epoch, codec, smp) })
 	h.mu.Lock()
@@ -604,7 +606,7 @@ func (h *Hub) encodeQuality(st *stream) Quality {
 
 // fpsCap 返回显示器按当前档位与设置的帧率上限。
 func (h *Hub) fpsCap(st *stream) int {
-	w, ht, _ := encodeSize(h.encodeQuality(st), st.width, st.height)
+	w, ht, _ := encodeSize(h.encodeQuality(st), h.settings.HighBitRate, st.width, st.height)
 	return fpsCap(h.settings.HighFrameRate, w, ht)
 }
 
@@ -675,12 +677,12 @@ func (h *Hub) retarget(id string, st *stream) {
 	if h.autoSwitch(id, st, now) {
 		return
 	}
-	ew, eh, limit := encodeSize(h.encodeQuality(st), st.width, st.height)
+	ew, eh, limit := encodeSize(h.encodeQuality(st), h.settings.HighBitRate, st.width, st.height)
 	rate := limit
 	if st.rate.target > 0 {
 		rate = min(st.rate.target, limit)
 	}
-	fps := frameRate(rate, h.fpsCap(st), ew, eh)
+	fps := frameRate(rate, h.fpsCap(st), ew, eh, h.settings.KeepResolution)
 	if rateLog != nil {
 		r := &st.rate
 		rateLog.Printf("display=%s est=%d target=%d sent=%d rate=%d fps=%d quality=%v low=%v probing=%v", id, est, r.target, r.sentRate, rate, fps, h.encodeQuality(st), r.low, r.probing)
@@ -692,9 +694,10 @@ func (h *Hub) retarget(id string, st *stream) {
 }
 
 // autoSwitch 在自动档的切换条件持续成立足够久后切换分辨率并重新打开采集，返回是否切换了。
+// 不降分辨率（KeepResolution）时不切换：改设置时 reopenAll 已经让自动档回到清晰。
 func (h *Hub) autoSwitch(id string, st *stream, now time.Time) bool {
 	r := &st.rate
-	want := h.quality == QualityAuto && r.target > 0 &&
+	want := h.quality == QualityAuto && !h.settings.KeepResolution && r.target > 0 &&
 		((!r.low && r.target < autoDown) || (r.low && r.target >= autoUp))
 	if !want {
 		r.since = time.Time{}

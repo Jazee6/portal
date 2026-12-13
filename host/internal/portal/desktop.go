@@ -115,7 +115,23 @@ func settingsFromProto(s *portalv1.StreamSettings) (desktop.StreamSettings, bool
 	switch s.GetEncodeBuffer() {
 	case portalv1.EncodeBuffer_ENCODE_BUFFER_UNSPECIFIED, portalv1.EncodeBuffer_ENCODE_BUFFER_DEFAULT:
 	case portalv1.EncodeBuffer_ENCODE_BUFFER_ONE_FRAME:
-		out.LowDelayBuffer = true
+		out.Buffer = desktop.BufferOneFrame
+	case portalv1.EncodeBuffer_ENCODE_BUFFER_HALF_SECOND:
+		out.Buffer = desktop.BufferHalfSecond
+	default:
+		return out, false
+	}
+	switch s.GetBitRateCap() {
+	case portalv1.BitRateCap_BIT_RATE_CAP_UNSPECIFIED, portalv1.BitRateCap_BIT_RATE_CAP_STANDARD:
+	case portalv1.BitRateCap_BIT_RATE_CAP_DOUBLE:
+		out.HighBitRate = true
+	default:
+		return out, false
+	}
+	switch s.GetDegradation() {
+	case portalv1.Degradation_DEGRADATION_UNSPECIFIED, portalv1.Degradation_DEGRADATION_STANDARD:
+	case portalv1.Degradation_DEGRADATION_KEEP_RESOLUTION:
+		out.KeepResolution = true
 	default:
 		return out, false
 	}
@@ -124,14 +140,24 @@ func settingsFromProto(s *portalv1.StreamSettings) (desktop.StreamSettings, bool
 
 func (p *Portal) settingsMessage() *portalv1.ControlHostMessage {
 	s := p.desktop.Settings()
-	m := &portalv1.StreamSettings{FrameRateCap: portalv1.FrameRateCap_FRAME_RATE_CAP_STANDARD, EncodeBuffer: portalv1.EncodeBuffer_ENCODE_BUFFER_DEFAULT}
+	m := &portalv1.StreamSettings{FrameRateCap: portalv1.FrameRateCap_FRAME_RATE_CAP_STANDARD, EncodeBuffer: portalv1.EncodeBuffer_ENCODE_BUFFER_DEFAULT,
+		BitRateCap: portalv1.BitRateCap_BIT_RATE_CAP_STANDARD, Degradation: portalv1.Degradation_DEGRADATION_STANDARD}
 	if s.HighFrameRate {
 		m.FrameRateCap = portalv1.FrameRateCap_FRAME_RATE_CAP_HIGH
 	}
-	if s.LowDelayBuffer {
+	switch s.Buffer {
+	case desktop.BufferOneFrame:
 		m.EncodeBuffer = portalv1.EncodeBuffer_ENCODE_BUFFER_ONE_FRAME
+	case desktop.BufferHalfSecond:
+		m.EncodeBuffer = portalv1.EncodeBuffer_ENCODE_BUFFER_HALF_SECOND
 	}
-	return controlEvent(&portalv1.ControlEvent{Event: &portalv1.ControlEvent_StreamSettingsChanged{StreamSettingsChanged: &portalv1.StreamSettingsChanged{Settings: m, WebcodecsReceive: true}}})
+	if s.HighBitRate {
+		m.BitRateCap = portalv1.BitRateCap_BIT_RATE_CAP_DOUBLE
+	}
+	if s.KeepResolution {
+		m.Degradation = portalv1.Degradation_DEGRADATION_KEEP_RESOLUTION
+	}
+	return controlEvent(&portalv1.ControlEvent{Event: &portalv1.ControlEvent_StreamSettingsChanged{StreamSettingsChanged: &portalv1.StreamSettingsChanged{Settings: m, WebcodecsReceive: true, HighQuality: true}}})
 }
 
 func (p *Portal) qualityMessage() *portalv1.ControlHostMessage {

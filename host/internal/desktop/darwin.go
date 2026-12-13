@@ -295,6 +295,8 @@ type macStream struct {
 	wantRate atomic.Int64
 	wantFPS  atomic.Int32
 	// fpsCap 是帧率上限（StreamConfig.FPS，已按显示器刷新率截过）；lowDelay：码率控制的缓冲约为一帧（DataRateLimits）。
+	// 约 0.5 秒（BufferHalfSecond）不设：DataRateLimits 在低延迟码率控制下设置成功却没有效果（见 roadmap），设了也是假的，
+	// 所以 macOS 上沿用编码器的默认缓冲。
 	fpsCap   int
 	lowDelay bool
 
@@ -332,7 +334,7 @@ func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 		return nil, fmt.Errorf("desktop: bad display %q", displayID)
 	}
 	pw, ph := pixelSize(id)
-	w, h, rate := encodeSize(cfg.Quality, pw, ph)
+	w, h, rate := encodeSize(cfg.Quality, cfg.HighBitRate, pw, ph)
 	if w == 0 || h == 0 {
 		return nil, fmt.Errorf("desktop: display %q not found", displayID)
 	}
@@ -341,7 +343,7 @@ func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 		return nil, err
 	}
 	s := &macStream{out: out, start: time.Now(), forceKey: true, cursor: watchCursor(id, cfg.Cursor),
-		fpsCap: refreshCap(cmp.Or(cfg.FPS, maxFPS), refreshRate(id)), lowDelay: cfg.LowDelayBuffer}
+		fpsCap: refreshCap(cmp.Or(cfg.FPS, maxFPS), refreshRate(id)), lowDelay: cfg.Buffer == BufferOneFrame}
 	s.wantFPS.Store(int32(s.fpsCap))
 	s.refine = newRefiner(displayID, rate, s.fpsCap, s.lowDelay, s.refineTick)
 	streamsMu.Lock()

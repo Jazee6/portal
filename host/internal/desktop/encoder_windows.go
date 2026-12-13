@@ -194,10 +194,10 @@ type mfEncoder struct {
 	async   bool
 	w, h    int
 	bitRate int
-	// fps 是帧率上限，用于输出类型、GOP 与样本时长；curFPS 是当前的帧率（随码率降低），lowDelay 时缓冲按它算。
+	// fps 是帧率上限，用于输出类型、GOP 与样本时长；curFPS 是当前的帧率（随码率降低），约一帧的缓冲按它算。
 	fps, curFPS int
-	// lowDelay：码率控制的缓冲约为一帧（AVEncCommonBufferSize）。
-	lowDelay bool
+	// buffer 是码率控制的缓冲（AVEncCommonBufferSize）。
+	buffer   EncodeBuffer
 	mft      com
 	codec    com // ICodecAPI，可能没有
 	events   com // IMFMediaEventGenerator（异步 MFT）
@@ -295,13 +295,13 @@ type rateConfig struct {
 	bitRate int
 	// fps 是帧率上限，0 表示 maxFPS。
 	fps int
-	// lowDelay：码率控制的缓冲（VBV）约为一帧，码率变化时跟着改。
-	lowDelay bool
+	// buffer 是码率控制的缓冲（VBV），码率变化时跟着改。
+	buffer EncodeBuffer
 }
 
 func openEncoder(info encoderInfo, codec Codec, w, h int, rc rateConfig, out func(Sample), fail func(error), mgr com) (e *mfEncoder, err error) {
 	bitRate := rc.bitRate
-	e = &mfEncoder{info: info, kind: codec, fail: fail, w: w, h: h, bitRate: bitRate, fps: cmp.Or(rc.fps, maxFPS), curFPS: cmp.Or(rc.fps, maxFPS), lowDelay: rc.lowDelay,
+	e = &mfEncoder{info: info, kind: codec, fail: fail, w: w, h: h, bitRate: bitRate, fps: cmp.Or(rc.fps, maxFPS), curFPS: cmp.Or(rc.fps, maxFPS), buffer: rc.buffer,
 		out: out, start: time.Now(), done: make(chan struct{})}
 	defer func() {
 		if err != nil {
@@ -367,7 +367,7 @@ func openEncoder(info encoderInfo, codec Codec, w, h int, rc rateConfig, out fun
 	return e, nil
 }
 
-// SetRate 修改平均码率（CBR 下编码器在码流中途生效）与当前帧率（不超过 fps，只用于 lowDelay 的缓冲）。
+// SetRate 修改平均码率（CBR 下编码器在码流中途生效）与当前帧率（不超过 fps，只用于约一帧的缓冲）。
 // 没有 ICodecAPI 时不生效，只能靠降帧率。
 func (e *mfEncoder) SetRate(r, fps int) {
 	e.mu.Lock()
@@ -387,12 +387,15 @@ func (e *mfEncoder) SetRate(r, fps int) {
 	e.setBufferSize()
 }
 
-// setBufferSize 在 lowDelay 时把码率控制的缓冲设为约一帧（bitRate / 当前帧率 比特）：按上限算的话，
-// 实际帧率较低时每帧最多只能用到一部分码率。不设时用编码器的默认值
+// setBufferSize 设置码率控制的缓冲：约一帧为 bitRate / 当前帧率 比特（按上限算的话，实际帧率较低时每帧最多只能
+// 用到一部分码率）；约 0.5 秒为 bitRate / 2 比特，与帧率无关。默认时不设，用编码器的默认值
 // （NVIDIA 约 22 Mbit，8 Mbps 下约 2.7 秒）。不支持中途修改的编码器只在打开时生效。
 func (e *mfEncoder) setBufferSize() {
-	if e.lowDelay {
+	switch e.buffer {
+	case BufferOneFrame:
 		e.setCodec(&codecBufferSize, vtUI4, uint64(e.bitRate/e.curFPS))
+	case BufferHalfSecond:
+		e.setCodec(&codecBufferSize, vtUI4, uint64(e.bitRate/2))
 	}
 }
 
