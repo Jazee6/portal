@@ -51,6 +51,8 @@ type controller struct {
 	route rtc.Route
 	// watching 是正在观看的显示器，空表示没有。
 	watching string
+	// webcodecs：接收路径 B（SetReceiveOptions.webcodecs），忽略这个 Controller 的 PLI / FIR。只对当前 P2P 连接有效。
+	webcodecs bool
 	// av1 表示 Controller 上报愿意接收 AV1（SetVideoCodecs）。
 	av1 bool
 	// cursor 是 Controller 打开的 cursor 通道，没有时为 nil。
@@ -314,7 +316,7 @@ func (p *Portal) startPeer(c *controller) {
 		},
 		Keyframe: func() {
 			p.post(func() {
-				if mine() && c.watching != "" {
+				if mine() && c.watching != "" && !c.webcodecs {
 					p.desktop.Keyframe(c.watching)
 				}
 			})
@@ -342,6 +344,7 @@ func (p *Portal) startPeer(c *controller) {
 		return
 	}
 	c.peer = peer
+	c.webcodecs = false
 }
 
 func (p *Portal) onSignal(c *controller, payload []byte) {

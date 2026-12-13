@@ -131,7 +131,7 @@ func (p *Portal) settingsMessage() *portalv1.ControlHostMessage {
 	if s.LowDelayBuffer {
 		m.EncodeBuffer = portalv1.EncodeBuffer_ENCODE_BUFFER_ONE_FRAME
 	}
-	return controlEvent(&portalv1.ControlEvent{Event: &portalv1.ControlEvent_StreamSettingsChanged{StreamSettingsChanged: &portalv1.StreamSettingsChanged{Settings: m}}})
+	return controlEvent(&portalv1.ControlEvent{Event: &portalv1.ControlEvent_StreamSettingsChanged{StreamSettingsChanged: &portalv1.StreamSettingsChanged{Settings: m, WebcodecsReceive: true}}})
 }
 
 func (p *Portal) qualityMessage() *portalv1.ControlHostMessage {
@@ -320,6 +320,12 @@ func (p *Portal) handleDesktop(c *controller, id uint32, req any) *portalv1.Cont
 		// 只对当前 P2P 连接有效：续连后是新的视频轨，网页重新发送。
 		if c.peer != nil && c.peer.Video() != nil {
 			c.peer.Video().SetLowDelay(r.SetReceiveOptions.GetLowLatencyJitterBuffer())
+		}
+		c.webcodecs = r.SetReceiveOptions.GetWebcodecs()
+		return ack
+	case *portalv1.ControlRequest_RequestKeyframe:
+		if c.watching != "" {
+			p.desktop.Keyframe(c.watching)
 		}
 		return ack
 	}

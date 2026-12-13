@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 
 	"portal.vuiki.com/host/internal/desktop"
@@ -503,3 +504,59 @@ func TestDesktopAV1NotNegotiated(t *testing.T) {
 		t.Fatalf("没有协商出 AV1 时应用 H.264，实际 %q", c)
 	}
 }
+
+// 接收路径 B：Host 推送支持信号；选了这条路径的 Controller 的 PLI 被忽略，关键帧只经 RequestKeyframe 请求。
+// 换了 P2P 连接（续连）后按默认处理。
+func TestWebCodecsReceive(t *testing.T) {
+	h, src := startDesktop(t, nil)
+	a := h.connected("Alice")
+	if e := a.event("StreamSettingsChanged", func(e *portalv1.ControlEvent) bool { return e.GetStreamSettingsChanged() != nil }); !e.GetStreamSettingsChanged().GetWebcodecsReceive() {
+		t.Fatalf("StreamSettingsChanged 应带 webcodecs_receive：%v", e)
+	}
+	if r := watch(t, a, "1"); r.GetAck() == nil {
+		t.Fatalf("WatchDisplay: %v", r)
+	}
+	waitFor(t, "收到视频 RTP", func() bool { return a.rtp.Load() > 5 && a.videoSSRC.Load() != 0 })
+	pli := func() {
+		t.Helper()
+		if err := a.pc.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: a.videoSSRC.Load()}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 等开始观看时的关键帧请求（含合并延后的）都执行完。
+	settle := func() int32 {
+		time.Sleep(2 * keyframeSettle)
+		return src.keyframes.Load()
+	}
+
+	before := settle()
+	pli()
+	waitFor(t, "默认路径下 PLI 触发关键帧", func() bool { return src.keyframes.Load() > before })
+
+	r := a.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_SetReceiveOptions{SetReceiveOptions: &portalv1.SetReceiveOptions{Webcodecs: true}}})
+	if r.GetAck() == nil {
+		t.Fatalf("SetReceiveOptions: %v", r)
+	}
+	before = settle()
+	pli()
+	pli()
+	if got := settle(); got != before {
+		t.Fatalf("路径 B 下 PLI 不应触发关键帧：%d → %d", before, got)
+	}
+	if r := a.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_RequestKeyframe{RequestKeyframe: &portalv1.RequestKeyframe{}}}); r.GetAck() == nil {
+		t.Fatalf("RequestKeyframe: %v", r)
+	}
+	waitFor(t, "RequestKeyframe 触发关键帧", func() bool { return src.keyframes.Load() > before })
+
+	// 关掉路径 B 后 PLI 恢复生效。
+	r = a.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_SetReceiveOptions{SetReceiveOptions: &portalv1.SetReceiveOptions{}}})
+	if r.GetAck() == nil {
+		t.Fatalf("SetReceiveOptions: %v", r)
+	}
+	before = settle()
+	pli()
+	waitFor(t, "关掉路径 B 后 PLI 触发关键帧", func() bool { return src.keyframes.Load() > before })
+}
+
+// keyframeSettle 不短于 Hub 合并关键帧请求的间隔（desktop.keyframeGap，250 ms）。
+const keyframeSettle = 300 * time.Millisecond

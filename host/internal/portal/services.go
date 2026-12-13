@@ -67,7 +67,7 @@ func (p *Portal) handleControl(c *controller, req *portalv1.ControlRequest) *por
 		*portalv1.ControlRequest_RequestDriver, *portalv1.ControlRequest_ReleaseDriver,
 		*portalv1.ControlRequest_SetQuality, *portalv1.ControlRequest_SetVideoCodecs,
 		*portalv1.ControlRequest_GetVideoTiming, *portalv1.ControlRequest_SetStreamSettings,
-		*portalv1.ControlRequest_SetReceiveOptions:
+		*portalv1.ControlRequest_SetReceiveOptions, *portalv1.ControlRequest_RequestKeyframe:
 		switch {
 		case !p.desktopEnabled():
 			return controlError(id, portalv1.ErrorCode_ERROR_CODE_CAPABILITY_DISABLED, "")

@@ -149,8 +149,9 @@ type sim struct {
 	pc        *webrtc.PeerConnection
 	control   chan *portalv1.ControlHostMessage
 	events    []*portalv1.ControlEvent
-	// rtp 是视频轨上收到的 RTP 包数。
-	rtp atomic.Int64
+	// rtp 是视频轨上收到的 RTP 包数；videoSSRC 是视频轨的 SSRC（收到轨之前为 0）。
+	rtp       atomic.Int64
+	videoSSRC atomic.Uint32
 	// api 不为空时用它创建 PeerConnection（模拟不同浏览器的编码支持）。
 	api *webrtc.API
 }
@@ -323,6 +324,7 @@ func (s *sim) connectRTC() {
 	s.control = make(chan *portalv1.ControlHostMessage, 1024)
 	opened := make(chan *webrtc.DataChannel, 1)
 	pc.OnTrack(func(tr *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		s.videoSSRC.Store(uint32(tr.SSRC()))
 		go func() {
 			for {
 				if _, _, err := tr.ReadRTP(); err != nil {
