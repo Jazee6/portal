@@ -24,6 +24,7 @@ message ControlRequest {
     GetVideoTiming get_video_timing = 12;
     SetStreamSettings set_stream_settings = 13;
     SetReceiveOptions set_receive_options = 14;
+    RequestKeyframe request_keyframe = 15;
   }
 }
 
@@ -226,13 +227,23 @@ message SetStreamSettings {
 // 当前的编码侧单项。Controller 打开 control 通道后 Host 先推送一次，之后每次变化时推送。旧版 Host 不推送。
 message StreamSettingsChanged {
   StreamSettings settings = 1;
+  // Host 支持接收路径 B（SetReceiveOptions.webcodecs 与 RequestKeyframe）。为假时网页不提供这条路径：
+  // 旧版 Host 会照常响应浏览器的 PLI，自己解码的观看者会让整路反复出关键帧。
+  bool webcodecs_receive = 2;
 }
 
 // 本 Controller 的接收侧单项（View 与 Full 均可）。只对当前 P2P 连接有效，每次连通后重新发送；没有发送过按默认处理。
 message SetReceiveOptions {
   // 低延迟抖动缓冲：Host 在这个 Controller 的视频轨上加 playout-delay 扩展头（min 0，max 很小），网页把 jitterBufferTarget 设为 0。
   bool low_latency_jitter_buffer = 1;
+  // 接收路径 B：网页截取组好的帧自己解码（WebCodecs），浏览器的原生解码器收不到帧，会周期性地发 PLI。
+  // 所以 Host 忽略这个 Controller 的 RTCP PLI / FIR，关键帧只经 RequestKeyframe 请求。
+  bool webcodecs = 2;
 }
+
+// 请求这个 Controller 正在观看的显示器出一个关键帧（View 与 Full 均可）。接收路径 B 的网页在开始解码、换编码、
+// 解码出错或丢了参考帧时发送；没有在观看时直接返回 Ack。和 PLI 一样，250 ms 内的请求合并。
+message RequestKeyframe {}
 
 // 光标形状（见 cursor.proto）。Host 在第一次推送引用它的 CursorUpdate 之前经 control 推送；同一 id 的内容不变，
 // Controller 按 id 缓存，每个 Controller 每个 id 只推送一次。
