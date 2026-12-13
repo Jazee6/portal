@@ -119,6 +119,7 @@ const texts: Record<
     m.closed_connectionLost,
     m.closed_connectionLost_description,
   ],
+  turnQuota: [m.closed_turnQuota, m.closed_turnQuota_description],
 };
 
 const icons: Partial<Record<CloseReason, ReactNode>> = {

@@ -81,6 +81,8 @@
   "closed_network_description": "Check your network and try again.",
   "closed_connectionLost": "Connection lost",
   "closed_connectionLost_description": "Couldn't reconnect to the Host.",
+  "closed_turnQuota": "Can't connect directly",
+  "closed_turnQuota_description": "This Portal has used up the TURN relay quota on this Beacon, and the two ends can't reach each other directly. Self-host a Beacon to remove the limit.",
   "cancel": "Cancel",
   "shell_new": "New Shell Session",
   "shell_end": "End Shell Session",

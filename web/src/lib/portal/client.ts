@@ -73,7 +73,8 @@ export type CloseReason =
   | "joinPaused"
   | "joinWrong"
   | "network"
-  | "connectionLost";
+  | "connectionLost"
+  | "turnQuota"; // 连不上，且 Beacon 已因配额吊销 TURN（无法中继）
 
 export type Route = "direct" | "relay";
 
@@ -653,7 +654,8 @@ export class PortalClient {
 
   private onAdmitted(a: { accessLevel: AccessLevel; resumeToken: Uint8Array }) {
     this.resumeToken = copy(a.resumeToken);
-    this.resumeDeadline = 0;
+    // TURN 已被吊销时，重新进入不算恢复：只能中继的连接会一直连不上，续连窗口到期后结束。
+    if (!this.turnQuotaExceeded) this.resumeDeadline = 0;
     storage.update(this.portalId, { resumeToken: this.resumeToken });
     this.set({
       phase: "admitted",
@@ -738,6 +740,7 @@ export class PortalClient {
     this.control = dc;
     const opened = () => {
       if (this.control !== dc) return;
+      this.resumeDeadline = 0;
       this.patchAdmitted({ rtc: "connected" });
       void this.updateRoute();
     };
@@ -916,7 +919,8 @@ export class PortalClient {
     if (!this.resumeToken || !this.portalKey) return this.close(reason);
     const now = Date.now();
     if (!this.resumeDeadline) this.resumeDeadline = now + RESUME_WINDOW_MS;
-    if (now >= this.resumeDeadline) return this.close(reason);
+    if (now >= this.resumeDeadline)
+      return this.close(this.turnQuotaExceeded ? "turnQuota" : reason);
     // 先只关闭 PeerConnection：信令连接上可能还有 Disconnected（如 Portal 已关闭）尚未到达。
     this.closePeer();
     this.patchAdmitted({ rtc: "reconnecting", route: null });

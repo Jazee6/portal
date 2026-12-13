@@ -72,6 +72,7 @@ export async function turnEgressBytes(
         limit: 1
         orderBy: [customIdentifier_ASC]
       ) {
+        dimensions { customIdentifier }
         sum { egressBytes }
       }
     }

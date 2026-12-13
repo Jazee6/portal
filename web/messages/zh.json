@@ -81,6 +81,8 @@
   "closed_network_description": "请检查网络后重试。",
   "closed_connectionLost": "连接已断开",
   "closed_connectionLost_description": "无法重新连接到 Host。",
+  "closed_turnQuota": "无法直连",
+  "closed_turnQuota_description": "这个 Portal 已用完此 Beacon 的 TURN 中继配额，而两端之间无法直连。自部署 Beacon 可解除限制。",
   "cancel": "取消",
   "shell_new": "新建 Shell Session",
   "shell_end": "结束 Shell Session",
