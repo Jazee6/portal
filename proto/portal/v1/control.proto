@@ -211,12 +211,36 @@ enum EncodeBuffer {
   ENCODE_BUFFER_DEFAULT = 1;
   // 约一帧的数据量：每帧大小更平均，不会有一个大帧占住链路，但关键帧和画面突变时更模糊。
   ENCODE_BUFFER_ONE_FRAME = 2;
+  // 约 0.5 秒的数据量：关键帧和画面突变时更清楚，代价是大帧要更久才发完。
+  ENCODE_BUFFER_HALF_SECOND = 3;
+}
+
+// 码率上限。
+enum BitRateCap {
+  // 未指定按标准处理。
+  BIT_RATE_CAP_UNSPECIFIED = 0;
+  // 档位的码率上限（见 Quality）。
+  BIT_RATE_CAP_STANDARD = 1;
+  // 档位的码率上限翻倍：清晰 16 Mbps、流畅 8 Mbps，原生按像素数从 16 Mbps 增加、最高 50 Mbps。仍跟随带宽估计。
+  BIT_RATE_CAP_DOUBLE = 2;
+}
+
+// 带宽不足时的降级方式。
+enum Degradation {
+  // 未指定按标准处理。
+  DEGRADATION_UNSPECIFIED = 0;
+  // 现有规则：帧率随码率降到 30、15；自动档在码率持续偏低时降到流畅的分辨率。
+  DEGRADATION_STANDARD = 1;
+  // 不降分辨率（自动档停在清晰），帧率按编码像素数缩放的门槛依次降到 30、15，最低 5 fps。
+  DEGRADATION_KEEP_RESOLUTION = 2;
 }
 
 // 编码侧单项。
 message StreamSettings {
   FrameRateCap frame_rate_cap = 1;
   EncodeBuffer encode_buffer = 2;
+  BitRateCap bit_rate_cap = 3;
+  Degradation degradation = 4;
 }
 
 // 修改编码侧单项（仅 Driver）。有变化时正在采集的显示器重新开始采集，结果以 StreamSettingsChanged 告知所有 Controller。
@@ -230,6 +254,9 @@ message StreamSettingsChanged {
   // Host 支持接收路径 B（SetReceiveOptions.webcodecs 与 RequestKeyframe）。为假时网页不提供这条路径：
   // 旧版 Host 会照常响应浏览器的 PLI，自己解码的观看者会让整路反复出关键帧。
   bool webcodecs_receive = 2;
+  // Host 支持高画质的单项（ENCODE_BUFFER_HALF_SECOND、bit_rate_cap、degradation）。为假时网页不提供高画质模式，
+  // 面板里也不显示这些取值：旧版 Host 对未知的编码缓冲返回 INVALID_ARGUMENT，并忽略后两个字段。
+  bool high_quality = 3;
 }
 
 // 本 Controller 的接收侧单项（View 与 Full 均可）。只对当前 P2P 连接有效，每次连通后重新发送；没有发送过按默认处理。
