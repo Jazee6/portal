@@ -17,3 +17,10 @@
 - 没有 HDR 显示器的观看者，以及走 WebCodecs 路径的观看者，由浏览器映射成 SDR 显示。
 - HDR 和 4:4:4 色度辅助码流同时开启时以 HDR 为准（[ADR-0011](./0011-444-via-chroma-auxiliary-stream.md)）。
 - 采集方面，macOS 需要 macOS 15 和 Apple Silicon；Windows 要在 GPU 上把 FP16 转换成 BT.2020 PQ 的 P010。
+
+## 实现时的变化
+
+- 只在观看者的屏幕能显示 HDR（`(dynamic-range: high)`）时上报 HEVC Main10。SDR 屏幕上浏览器把 PQ 映射成 SDR 后明显偏暗（Chrome 159 在 100 尼特约为 135/255），不如直接收 SDR 码流。所以“没有 HDR 显示器的观看者由浏览器映射”不再成立：有这样的观看者时整路维持 SDR。
+- 接收路径 B 也能解 HEVC：Chrome 解出的 10 bit 帧直接导入 WebGPU 会发白，改为先画进 2D canvas（浏览器按 PQ 正确映射成 SDR），再导入。高画质在本机能显示 HDR 时仍用 `<video>`。
+- macOS 的 ScreenCaptureKit 按 HDR canonical display 输出 BT.2100 PQ（不是 P3），直接按 BT.2020 标记；SDR 白在约 100 尼特。Windows 把 SDR 白放在 203 尼特（BT.2408）。
+- Host 显示器是否为 HDR 只在重新选编码时读取；观看中途在系统设置里关掉 HDR 不会立刻切回 SDR（Windows 继续把 SDR 桌面编成 PQ）。
