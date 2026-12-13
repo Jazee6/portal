@@ -67,6 +67,9 @@ var (
 // HDR 报告本机是否有接受 P010 的硬件 HEVC 编码器（第一次调用时列举，不打开编码器）。
 func (winSource) HDR() bool {
 	hevcOnce.Do(func() {
+		if loadMF() != nil {
+			return
+		}
 		defer comThread()()
 		list := enumEncoders(CodecH265)
 		for _, info := range list {

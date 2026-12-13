@@ -95,7 +95,11 @@ func TestEncoder(t *testing.T) {
 			t.Fatalf("frame %d: %v", i, err)
 		}
 		if f.Skipped {
+			t.Logf("frame %d skipped", i)
 			continue
+		}
+		if testing.Verbose() && (i < 12 || f.Keyframe) {
+			t.Logf("frame %d: %d bytes key=%v", i, len(f.Data), f.Keyframe)
 		}
 		types := nalTypes(f.Data)
 		if f.Keyframe {

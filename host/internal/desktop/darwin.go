@@ -69,6 +69,12 @@ var (
 	cmVideoFormatDescriptionGetH264ParameterSetAtIndex func(fd, index uintptr, ptr *uintptr, size *uintptr, count *uintptr, nalHeaderLen *int32) int32
 	cvPixelBufferRetain                                func(uintptr) uintptr
 	cvPixelBufferRelease                               func(uintptr)
+	cvPixelBufferLockBaseAddress                       func(pb uintptr, flags uint64) int32
+	cvPixelBufferUnlockBaseAddress                     func(pb uintptr, flags uint64) int32
+	cvPixelBufferGetWidth                              func(pb uintptr) uintptr
+	cvPixelBufferGetHeight                             func(pb uintptr) uintptr
+	cvPixelBufferGetBaseAddressOfPlane                 func(pb, plane uintptr) uintptr
+	cvPixelBufferGetBytesPerRowOfPlane                 func(pb, plane uintptr) uintptr
 	kCMSampleAttachmentKeyNotSync                      uintptr
 
 	// VideoToolbox
@@ -175,6 +181,12 @@ func doLoadMac() (err error) {
 	cv := libs["CoreVideo"]
 	reg(&cvPixelBufferRetain, cv, "CVPixelBufferRetain")
 	reg(&cvPixelBufferRelease, cv, "CVPixelBufferRelease")
+	reg(&cvPixelBufferLockBaseAddress, cv, "CVPixelBufferLockBaseAddress")
+	reg(&cvPixelBufferUnlockBaseAddress, cv, "CVPixelBufferUnlockBaseAddress")
+	reg(&cvPixelBufferGetWidth, cv, "CVPixelBufferGetWidth")
+	reg(&cvPixelBufferGetHeight, cv, "CVPixelBufferGetHeight")
+	reg(&cvPixelBufferGetBaseAddressOfPlane, cv, "CVPixelBufferGetBaseAddressOfPlane")
+	reg(&cvPixelBufferGetBytesPerRowOfPlane, cv, "CVPixelBufferGetBytesPerRowOfPlane")
 
 	vt := libs["VideoToolbox"]
 	reg(&vtCompressionSessionCreate, vt, "VTCompressionSessionCreate")
@@ -259,6 +271,9 @@ func NewSource() (Source, error) {
 		cgRequestScreenCaptureAccess()
 		return nil, ErrScreenPermission
 	}
+	if softForced {
+		prefetchSoft()
+	}
 	return macSource{}, nil
 }
 
@@ -302,8 +317,10 @@ type macStream struct {
 	// hdr：HEVC Main10、BT.2020 PQ（StreamConfig.Codec 为 CodecH265，见 hdr_darwin.go）。
 	hdr bool
 
-	mu       sync.Mutex
-	session  uintptr
+	mu      sync.Mutex
+	session uintptr
+	// soft 是 OpenH264 编码（见 soft.go）：PORTAL_OPENH264=1，或 VideoToolbox 打不开 H.264 时代替 session，同步编码。
+	soft     *softEncoder
 	last     uintptr // 最近一帧的 CVPixelBuffer（已 retain），画面静止时用来补关键帧
 	forceKey bool
 	closed   bool
@@ -359,7 +376,16 @@ func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 	s.refcon = refconSeq
 	byRefcon[s.refcon] = s
 	streamsMu.Unlock()
-	if err := s.createEncoder(w, h, rate); err != nil {
+	switch {
+	case !hdr && softForced && softAllowed():
+		w, h, err = s.createSoft(w, h, rate)
+	default:
+		if err = s.createEncoder(w, h, rate); err != nil && !hdr && softAllowed() {
+			// VideoToolbox 打不开 H.264（如某些虚拟机）：改用 OpenH264。
+			w, h, err = s.createSoft(w, h, rate)
+		}
+	}
+	if err != nil {
 		s.unregister()
 		return nil, err
 	}
@@ -614,12 +640,14 @@ func dataRateLimits(bitRate, fps int) uintptr {
 func (s *macStream) encodeLocked(pb uintptr, captured time.Time, refine bool) {
 	if r := int(s.wantRate.Load()); r > 0 && r != s.rate {
 		s.rate = r
-		vtSessionSetProperty(s.session, vtKeys["kVTCompressionPropertyKey_AverageBitRate"], uintptr(nsNumberInt(r)))
+		if s.soft == nil {
+			vtSessionSetProperty(s.session, vtKeys["kVTCompressionPropertyKey_AverageBitRate"], uintptr(nsNumberInt(r)))
+		}
 		s.limitFPS = 0
 	}
 	s.refine.setRate(s.rate, int(max(s.wantFPS.Load(), 1)))
 	// 约一帧的缓冲按当前帧率算（码率降低时帧率也降）：按上限算的话，实际帧率较低时每帧最多只能用到一部分码率。
-	if fps := int(max(s.wantFPS.Load(), 1)); s.lowDelay && fps != s.limitFPS {
+	if fps := int(max(s.wantFPS.Load(), 1)); s.lowDelay && fps != s.limitFPS && s.soft == nil {
 		s.limitFPS = fps
 		vtSessionSetProperty(s.session, vtKeys["kVTCompressionPropertyKey_DataRateLimits"], dataRateLimits(s.rate, fps))
 	}
@@ -634,6 +662,10 @@ func (s *macStream) encodeLocked(pb uintptr, captured time.Time, refine bool) {
 		d = s.lastPTS + 1
 	}
 	s.lastPTS = d
+	if s.soft != nil {
+		s.encodeSoft(pb, d, now, refine)
+		return
+	}
 	s.tmu.Lock()
 	if s.submitted == nil {
 		s.submitted = map[time.Duration]time.Time{}
@@ -661,6 +693,68 @@ func (s *macStream) encodeLocked(pb uintptr, captured time.Time, refine bool) {
 		props = uintptr(class("NSDictionary").Send(sel("dictionaryWithObject:forKey:"), objc.ID(kCFBooleanTrue), objc.ID(vtKeys["kVTEncodeFrameOptionKey_ForceKeyFrame"])))
 	}
 	vtCompressionSessionEncodeFrame(s.session, pb, pts, cmTime{}, props, uintptr(d), nil)
+}
+
+// createSoft 改用 OpenH264：编码尺寸与帧率按软件编码的上限截断，返回截断后的尺寸（采集按它输出）。
+func (s *macStream) createSoft(w, h, bitRate int) (int, int, error) {
+	w, h = softSize(w, h)
+	s.fpsCap = min(s.fpsCap, softMaxFPS)
+	s.wantFPS.Store(int32(s.fpsCap))
+	enc, err := newSoftEncoder(w, h, bitRate, s.fpsCap)
+	if err != nil {
+		return 0, 0, err
+	}
+	s.soft, s.rate = enc, bitRate
+	return w, h, nil
+}
+
+// cvLockReadOnly 是 kCVPixelBufferLock_ReadOnly。
+const cvLockReadOnly = 1
+
+// encodeSoft 用 OpenH264 同步编码一帧（420v，即 NV12），持有 s.mu。pts 是相对 start 的时间戳。
+func (s *macStream) encodeSoft(pb uintptr, pts time.Duration, now time.Time, refine bool) {
+	s.soft.setRate(s.rate, int(max(s.wantFPS.Load(), 1)))
+	if refine {
+		s.refine.refined(now)
+	} else {
+		s.refine.changed(now)
+	}
+	key := s.forceKey
+	s.forceKey = false
+	smp, ok, err := s.softFrame(pb, key, s.start.Add(pts))
+	if !ok {
+		if err != nil {
+			s.forceKey = s.forceKey || key
+			if rateLog != nil {
+				rateLog.Printf("openh264: %v", err)
+			}
+		}
+		s.refine.output(time.Now(), 0)
+		return
+	}
+	smp.Captured, smp.Submitted = s.start.Add(pts), now
+	s.refine.output(smp.Encoded, len(smp.Data))
+	s.out(smp)
+}
+
+// softFrame 锁住像素缓冲，把两个平面交给 OpenH264。尺寸与编码器不符（采集刚改设置）时跳过这一帧。
+func (s *macStream) softFrame(pb uintptr, key bool, captured time.Time) (Sample, bool, error) {
+	w, h := s.soft.w, s.soft.h
+	if int(cvPixelBufferGetWidth(pb)) != w || int(cvPixelBufferGetHeight(pb)) != h {
+		return Sample{}, false, fmt.Errorf("frame is %dx%d, encoder is %dx%d", cvPixelBufferGetWidth(pb), cvPixelBufferGetHeight(pb), w, h)
+	}
+	if st := cvPixelBufferLockBaseAddress(pb, cvLockReadOnly); st != 0 {
+		return Sample{}, false, fmt.Errorf("CVPixelBufferLockBaseAddress: %d", st)
+	}
+	defer cvPixelBufferUnlockBaseAddress(pb, cvLockReadOnly)
+	ys, uvs := int(cvPixelBufferGetBytesPerRowOfPlane(pb, 0)), int(cvPixelBufferGetBytesPerRowOfPlane(pb, 1))
+	yp, uvp := cvPixelBufferGetBaseAddressOfPlane(pb, 0), cvPixelBufferGetBaseAddressOfPlane(pb, 1)
+	if yp == 0 || uvp == 0 || ys < w || uvs < w {
+		return Sample{}, false, errors.New("bad NV12 planes")
+	}
+	y := unsafe.Slice((*byte)(cPtr(yp)), ys*h)
+	uv := unsafe.Slice((*byte)(cPtr(uvp)), uvs*h/2)
+	return s.soft.encodeNV12(y, ys, uv, uvs, key, captured)
 }
 
 // refineTick 在静止补清到时重新编码最近一帧（refiner 的 wake）。
@@ -841,6 +935,10 @@ func (s *macStream) Close() {
 		block.Release()
 	}
 	s.mu.Lock()
+	if s.soft != nil {
+		s.soft.close()
+		s.soft = nil
+	}
 	if s.session != 0 {
 		vtCompressionSessionInvalidate(s.session)
 		cfRelease(s.session)

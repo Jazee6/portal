@@ -2,7 +2,7 @@
 // 校验哈希后加载。
 //
 // Cisco 的二进制许可（http://www.openh264.org/BINARY_LICENSE.txt）要求：二进制单独下载到用户设备上、用户可以启用和停用
-// （--no-openh264）、在用户能控制的地方显示 Notice，并在许可信息处转载许可全文（见仓库的 THIRD_PARTY_NOTICES.md）。
+// （--no-openh264）、在用户能控制的地方显示 Notice（--no-openh264 的说明与 TUI 提示），并在许可信息处转载许可全文（portal --licenses）。
 package openh264
 
 import (

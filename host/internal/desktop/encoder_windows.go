@@ -217,9 +217,11 @@ type mfEncoder struct {
 	gpu     bool
 	gpuNote string
 	outSize uint32
-	out     func(Sample)
-	start   time.Time
-	done    chan struct{}
+	// soft 是代替 MFT 的 OpenH264（见 newSoftMF），这时没有 mft，同步编码。
+	soft  *softEncoder
+	out   func(Sample)
+	start time.Time
+	done  chan struct{}
 
 	mu         sync.Mutex
 	seqHeader  []byte
@@ -247,6 +249,9 @@ var errNoEncoder = errors.New("desktop: no usable encoder")
 // 先找接受它的编码器，都不接受时再按系统内存输入打开（见 mfEncoder.gpu）。
 // rc 给出码率、帧率上限（0 表示 maxFPS）与是否用约一帧的缓冲。
 func newEncoder(codec Codec, w, h int, rc rateConfig, prefer string, out func(Sample), fail func(error), mgr com) (*mfEncoder, error) {
+	if codec == CodecH264 && useSoft() {
+		return newSoftMF(w, h, rc, out)
+	}
 	if mgr != 0 {
 		var notes []string
 		enc, err := pickEncoder(codec, w, h, rc, prefer, out, fail, mgr, &notes)
@@ -299,6 +304,50 @@ func pickEncoder(codec Codec, w, h int, rc rateConfig, prefer string, out func(S
 		return nil, fmt.Errorf("%w: %s (%s)", errNoEncoder, codec, strings.Join(errs, "; "))
 	}
 	return enc, nil
+}
+
+// newSoftMF 用 OpenH264 代替 MFT（见 soft.go），输入同样是系统内存里的 NV12，同步编码。帧率不超过 softMaxFPS。
+func newSoftMF(w, h int, rc rateConfig, out func(Sample)) (*mfEncoder, error) {
+	fps := min(cmp.Or(rc.fps, maxFPS), softMaxFPS)
+	se, err := newSoftEncoder(w, h, rc.bitRate, fps)
+	if err != nil {
+		return nil, fmt.Errorf("%w: OpenH264: %v", errNoEncoder, err)
+	}
+	done := make(chan struct{})
+	close(done)
+	return &mfEncoder{info: encoderInfo{Name: "OpenH264"}, kind: CodecH264, w: w, h: h, bitRate: rc.bitRate, fps: fps, curFPS: fps, buffer: rc.buffer,
+		out: out, start: time.Now(), done: done, soft: se}, nil
+}
+
+// encodeSoft 用 OpenH264 编码一帧 NV12（紧密排列）。编码器为守住码率跳过的帧没有输出，与 MFT 丢帧一样。
+func (e *mfEncoder) encodeSoft(frame []byte, key bool, captured time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return
+	}
+	n := e.w * e.h
+	if len(frame) < n*3/2 {
+		e.errLocked(fmt.Errorf("desktop: NV12 frame is %d bytes, want %d", len(frame), n*3/2))
+		return
+	}
+	submitted := time.Now()
+	if captured.IsZero() {
+		captured = submitted
+	}
+	e.inputs++
+	smp, ok, err := e.soft.encodeNV12(frame[:n], e.w, frame[n:n*3/2], e.w, key, captured)
+	if err != nil {
+		e.errLocked(err)
+		return
+	}
+	if !ok {
+		return
+	}
+	e.errRun = 0
+	e.outputs++
+	smp.Captured, smp.Submitted = captured, submitted
+	e.out(smp)
 }
 
 // rateConfig 是打开编码器时的码率设置。
@@ -390,6 +439,11 @@ func (e *mfEncoder) SetRate(r, fps int) {
 		return
 	}
 	fps = min(max(fps, 1), e.fps)
+	if e.soft != nil {
+		e.soft.setRate(r, fps)
+		e.bitRate, e.curFPS = r, fps
+		return
+	}
 	if r == e.bitRate && fps == e.curFPS {
 		return
 	}
@@ -567,6 +621,10 @@ func (e *mfEncoder) Encode(frame []byte, key bool) { e.EncodeAt(frame, key, time
 
 // EncodeAt 提交一帧，captured 是画面的采集时刻（为零时按现在算）。异步编码器还没要输入时只保留最新的一帧。
 func (e *mfEncoder) EncodeAt(frame []byte, key bool, captured time.Time) {
+	if e.soft != nil {
+		e.encodeSoft(frame, key, captured)
+		return
+	}
 	s, err := e.newSample(frame)
 	if err != nil {
 		e.mu.Lock()
@@ -917,6 +975,10 @@ func (e *mfEncoder) Close() {
 	}
 	e.closed = true
 	e.mu.Unlock()
+	if e.soft != nil {
+		e.soft.close()
+		return
+	}
 	// 关闭 MFT 让阻塞的 GetEvent 返回。
 	vcall(e.info.act, 34)
 	select {

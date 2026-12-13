@@ -15,8 +15,8 @@ import (
 // auxSnapshotHook 在每次换算出辅助帧后调用（诊断用，见 TestWinAux）。
 var auxSnapshotHook func(aux []byte, w, h int)
 
-// Aux 报告支持色度辅助码流。
-func (winSource) Aux() bool { return true }
+// Aux 报告支持色度辅助码流（OpenH264 不编辅助码流）。
+func (winSource) Aux() bool { return !useSoft() }
 
 // SetAux 只记下要求，由采集循环在下一轮生效。
 func (s *winStream) SetAux(on bool) { s.wantAux.Store(on) }

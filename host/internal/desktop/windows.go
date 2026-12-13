@@ -136,22 +136,52 @@ var (
 
 // AV1 报告本机是否有硬件 AV1 编码器（第一次调用时探测）。
 func (winSource) AV1() bool {
-	av1Once.Do(func() { av1Avail = probeAV1() })
+	av1Once.Do(func() { av1Avail = loadMF() == nil && probeAV1() })
 	return av1Avail
 }
 
-// NewSource 返回本机的 Desktop 实现。没有 D3D11 或 Media Foundation（Windows N 版本）时返回 ErrUnsupported。
+var (
+	softOnce sync.Once
+	softWin  bool
+)
+
+// useSoft 报告 H.264 是否改用 OpenH264（见 soft.go）：PORTAL_OPENH264=1，或者没有 Media Foundation（N 版）、
+// 列不出任何 H.264 MFT（连微软的软件编码器都没有）。第一次调用时探测。
+func useSoft() bool {
+	softOnce.Do(func() {
+		if !softAllowed() {
+			return
+		}
+		if softForced || loadMF() != nil {
+			softWin = true
+			return
+		}
+		defer comThread()()
+		list := enumEncoders(CodecH264)
+		for _, info := range list {
+			info.act.release()
+		}
+		softWin = len(list) == 0
+	})
+	return softWin
+}
+
+// NewSource 返回本机的 Desktop 实现。没有 D3D11 时返回 ErrUnsupported；没有 Media Foundation（Windows N 版本）时
+// 只能用 OpenH264，停用了它（--no-openh264）也返回 ErrUnsupported。
 func NewSource() (Source, error) {
 	if err := loadD3D(); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
 	}
-	if err := loadMF(); err != nil {
+	if err := loadMF(); err != nil && !softAllowed() {
 		return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
 	}
 	dpiAware()
 	ds, err := (winSource{}).Displays()
 	if err != nil || len(ds) == 0 {
 		return nil, fmt.Errorf("%w: no display (%v)", ErrUnsupported, err)
+	}
+	if useSoft() {
+		prefetchSoft()
 	}
 	return winSource{}, nil
 }
@@ -633,6 +663,12 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), curs
 	if c.ow == 0 || c.oh == 0 {
 		return fmt.Errorf("desktop: bad display size %dx%d", c.w, c.h)
 	}
+	soft := cmp.Or(cfg.Codec, CodecH264) == CodecH264 && useSoft()
+	if soft {
+		// OpenH264：按软件编码的尺寸与帧率上限，视频处理器照样在 GPU 上缩放、转 NV12。
+		c.ow, c.oh = softSize(c.ow, c.oh)
+		c.fps = min(c.fps, softMaxFPS)
+	}
 	c.format = dd.Format
 	c.hdrOn = dup1 && dd.Format == dxgiFormatRGBA16F
 	c.pq = cfg.Codec == CodecH265
@@ -680,6 +716,8 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), curs
 		out(smp)
 	}
 	switch {
+	case soft:
+		c.zeroCopyNote = "OpenH264"
 	case !zeroCopy:
 		c.zeroCopyNote = "off"
 	case !c.gpu:

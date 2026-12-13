@@ -131,6 +131,11 @@ func noticeText(n *portal.Notice, v portal.View) string {
 		return i18n.T("notice.av1Fallback", "Err", n.Err)
 	case portal.NoticeHDRFallback:
 		return i18n.T("notice.hdrFallback", "Err", n.Err)
+	case portal.NoticeOpenH264:
+		if n.Err != nil {
+			return i18n.T("notice.openH264Failed", "Err", n.Err)
+		}
+		return i18n.T("notice.openH264")
 	case portal.NoticeError:
 		return i18n.T("notice.error", "Err", n.Err)
 	}

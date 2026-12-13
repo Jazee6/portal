@@ -32,8 +32,9 @@ const defaultBeacon = "https://portal.vuiki.com"
 
 type options struct {
 	noDesktop, noShell, noFiles, noJoinCode bool
+	noOpenH264                              bool
 	root, access, beacon, lang              string
-	approve, oneTime, version               bool
+	approve, oneTime, version, licenses     bool
 }
 
 func main() {
@@ -62,6 +63,7 @@ func parseFlags() (*options, error) {
 	o := &options{}
 	fs := flag.NewFlagSet("portal", flag.ContinueOnError)
 	fs.BoolVar(&o.noDesktop, "no-desktop", false, i18n.T("flag.noDesktop"))
+	fs.BoolVar(&o.noOpenH264, "no-openh264", false, i18n.T("flag.noOpenH264"))
 	fs.BoolVar(&o.noShell, "no-shell", false, i18n.T("flag.noShell"))
 	fs.BoolVar(&o.noFiles, "no-files", false, i18n.T("flag.noFiles"))
 	fs.BoolVar(&o.noJoinCode, "no-join-code", false, i18n.T("flag.noJoinCode"))
@@ -72,6 +74,7 @@ func parseFlags() (*options, error) {
 	fs.StringVar(&o.beacon, "beacon", envOr("PORTAL_BEACON", defaultBeacon), i18n.T("flag.beacon"))
 	fs.StringVar(&o.lang, "lang", "", i18n.T("flag.lang"))
 	fs.BoolVar(&o.version, "version", false, i18n.T("flag.version"))
+	fs.BoolVar(&o.licenses, "licenses", false, i18n.T("flag.licenses"))
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), i18n.T("usage"))
 		fs.PrintDefaults()
@@ -102,6 +105,7 @@ func capabilities(o *options, shellPath string) (caps []portalv1.Capability, src
 	case o.root != "":
 		off(portalv1.Capability_CAPABILITY_DESKTOP, byFlag("--root"))
 	default:
+		desktop.SetOpenH264(!o.noOpenH264)
 		s, err := desktop.NewSource()
 		switch {
 		case errors.Is(err, desktop.ErrScreenPermission):
@@ -148,6 +152,10 @@ func run() int {
 	}
 	if o.version {
 		fmt.Printf("portal %s (protocol %d.%d)\n", version, portal.Protocol.GetMajor(), portal.Protocol.GetMinor())
+		return 0
+	}
+	if o.licenses {
+		fmt.Print(licenses)
 		return 0
 	}
 

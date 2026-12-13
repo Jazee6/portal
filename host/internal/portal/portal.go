@@ -145,6 +145,9 @@ func New(cfg Config) *Portal {
 				}
 			})
 		})
+		desktop.OnOpenH264(func(err error) {
+			p.post(func() { p.publish(&Notice{Kind: NoticeOpenH264, Err: err}) })
+		})
 		p.desktop.OnCursor(func(id string, c desktop.Cursor) {
 			p.post(func() { p.onCursor(id, c) })
 		})
