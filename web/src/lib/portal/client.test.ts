@@ -614,6 +614,8 @@ describe("P2P 连通超时", () => {
     await vi.waitFor(() =>
       expect(hello?.resumeToken).toEqual(new Uint8Array(32).fill(7)),
     );
+    // 否则它会按 100 ms 的超时一直续连，打到之后测试的假 Host 上。
+    c.dispose();
   });
 
   test("control 通道已打开：不会超时", async () => {
