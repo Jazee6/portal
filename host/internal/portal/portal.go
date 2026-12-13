@@ -132,8 +132,18 @@ func New(cfg Config) *Portal {
 	p.files = files.New(files.Options{FS: cfg.FS})
 	if cfg.Desktop != nil {
 		p.desktop = desktop.NewHub(cfg.Desktop)
-		p.desktop.OnFallback(func(err error) {
-			p.post(func() { p.publish(&Notice{Kind: NoticeAV1Fallback, Err: err}) })
+		p.desktop.OnFallback(func(codec desktop.Codec, err error) {
+			kind := NoticeAV1Fallback
+			if codec == desktop.CodecH265 {
+				kind = NoticeHDRFallback
+			}
+			p.post(func() {
+				p.publish(&Notice{Kind: kind, Err: err})
+				// Host 不再支持 HDR：告诉网页，面板里不再显示这一项。
+				if kind == NoticeHDRFallback {
+					p.broadcastControl(p.settingsMessage())
+				}
+			})
 		})
 		p.desktop.OnCursor(func(id string, c desktop.Cursor) {
 			p.post(func() { p.onCursor(id, c) })
@@ -358,6 +368,7 @@ func (p *Portal) remove(id string) *controller {
 		p.unwatch(c)
 		if c.peer != nil && c.peer.Video() != nil {
 			p.desktop.SetAV1(c.peer.Video(), false)
+			p.desktop.SetH265(c.peer.Video(), false)
 			p.desktop.SetAux(c.peer.Video(), nil)
 		}
 	}

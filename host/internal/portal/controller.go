@@ -53,8 +53,8 @@ type controller struct {
 	watching string
 	// webcodecs：接收路径 B（SetReceiveOptions.webcodecs），忽略这个 Controller 的 PLI / FIR。只对当前 P2P 连接有效。
 	webcodecs bool
-	// av1 表示 Controller 上报愿意接收 AV1（SetVideoCodecs）。
-	av1 bool
+	// av1、h265 表示 Controller 上报愿意接收 AV1、HEVC Main10（SetVideoCodecs）。
+	av1, h265 bool
 	// auxVideo：Hello.aux_video，网页能处理第二个视频段（4:4:4 的色度辅助轨）。
 	auxVideo bool
 	// cursor 是 Controller 打开的 cursor 通道，没有时为 nil。

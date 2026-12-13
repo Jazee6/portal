@@ -38,6 +38,7 @@
   "notice.beaconOffline": "与 Beacon 断开，正在重连…",
   "notice.error": "错误：{{.Err}}",
   "notice.av1Fallback": "AV1 编码出错，已改用 H.264：{{.Err}}",
+  "notice.hdrFallback": "HEVC（HDR）编码出错，已改用 SDR：{{.Err}}",
   "approval.title": "Approval 请求",
   "approval.name": "显示名",
   "approval.location": "地区",

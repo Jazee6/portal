@@ -30,6 +30,8 @@ const (
 	NoticeDriverRequested
 	// NoticeAV1Fallback：AV1 编码器打不开或运行中出错，之后只用 H.264（见 Notice.Err）。
 	NoticeAV1Fallback
+	// NoticeHDRFallback：HEVC Main10 编码器打不开或运行中出错，之后不再用 HDR（见 Notice.Err）。
+	NoticeHDRFallback
 	NoticeError
 )
 

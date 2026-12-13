@@ -27,6 +27,8 @@ type fakeSource struct {
 	// aux 为 true 时假装支持色度辅助码流；auxOn 是最近打开的 Stream 收到的 SetAux。
 	aux   atomic.Bool
 	auxOn atomic.Bool
+	// hdr 为 true 时假装有 HEVC Main10 编码器、显示器都开着 HDR。
+	hdr atomic.Bool
 }
 
 func (f *fakeSource) Displays() ([]desktop.Display, error) {
@@ -44,6 +46,9 @@ func (f *fakeSource) AV1() bool { return f.av1.Load() }
 
 func (f *fakeSource) Aux() bool { return f.aux.Load() }
 
+func (f *fakeSource) HDR() bool                 { return f.hdr.Load() }
+func (f *fakeSource) HDRDisplay(id string) bool { return f.hdr.Load() }
+
 func (s *fakeStream) SetAux(on bool) { s.f.auxOn.Store(on) }
 
 func (f *fakeSource) Open(id string, cfg desktop.StreamConfig, out func(desktop.Sample)) (desktop.Stream, error) {
@@ -57,6 +62,10 @@ func (f *fakeSource) Open(id string, cfg desktop.StreamConfig, out func(desktop.
 	f.cursors[id] = cfg.Cursor
 	f.mu.Unlock()
 	s := &fakeStream{f: f, stop: make(chan struct{})}
+	frame := []byte{0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x33}
+	if cfg.Codec == desktop.CodecH265 {
+		frame = []byte{0, 0, 0, 1, 0x26, 0x01, 0xaf, 0x00, 0x10} // IDR_W_RADL
+	}
 	go func() {
 		t := time.NewTicker(20 * time.Millisecond)
 		defer t.Stop()
@@ -66,7 +75,7 @@ func (f *fakeSource) Open(id string, cfg desktop.StreamConfig, out func(desktop.
 				return
 			case <-t.C:
 				now := time.Now()
-				out(desktop.Sample{Data: []byte{0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x33}, Keyframe: s.key.Swap(false), Captured: now})
+				out(desktop.Sample{Data: frame, Keyframe: s.key.Swap(false), Captured: now})
 				if f.auxOn.Load() {
 					out(desktop.Sample{Data: []byte{0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x33}, Keyframe: true, Captured: now.Add(time.Millisecond), Aux: true})
 				}
@@ -657,4 +666,51 @@ func TestDesktopChroma444(t *testing.T) {
 	}
 	recv(a, false)
 	waitFor(t, "关掉辅助码流", func() bool { return !src.auxOn.Load() })
+}
+
+// HDR：Host 推送是否支持；打开 HDR 后，上报了 H265_MAIN10、answer 里也有 H265 的观看者看到 HEVC。
+// 只上报不协商（或协商了不上报，如旧版网页）都维持 SDR。
+func TestDesktopHDR(t *testing.T) {
+	h, src := startDesktop(t, nil)
+	src.hdr.Store(true)
+	m := &webrtc.MediaEngine{}
+	for _, c := range []webrtc.RTPCodecParameters{
+		{RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"}, PayloadType: 106},
+		{RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH265, ClockRate: 90000, SDPFmtpLine: "level-id=180;profile-id=2;tier-flag=0;tx-mode=SRST"}, PayloadType: 49},
+	} {
+		if err := m.RegisterCodec(c, webrtc.RTPCodecTypeVideo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := h.hub.connect()
+	s.api = webrtc.NewAPI(webrtc.WithMediaEngine(m))
+	s.enter(h.link(), "Alice")
+	s.connectRTC()
+	h.wait("P2P 已连接", func(v View) bool { return len(v.Controllers) == 1 && v.Controllers[0].Connected })
+	ev := s.event("StreamSettingsChanged", func(e *portalv1.ControlEvent) bool { return e.GetStreamSettingsChanged() != nil }).GetStreamSettingsChanged()
+	if !ev.GetHdr() || ev.GetSettings().GetHdr() {
+		t.Fatalf("初始推送：%v", ev)
+	}
+	// 协商出了 H265 但还没上报（旧版网页的情形）：开 HDR 也用 H.264。
+	watch(t, s, "1")
+	if r := s.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_SetStreamSettings{SetStreamSettings: &portalv1.SetStreamSettings{Settings: &portalv1.StreamSettings{Hdr: true}}}}); r.GetAck() == nil {
+		t.Fatalf("SetStreamSettings: %v", r)
+	}
+	if got := s.settingsChanged(); !got.GetHdr() {
+		t.Fatalf("收到的设置：%v", got)
+	}
+	waitFor(t, "收到视频 RTP", func() bool { return s.rtp.Load() > 5 })
+	if c := src.lastCodec(); c != desktop.CodecH264 {
+		t.Fatalf("没上报 H265 时应用 H.264，实际 %q", c)
+	}
+	setCodecs(t, s, portalv1.VideoCodec_VIDEO_CODEC_H265_MAIN10)
+	waitFor(t, "按 H265 打开", func() bool { return src.lastCodec() == desktop.CodecH265 })
+	before := s.rtp.Load()
+	waitFor(t, "收到 H265 的 RTP", func() bool { return s.rtp.Load() > before+5 })
+
+	// 默认的模拟浏览器（Pion 默认编码表，没有 HEVC Main10）上报了也不协商：整路回到 SDR。
+	b := h.connected("Bob")
+	setCodecs(t, b, portalv1.VideoCodec_VIDEO_CODEC_H265_MAIN10)
+	watch(t, b, "1")
+	waitFor(t, "Bob 进入后回到 SDR", func() bool { return src.lastCodec() == desktop.CodecH264 })
 }

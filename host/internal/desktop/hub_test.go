@@ -305,7 +305,7 @@ func TestHubAV1OpenFallback(t *testing.T) {
 	h := NewHub(src)
 	defer h.Close()
 	var fallbacks atomic.Int32
-	h.OnFallback(func(error) { fallbacks.Add(1) })
+	h.OnFallback(func(Codec, error) { fallbacks.Add(1) })
 	w := &countWriter{}
 	h.SetAV1(w, true)
 	if err := h.Attach("1", w); err != nil {
@@ -336,7 +336,7 @@ func TestHubAV1RuntimeFallback(t *testing.T) {
 	h := NewHub(src)
 	defer h.Close()
 	var fallbacks atomic.Int32
-	h.OnFallback(func(error) { fallbacks.Add(1) })
+	h.OnFallback(func(Codec, error) { fallbacks.Add(1) })
 	w := &countWriter{}
 	h.SetAV1(w, true)
 	if err := h.Attach("1", w); err != nil {

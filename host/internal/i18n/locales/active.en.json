@@ -38,6 +38,7 @@
   "notice.beaconOffline": "Lost connection to Beacon, reconnecting…",
   "notice.error": "Error: {{.Err}}",
   "notice.av1Fallback": "AV1 encoding failed; switched to H.264: {{.Err}}",
+  "notice.hdrFallback": "HEVC (HDR) encoding failed; switched to SDR: {{.Err}}",
   "approval.title": "Approval request",
   "approval.name": "Name",
   "approval.location": "Location",
