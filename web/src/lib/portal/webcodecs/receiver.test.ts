@@ -40,6 +40,7 @@ function setup() {
     },
   );
   let current: RTCRtpReceiver | null = fakeReceiver();
+  let aux: RTCRtpReceiver | null = null;
   const videoListeners: (() => void)[] = [];
   const requests: string[] = [];
   const client = {
@@ -48,6 +49,7 @@ function setup() {
       return () => {};
     },
     getVideoReceiver: () => current,
+    getAuxReceiver: () => aux,
     request: async (r: { request: { case: string } }) => {
       requests.push(r.request.case);
       return { result: { case: "ack", value: {} } };
@@ -58,7 +60,13 @@ function setup() {
     for (const l of videoListeners) l();
     return current;
   };
-  return { client, receiver: () => current!, reconnect, requests };
+  // 色度辅助轨到达（ontrack 晚于主视频轨）。
+  const addAux = () => {
+    aux = fakeReceiver();
+    for (const l of videoListeners) l();
+    return aux;
+  };
+  return { client, receiver: () => current!, reconnect, requests, addAux };
 }
 
 const transformOf = (r: RTCRtpReceiver) =>
@@ -109,5 +117,29 @@ describe("WebCodecsReceiver", () => {
     rx.setEnabled(true);
     workers[0].listeners.get("error")!({ message: "404" });
     expect(failed).toHaveBeenCalledWith("worker: 404");
+  });
+
+  it("attaches the chroma aux receiver in aux mode, only once path B is on", async () => {
+    const { client, receiver, addAux, requests } = setup();
+    const rx = new WebCodecsReceiver(client);
+    const a = addAux();
+    expect(transformOf(a)).toBeNull();
+    rx.setEnabled(true);
+    const t = transformOf(a)!;
+    expect(t.options.aux).toBe(true);
+    expect(t.options.mode).toBe("decode");
+    expect(transformOf(receiver())!.options.aux).toBe(false);
+    // 辅助轨的帧带 aux 标记交给画面组件；它不请求关键帧。
+    const got: boolean[] = [];
+    rx.setFrameListener((_f, _rtp, isAux) => got.push(isAux));
+    const port = t.options.port;
+    port.postMessage({ type: "frame", frame: {}, rtp: 1 });
+    await vi.waitFor(() => expect(got).toEqual([true]));
+    port.postMessage({ type: "keyframe" });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(requests).not.toContain("requestKeyframe");
+    rx.setEnabled(false);
+    expect(rx.transformState()).toBe("passthrough");
+    port.close();
   });
 });

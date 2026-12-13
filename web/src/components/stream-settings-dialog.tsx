@@ -43,6 +43,7 @@ export function StreamSettingsDialog({
   canSet,
   webcodecs,
   highQuality,
+  chroma444,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -54,6 +55,8 @@ export function StreamSettingsDialog({
   webcodecs: boolean;
   // Host 支持高画质的单项（约 0.5 秒的编码缓冲、码率上限、带宽不足时）。
   highQuality: boolean;
+  // Host 支持 4:4:4 色度补清。
+  chroma444: boolean;
 }) {
   const mobile = useIsMobile();
   const body = (
@@ -64,6 +67,7 @@ export function StreamSettingsDialog({
       canSet={canSet}
       webcodecs={webcodecs}
       highQuality={highQuality}
+      chroma444={chroma444}
       className={mobile ? "px-4 pb-6" : undefined}
     />
   );
@@ -98,6 +102,7 @@ function StreamSettingsForm({
   canSet,
   webcodecs,
   highQuality,
+  chroma444,
   className,
 }: {
   store: Desktop;
@@ -106,6 +111,7 @@ function StreamSettingsForm({
   canSet: boolean;
   webcodecs: boolean;
   highQuality: boolean;
+  chroma444: boolean;
   className?: string;
 }) {
   const [busy, setBusy] = useState(false);
@@ -178,6 +184,19 @@ function StreamSettingsForm({
               String(Degradation.KEEP_RESOLUTION),
               m.desktop_degradation_keep_resolution(),
             ],
+          ]}
+        />
+      )}
+      {(chroma444 || stream.chroma444) && (
+        <Choice
+          legend={m.desktop_chroma444()}
+          description={canSet ? undefined : m.desktop_stream_driver_only()}
+          disabled={encodeOff}
+          value={stream.chroma444 ? "on" : "off"}
+          onChange={(v) => void setEncode({ chroma444: v === "on" })}
+          options={[
+            ["off", m.desktop_chroma444_off()],
+            ["on", m.desktop_chroma444_on()],
           ]}
         />
       )}

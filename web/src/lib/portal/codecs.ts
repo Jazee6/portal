@@ -38,10 +38,19 @@ export function reportedCodecs(
 }
 
 // 正在接收的视频编码（MIME 类型，如 "video/AV1"），没有视频时为 null。
-export function inboundVideoCodec(stats: RTCStatsReport): string | null {
+// skipTrack 是色度辅助轨的 track id：它的 inbound-rtp 不算。
+export function inboundVideoCodec(
+  stats: RTCStatsReport,
+  skipTrack?: string,
+): string | null {
   let codecId: string | undefined;
   stats.forEach((s) => {
-    if (s.type === "inbound-rtp" && s.kind === "video" && s.codecId) {
+    if (
+      s.type === "inbound-rtp" &&
+      s.kind === "video" &&
+      s.codecId &&
+      (skipTrack === undefined || s.trackIdentifier !== skipTrack)
+    ) {
       codecId = s.codecId;
     }
   });

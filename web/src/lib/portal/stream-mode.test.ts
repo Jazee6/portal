@@ -14,31 +14,42 @@ import { pickLowJitterParts } from "./stream-mode";
 import {
   displayMode,
   encodeMode,
+  NO_CAPS,
   normalizeEncode,
   presetEncode,
+  presetReceive,
   streamModes,
 } from "./stream-mode";
 
-const balanced = presetEncode("balanced");
-const lowLatency = presetEncode("lowLatency");
-const highQuality = presetEncode("highQuality");
+const balanced = presetEncode("balanced", NO_CAPS);
+const lowLatency = presetEncode("lowLatency", NO_CAPS);
+const highQuality = presetEncode("highQuality", NO_CAPS);
 
 describe("模式反推", () => {
   it("未指定按均衡处理", () => {
     expect(normalizeEncode(undefined)).toEqual(balanced);
-    expect(encodeMode(normalizeEncode(undefined))).toBe("balanced");
+    expect(encodeMode(normalizeEncode(undefined), NO_CAPS)).toBe("balanced");
   });
   it("编码侧与接收侧都对上预设才显示这个模式，否则为自定义", () => {
     expect(
-      displayMode(lowLatency, { lowLatencyJitter: true, webcodecs: false }),
+      displayMode(
+        lowLatency,
+        { lowLatencyJitter: true, webcodecs: false },
+        NO_CAPS,
+      ),
     ).toBe("lowLatency");
     expect(
-      displayMode(lowLatency, { lowLatencyJitter: false, webcodecs: false }),
+      displayMode(
+        lowLatency,
+        { lowLatencyJitter: false, webcodecs: false },
+        NO_CAPS,
+      ),
     ).toBe("custom");
     expect(
       displayMode(
         { ...balanced, frameRateCap: FrameRateCap.HIGH },
         { lowLatencyJitter: false, webcodecs: false },
+        NO_CAPS,
       ),
     ).toBe("custom");
   });
@@ -49,15 +60,43 @@ describe("模式反推", () => {
       encodeBuffer: EncodeBuffer.HALF_SECOND,
       bitRateCap: BitRateCap.DOUBLE,
       degradation: Degradation.KEEP_RESOLUTION,
+      chroma444: false,
     });
     expect(pushed).toEqual(highQuality);
     expect(
-      displayMode(pushed, { lowLatencyJitter: false, webcodecs: false }),
+      displayMode(
+        pushed,
+        { lowLatencyJitter: false, webcodecs: false },
+        NO_CAPS,
+      ),
     ).toBe("highQuality");
     // 只改一项就是自定义。
     expect(
-      encodeMode({ ...highQuality, bitRateCap: BitRateCap.STANDARD }),
+      encodeMode({ ...highQuality, bitRateCap: BitRateCap.STANDARD }, NO_CAPS),
     ).toBe(null);
+  });
+  it("高画质在 Host 支持时开 4:4:4，能走接收路径 B 时接收侧也改走 B", () => {
+    const hostOnly = { chroma444: true, webcodecs: false };
+    const both = { chroma444: true, webcodecs: true };
+    expect(presetEncode("highQuality", hostOnly).chroma444).toBe(true);
+    expect(presetEncode("balanced", both).chroma444).toBe(false);
+    expect(presetReceive("highQuality", hostOnly).webcodecs).toBe(false);
+    expect(presetReceive("highQuality", both).webcodecs).toBe(true);
+    expect(
+      presetReceive("highQuality", { chroma444: false, webcodecs: true })
+        .webcodecs,
+    ).toBe(false);
+    const hq = presetEncode("highQuality", both);
+    expect(encodeMode(hq, both)).toBe("highQuality");
+    // Host 支持 4:4:4 时，没开它的高画质单项是自定义。
+    expect(encodeMode(highQuality, both)).toBe(null);
+    // 不能走路径 B 的观看者（如 Safari）用 <video> 也显示为高画质。
+    expect(
+      displayMode(hq, { lowLatencyJitter: false, webcodecs: false }, hostOnly),
+    ).toBe("highQuality");
+    expect(
+      displayMode(hq, { lowLatencyJitter: false, webcodecs: false }, both),
+    ).toBe("custom");
   });
   it("Host 不支持时不提供高画质", () => {
     expect(streamModes(false)).toEqual(["balanced", "lowLatency"]);
@@ -86,12 +125,14 @@ function fakeClient() {
     setJitterBufferTarget: (ms: number | null) => jitter.push(ms),
     onVideo: () => () => {},
     getVideoReceiver: () => null,
+    getAuxReceiver: () => null,
     videoCodec: async () => null,
   } as unknown as PortalClient;
   const push = (
     settings: typeof balanced,
     webcodecsReceive = false,
     hqHost = false,
+    chroma444Host = false,
   ) => {
     for (const f of control)
       f({
@@ -100,7 +141,12 @@ function fakeClient() {
           value: {
             event: {
               case: "streamSettingsChanged",
-              value: { settings, webcodecsReceive, highQuality: hqHost },
+              value: {
+                settings,
+                webcodecsReceive,
+                highQuality: hqHost,
+                chroma444: chroma444Host,
+              },
             },
           },
         },
@@ -177,6 +223,23 @@ describe("高画质", () => {
       lowLatencyJitter: false,
       webcodecs: false,
     });
+  });
+});
+
+describe("4:4:4", () => {
+  it("Host 支持时高画质打开 4:4:4；本机不能走路径 B 时接收侧仍是 <video>", async () => {
+    const { client, push, requests } = fakeClient();
+    const d = new Desktop(client);
+    push(balanced, true, true, true);
+    expect(d.getSnapshot().chroma444Host).toBe(true);
+    await d.setMode("highQuality");
+    const sent = requests.filter((r) => r.case === "setStreamSettings");
+    const hq = { ...highQuality, chroma444: true };
+    expect(sent.at(-1)?.value.settings).toEqual(hq);
+    // 测试环境没有 WebGPU：接收侧和均衡相同，也不算自定义。
+    push(hq, true, true, true);
+    expect(d.getSnapshot().receive.webcodecs).toBe(false);
+    expect(d.getSnapshot().receiveCustom).toBe(false);
   });
 });
 

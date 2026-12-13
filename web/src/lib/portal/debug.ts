@@ -129,10 +129,19 @@ function selectedPair(report: RTCStatsReport): Stat | undefined {
   return pair;
 }
 
-function inboundVideo(report: RTCStatsReport | undefined): Stat | undefined {
+// skipTrack 是色度辅助轨的 track id：它的 inbound-rtp 不算（画面统计只看主视频轨）。
+function inboundVideo(
+  report: RTCStatsReport | undefined,
+  skipTrack?: string,
+): Stat | undefined {
   let found: Stat | undefined;
   report?.forEach((s: Stat) => {
-    if (s.type === "inbound-rtp" && s.kind === "video") found = s;
+    if (
+      s.type === "inbound-rtp" &&
+      s.kind === "video" &&
+      (skipTrack === undefined || s.trackIdentifier !== skipTrack)
+    )
+      found = s;
   });
   return found;
 }
@@ -140,6 +149,7 @@ function inboundVideo(report: RTCStatsReport | undefined): Stat | undefined {
 export function summarizeStats(
   report: RTCStatsReport,
   prev?: RTCStatsReport,
+  skipTrack?: string,
 ): StatsSummary {
   const pair = selectedPair(report);
   const network: NetworkStats | null = pair
@@ -151,9 +161,9 @@ export function summarizeStats(
       }
     : null;
 
-  const v = inboundVideo(report);
+  const v = inboundVideo(report, skipTrack);
   if (!v) return { network, video: null };
-  const before = inboundVideo(prev);
+  const before = inboundVideo(prev, skipTrack);
   const p = before && before.id === v.id ? before : undefined;
   const codec = get(report, v.codecId);
   const video: VideoStats = {

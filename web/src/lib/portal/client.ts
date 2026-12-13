@@ -515,6 +515,8 @@ export class PortalClient {
       displayName: this.displayName,
       publicKey: this.ephemeral.publicKey,
       resumeToken: this.resumeToken ?? undefined,
+      // 认得出主视频轨，Host 可以多带一个色度辅助视频段（4:4:4）。
+      auxVideo: true,
     });
     this.send(
       EnvelopeKind.HELLO,
@@ -690,6 +692,11 @@ export class PortalClient {
     };
     pc.ontrack = (e) => {
       if (this.pc !== pc || e.track.kind !== "video") return;
+      // 第一个视频段是画面；之后的是 4:4:4 的色度辅助轨（Hello.auxVideo），只给接收路径 B 用。
+      if (e.transceiver !== videoTransceivers(pc)[0]) {
+        for (const l of this.videoListeners) l();
+        return;
+      }
       applyJitterTarget(e.receiver, this.jitterTarget);
       this.setVideo(e.streams[0] ?? new MediaStream([e.track]));
     };
@@ -965,9 +972,12 @@ export class PortalClient {
 
   // 当前连接的视频接收端（接收路径 B 在它上面挂 transform），没有视频时为 null。
   getVideoReceiver(): RTCRtpReceiver | null {
-    return (
-      this.pc?.getReceivers().find((r) => r.track.kind === "video") ?? null
-    );
+    return (this.pc && videoTransceivers(this.pc)[0]?.receiver) ?? null;
+  }
+
+  // 色度辅助轨的接收端（4:4:4，只有新版 Host 才带），没有时为 null。onVideo 在它到达时也会通知。
+  getAuxReceiver(): RTCRtpReceiver | null {
+    return (this.pc && videoTransceivers(this.pc)[1]?.receiver) ?? null;
   }
 
   // 视频的抖动缓冲目标（毫秒），null 表示浏览器默认。之后新建的连接也沿用。
@@ -981,7 +991,9 @@ export class PortalClient {
   // 正在接收的视频编码（MIME 类型），没有视频或 getStats 不可用时为 null。
   async videoCodec(): Promise<string | null> {
     const stats = await this.stats();
-    return stats ? inboundVideoCodec(stats) : null;
+    return stats
+      ? inboundVideoCodec(stats, this.getAuxReceiver()?.track.id)
+      : null;
   }
 
   // 当前 PeerConnection 的统计；没有连接或 getStats 不可用时为 null。
@@ -1007,7 +1019,7 @@ export class PortalClient {
     playoutDelay: boolean | null;
   } {
     const pc = this.pc;
-    const r = pc?.getReceivers().find((x) => x.track.kind === "video");
+    const r = this.getVideoReceiver();
     const sdp = pc?.currentLocalDescription?.sdp;
     return {
       controllerId: this.controllerId,
@@ -1034,6 +1046,11 @@ export class PortalClient {
     this.video = s;
     for (const l of this.videoListeners) l();
   }
+}
+
+// videoTransceivers 按 m-line 顺序返回视频段：第一个是画面，第二个（有的话）是色度辅助轨。
+function videoTransceivers(pc: RTCPeerConnection): RTCRtpTransceiver[] {
+  return pc.getTransceivers().filter((t) => t.receiver.track.kind === "video");
 }
 
 // playout-delay RTP 扩展头（Host 在低延迟抖动缓冲时带上，见 host/internal/rtc/video.go）。

@@ -28,6 +28,7 @@ const STATS_MS = 1000;
 
 async function run(t: ScriptTransformer) {
   const { port } = t.options;
+  const aux = t.options.aux === true;
   let mode = t.options.mode;
   let codecs = t.options.codecs;
   const gate = new DecodeGate();
@@ -39,8 +40,10 @@ async function run(t: ScriptTransformer) {
   let codec = "";
   const stats = { decoded: 0, dropped: 0, errors: 0, keyframeRequests: 0 };
   let lastStats = 0;
-  const post = (m: ToMain, transfer: Transferable[] = []) =>
+  const post = (m: ToMain, transfer: Transferable[] = []) => {
+    if (aux && m.type !== "frame") return;
     port.postMessage(m, transfer);
+  };
 
   port.addEventListener("message", (ev: MessageEvent<ToWorker>) => {
     const m = ev.data;

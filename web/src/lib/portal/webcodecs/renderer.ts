@@ -1,5 +1,7 @@
 // 接收路径 B 的绘制：WebGPU importExternalTexture 把解码出的 VideoFrame 画满 canvas（YUV 转 RGB 由浏览器完成）。
 // canvas 的像素尺寸跟着帧走，页面上的缩放交给 CSS（object-contain），和 <video> 一样。
+// 有 4:4:4 色度辅助帧时（见 ./chroma.ts）改用 drawChroma：Y、U、V 三个全分辨率平面逐像素换算（BT.709 有限范围）。
+import type { ChromaPlanes, Plane } from "./chroma";
 
 const SHADER = `
 @group(0) @binding(0) var samp: sampler;
@@ -23,6 +25,27 @@ struct Out {
 }
 `;
 
+// 4:4:4：canvas 与平面同尺寸，按像素取值；系数与 Host 的 nv12ToRGBA 相同（BT.709 有限范围）。
+const CHROMA_SHADER = `
+@group(0) @binding(0) var ty: texture_2d<f32>;
+@group(0) @binding(1) var tu: texture_2d<f32>;
+@group(0) @binding(2) var tv: texture_2d<f32>;
+
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  return vec4f(p[i], 0.0, 1.0);
+}
+
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let p = vec2i(pos.xy);
+  let y = (textureLoad(ty, p, 0).r * 255.0 - 16.0) * 1.164383;
+  let u = textureLoad(tu, p, 0).r * 255.0 - 128.0;
+  let v = textureLoad(tv, p, 0).r * 255.0 - 128.0;
+  let rgb = vec3f(y + 1.792741 * v, y - 0.213249 * u - 0.532909 * v, y + 2.112402 * u);
+  return vec4f(clamp(rgb / 255.0, vec3f(0.0), vec3f(1.0)), 1.0);
+}
+`;
+
 export class GpuRenderer {
   private constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -30,7 +53,11 @@ export class GpuRenderer {
     private readonly context: GPUCanvasContext,
     private readonly pipeline: GPURenderPipeline,
     private readonly sampler: GPUSampler,
+    private readonly chroma: GPURenderPipeline,
   ) {}
+
+  // 4:4:4 的三个平面纹理，尺寸变化时重建。
+  private planes: { w: number; h: number; tex: GPUTexture[] } | null = null;
 
   // create 打开 GPU 设备；拿不到时抛错（调用方回落到 <video>）。onLost 在设备丢失时调用（主动 destroy 不算）。
   static async create(
@@ -58,7 +85,25 @@ export class GpuRenderer {
       magFilter: "linear",
       minFilter: "linear",
     });
-    const r = new GpuRenderer(canvas, device, context, pipeline, sampler);
+    const chromaModule = device.createShaderModule({ code: CHROMA_SHADER });
+    const chroma = device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: chromaModule, entryPoint: "vs" },
+      fragment: {
+        module: chromaModule,
+        entryPoint: "fs",
+        targets: [{ format }],
+      },
+      primitive: { topology: "triangle-list" },
+    });
+    const r = new GpuRenderer(
+      canvas,
+      device,
+      context,
+      pipeline,
+      sampler,
+      chroma,
+    );
     void device.lost.then((info) => {
       if (info.reason !== "destroyed") onLost();
     });
@@ -103,7 +148,63 @@ export class GpuRenderer {
     return resized;
   }
 
+  // drawChroma 用全分辨率的 Y、U、V 画一帧 4:4:4（canvas 尺寸应已是 p.width×p.height，由之前画的主码流帧决定）。
+  drawChroma(p: ChromaPlanes): void {
+    const { width: w, height: h } = p;
+    if (this.canvas.width !== w || this.canvas.height !== h) return;
+    if (!this.planes || this.planes.w !== w || this.planes.h !== h) {
+      for (const t of this.planes?.tex ?? []) t.destroy();
+      const tex = [0, 1, 2].map(() =>
+        this.device.createTexture({
+          size: [w, h],
+          format: "r8unorm",
+          // GPUTextureUsage.TEXTURE_BINDING | COPY_DST（DOM lib 里没有这个常量对象）。
+          usage: 0x04 | 0x02,
+        }),
+      );
+      this.planes = { w, h, tex };
+    }
+    const [ty, tu, tv] = this.planes.tex;
+    const put = (t: GPUTexture, pl: Plane, y: number) => {
+      if (pl.rows <= 0) return;
+      this.device.queue.writeTexture(
+        { texture: t, origin: [0, y] },
+        pl.data,
+        { offset: pl.offset, bytesPerRow: pl.stride },
+        [w, pl.rows],
+      );
+    };
+    put(ty, p.y, 0);
+    put(tu, p.u, 0);
+    put(tv, p.vTop, 0);
+    put(tv, p.vBottom, p.vTop.rows);
+    const bind = this.device.createBindGroup({
+      layout: this.chroma.getBindGroupLayout(0),
+      entries: [ty, tu, tv].map((t, i) => ({
+        binding: i,
+        resource: t.createView(),
+      })),
+    });
+    const enc = this.device.createCommandEncoder();
+    const pass = enc.beginRenderPass({
+      colorAttachments: [
+        {
+          view: this.context.getCurrentTexture().createView(),
+          loadOp: "clear",
+          storeOp: "store",
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+        },
+      ],
+    });
+    pass.setPipeline(this.chroma);
+    pass.setBindGroup(0, bind);
+    pass.draw(3);
+    pass.end();
+    this.device.queue.submit([enc.finish()]);
+  }
+
   destroy(): void {
+    for (const t of this.planes?.tex ?? []) t.destroy();
     this.context.unconfigure();
     this.device.destroy();
   }

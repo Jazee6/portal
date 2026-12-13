@@ -15,6 +15,7 @@ import {
   normalizeEncode,
   presetEncode,
   type LowJitterParts,
+  type PresetCaps,
   pickLowJitterParts,
   presetReceive,
   type ReceiveSettings,
@@ -59,6 +60,16 @@ export interface DesktopSnapshot {
   webcodecsHost: boolean;
   // Host 支持高画质的单项（编码缓冲约 0.5 秒、码率上限翻倍、不降分辨率）；为假时不提供高画质模式。
   highQualityHost: boolean;
+  // Host 支持 4:4:4 色度补清（目前只有 Windows）；为假时面板不显示这一项，高画质也不开它。
+  chroma444Host: boolean;
+}
+
+// presetCaps 是预设里取决于两端能力的部分（见 PresetCaps）。
+export function presetCaps(s: DesktopSnapshot): PresetCaps {
+  return {
+    chroma444: s.chroma444Host,
+    webcodecs: s.webcodecs === true && s.webcodecsHost,
+  };
 }
 
 export type DriverRequestListener = (r: DriverRequested) => void;
@@ -87,6 +98,7 @@ export class Desktop {
     webcodecs: null,
     webcodecsHost: false,
     highQualityHost: false,
+    chroma444Host: false,
   };
   private listeners = new Set<() => void>();
   private requestListeners = new Set<DriverRequestListener>();
@@ -105,13 +117,16 @@ export class Desktop {
     void this.av1.then((av1) => this.patch({ av1 }));
     this.rx = webcodecsReceiver(client);
     void webcodecsSupported().then((ok) => {
-      if (this.snapshot.webcodecs === null) this.patch({ webcodecs: ok });
+      if (this.snapshot.webcodecs !== null) return;
+      this.patch({ webcodecs: ok });
+      this.followPreset();
     });
     // 路径 B 用不了（不支持的编码、GPU 设备丢失等）：这次会话里回落到 <video>，不再提供这条路径。
     this.rx.onFailure((reason) => {
       console.warn("WebCodecs receive path failed:", reason);
       this.patch({ webcodecs: false });
       if (!this.snapshot.receive.webcodecs) return;
+      // 高画质的预设随之改回 <video>，所以这样改不算自定义。
       this.setReceive({ ...this.snapshot.receive, webcodecs: false });
       for (const l of this.failListeners) l();
     });
@@ -131,6 +146,8 @@ export class Desktop {
           this.patch({ webcodecsHost: e.value.webcodecsReceive });
         if (e.value.highQuality !== this.snapshot.highQualityHost)
           this.patch({ highQualityHost: e.value.highQuality });
+        if (e.value.chroma444 !== this.snapshot.chroma444Host)
+          this.patch({ chroma444Host: e.value.chroma444 });
         this.onStreamSettings(normalizeEncode(e.value.settings));
       }
     });
@@ -202,8 +219,9 @@ export class Desktop {
 
   // 切换模式（仅 Driver）：自己的接收侧一起改，再把编码侧交给 Host（结果以 StreamSettingsChanged 推送）。
   async setMode(mode: StreamMode): Promise<void> {
-    this.setReceiveState(presetReceive(mode), false);
-    await this.setStreamSettings(presetEncode(mode));
+    const caps = presetCaps(this.snapshot);
+    this.setReceiveState(presetReceive(mode, caps), false);
+    await this.setStreamSettings(presetEncode(mode, caps));
   }
 
   // 修改编码侧单项（仅 Driver）。结果以 StreamSettingsChanged 推送。
@@ -216,17 +234,25 @@ export class Desktop {
 
   // 修改本 Controller 的接收侧单项（任何人都能改）。和当前模式的预设不一致时记为自定义。
   setReceive(receive: ReceiveSettings): void {
-    const mode = this.snapshot.stream && encodeMode(this.snapshot.stream);
-    const custom = !mode || !sameReceive(receive, presetReceive(mode));
+    const caps = presetCaps(this.snapshot);
+    const mode = this.snapshot.stream && encodeMode(this.snapshot.stream, caps);
+    const custom = !mode || !sameReceive(receive, presetReceive(mode, caps));
     this.setReceiveState(receive, custom);
   }
 
   // Host 推送了新的编码侧单项：对应某个预设、而接收侧没有自定义时，接收侧跟着这个预设走。
   private onStreamSettings(stream: EncodeSettings) {
-    const mode = encodeMode(stream);
     this.patch({ stream });
-    if (mode && !this.snapshot.receiveCustom)
-      this.setReceiveState(presetReceive(mode), false);
+    this.followPreset();
+  }
+
+  // 接收侧没有自定义时，按当前模式的预设设定（能力查询完成后预设可能变化，如高画质改走接收路径 B）。
+  private followPreset() {
+    const { stream, receiveCustom } = this.snapshot;
+    if (!stream || receiveCustom) return;
+    const caps = presetCaps(this.snapshot);
+    const mode = encodeMode(stream, caps);
+    if (mode) this.setReceiveState(presetReceive(mode, caps), false);
   }
 
   private setReceiveState(receive: ReceiveSettings, receiveCustom: boolean) {

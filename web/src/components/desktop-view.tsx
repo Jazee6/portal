@@ -61,15 +61,22 @@ import {
 import { StreamSettingsDialog } from "@/components/stream-settings-dialog";
 import type { CodecPreference } from "@/lib/portal/codecs";
 import { cssCursor, cursorScale, hostCursor } from "@/lib/portal/cursor";
-import { desktop } from "@/lib/portal/desktop";
+import { desktop, presetCaps } from "@/lib/portal/desktop";
 import {
   displayMode,
   type EncodeSettings,
+  type PresetCaps,
   type ReceiveSettings,
   streamModes,
   type StreamMode,
 } from "@/lib/portal/stream-mode";
 import { latencyMeter } from "@/lib/portal/latency";
+import {
+  auxNewer,
+  type Plane,
+  readAux,
+  readLuma,
+} from "@/lib/portal/webcodecs/chroma";
 import { GpuRenderer } from "@/lib/portal/webcodecs/renderer";
 import {
   desktopInput,
@@ -328,6 +335,7 @@ export function DesktopView() {
             receive={snap.receive}
             webcodecs={snap.webcodecs === true && snap.webcodecsHost}
             highQuality={snap.highQualityHost}
+            caps={presetCaps(snap)}
           />
           <ClipboardControls canSend={inputOn} />
           <DriverControls requested={snap.requested} />
@@ -438,6 +446,12 @@ function WebCodecsCanvas({
     let raf: number | null = null;
     let first = true;
     let disposed = false;
+    // 4:4:4（见 chroma.ts）：Host 带了色度辅助轨时留着最近画出的主码流帧（shown），之后到达、比它晚的辅助帧
+    // 和它的 Y 拼起来重画；luma 是 shown 的 Y 平面（同一帧只读一次）。
+    let shown: { frame: VideoFrame; rtp: number } | null = null;
+    let auxPending: { frame: VideoFrame; rtp: number } | null = null;
+    let luma: { rtp: number; plane: Plane } | null = null;
+    let composing = false;
     const draw = () => {
       raf = null;
       // 渲染器还没准备好：留着这一帧（画面静止时可能不会再有新帧）。
@@ -445,20 +459,66 @@ function WebCodecsCanvas({
       const p = pending;
       pending = null;
       let resized = false;
+      let keep = false;
       try {
         resized = renderer.draw(p.frame);
+        keep = client.getAuxReceiver() !== null;
       } catch (e) {
         rx.fail(String(e));
         return;
       } finally {
-        p.frame.close();
+        shown?.frame.close();
+        shown = null;
+        if (keep) shown = p;
+        else p.frame.close();
       }
       drew.current = true;
       meter.drawn(p.rtp, performance.now());
       onFrameRef.current(resized || first);
       first = false;
     };
-    rx.setFrameListener((frame, rtp) => {
+    const compose = async () => {
+      if (composing) return;
+      composing = true;
+      try {
+        for (;;) {
+          if (!auxPending || !renderer || disposed) break;
+          const a = auxPending;
+          auxPending = null;
+          const s = shown;
+          if (!s || !auxNewer(a.rtp, s.rtp)) {
+            a.frame.close();
+            continue;
+          }
+          const w = s.frame.visibleRect?.width ?? s.frame.codedWidth;
+          const h = s.frame.visibleRect?.height ?? s.frame.codedHeight;
+          if (luma?.rtp !== s.rtp) {
+            const plane = await readLuma(s.frame);
+            luma = plane && { rtp: s.rtp, plane };
+          }
+          const c = await readAux(a.frame, w, h);
+          a.frame.close();
+          // 读的时候有了新的主码流帧：辅助帧已经作废。
+          if (!luma || !c || disposed || shown !== s || pending) continue;
+          renderer.drawChroma({ width: w, height: h, y: luma.plane, ...c });
+        }
+      } catch (e) {
+        console.warn("4:4:4 compose failed:", e);
+      } finally {
+        composing = false;
+      }
+    };
+    rx.setFrameListener((frame, rtp, aux) => {
+      if (aux) {
+        if (!shown || !auxNewer(rtp, shown.rtp)) {
+          frame.close();
+          return;
+        }
+        auxPending?.frame.close();
+        auxPending = { frame, rtp };
+        void compose();
+        return;
+      }
       pending?.frame.close();
       pending = { frame, rtp };
       raf ??= requestAnimationFrame(draw);
@@ -481,6 +541,8 @@ function WebCodecsCanvas({
       rx.setFrameListener(null);
       if (raf !== null) cancelAnimationFrame(raf);
       pending?.frame.close();
+      shown?.frame.close();
+      auxPending?.frame.close();
       renderer?.destroy();
     };
   }, [client, canvasRef]);
@@ -1629,6 +1691,7 @@ function QualityControls({
   receive,
   webcodecs,
   highQuality,
+  caps,
 }: {
   quality: Quality;
   codecPreference: CodecPreference;
@@ -1639,13 +1702,15 @@ function QualityControls({
   webcodecs: boolean;
   // Host 支持高画质的单项。
   highQuality: boolean;
+  // 预设里取决于两端能力的部分（4:4:4、高画质的接收路径）。
+  caps: PresetCaps;
 }) {
   const { client, state } = usePortal();
   const store = desktop(client);
   const [busy, setBusy] = useState(false);
   const [panel, setPanel] = useState(false);
   const canSet = !!state.driver?.you && state.rtc === "connected";
-  const mode = stream ? displayMode(stream, receive) : null;
+  const mode = stream ? displayMode(stream, receive, caps) : null;
 
   const run = async (f: () => Promise<void>) => {
     setBusy(true);
@@ -1772,6 +1837,7 @@ function QualityControls({
           canSet={canSet}
           webcodecs={webcodecs}
           highQuality={highQuality}
+          chroma444={caps.chroma444}
         />
       )}
     </>

@@ -113,7 +113,15 @@ export function DebugSheet({
       const [report] = await Promise.all([client.stats(), meter.poll()]);
       if (!alive) return;
       setInfo(client.debugInfo());
-      setSummary(report ? summarizeStats(report, prev.current) : null);
+      setSummary(
+        report
+          ? summarizeStats(
+              report,
+              prev.current,
+              client.getAuxReceiver()?.track.id,
+            )
+          : null,
+      );
       setLatency(meter.snapshot());
       prev.current = report ?? undefined;
     };

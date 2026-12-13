@@ -10,7 +10,12 @@ import type {
   TransformOptions,
 } from "./messages";
 
-export type FrameListener = (frame: VideoFrame, rtp: number) => void;
+// aux 为真时是色度辅助轨（4:4:4）的帧，rtp 与主视频轨用同一个时钟（见 ./chroma.ts）。
+export type FrameListener = (
+  frame: VideoFrame,
+  rtp: number,
+  aux: boolean,
+) => void;
 
 // 视频接收端上的 transform：没挂（none）、原样写回（passthrough，开过路径 B 又关掉的连接），或自己解码（decode）。
 export type TransformState = "none" | "passthrough" | "decode";
@@ -34,6 +39,9 @@ export class WebCodecsReceiver {
   private worker: Worker | null = null;
   private receiver: RTCRtpReceiver | null = null;
   private port: MessagePort | null = null;
+  // 色度辅助轨的接收端与 transform（Host 带了辅助视频段时才有），和主视频轨一样挂上之后不摘。
+  private auxReceiver: RTCRtpReceiver | null = null;
+  private auxPort: MessagePort | null = null;
   private enabled = false;
   private frameListener: FrameListener | null = null;
   private failListeners = new Set<(reason: string) => void>();
@@ -72,6 +80,8 @@ export class WebCodecsReceiver {
   refreshCodecs(): void {
     if (this.port && this.receiver)
       this.send({ type: "codecs", codecs: codecMap(this.receiver) });
+    if (this.auxPort && this.auxReceiver)
+      this.sendAux({ type: "codecs", codecs: codecMap(this.auxReceiver) });
   }
 
   getStats(): WebCodecsStats {
@@ -85,25 +95,46 @@ export class WebCodecsReceiver {
 
   private onVideo() {
     const r = this.client.getVideoReceiver();
-    if (r === this.receiver) return;
+    const a = this.client.getAuxReceiver();
+    if (r === this.receiver && a === this.auxReceiver) return;
     // 新连接上的接收端：旧的 transform 随旧连接一起没了。
-    this.receiver = r;
-    this.port?.close();
-    this.port = null;
+    if (r !== this.receiver) {
+      this.receiver = r;
+      this.port?.close();
+      this.port = null;
+    }
+    if (a !== this.auxReceiver) {
+      this.auxReceiver = a;
+      this.auxPort?.close();
+      this.auxPort = null;
+    }
     this.apply();
   }
 
   private apply() {
-    const r = this.receiver;
-    if (!r) return;
     const mode: ReceiveMode = this.enabled ? "decode" : "passthrough";
-    if (this.port) {
+    const r = this.receiver;
+    if (r && this.port) {
       this.send({ type: "codecs", codecs: codecMap(r) });
       this.send({ type: "mode", mode });
-      return;
+    } else if (r && this.enabled) {
+      // 没打开过路径 B 的连接不挂 transform，不影响路径 A。
+      this.port = this.attach(r, mode, false);
     }
-    // 没打开过路径 B 的连接不挂 transform，不影响路径 A。
-    if (!this.enabled) return;
+    const a = this.auxReceiver;
+    if (a && this.auxPort) {
+      this.sendAux({ type: "mode", mode });
+    } else if (a && this.enabled && this.port) {
+      this.auxPort = this.attach(a, mode, true);
+    }
+  }
+
+  // attach 在接收端挂上 transform，返回与 worker 通信的端口；失败时（主视频轨）让路径 B 回落。
+  private attach(
+    r: RTCRtpReceiver,
+    mode: ReceiveMode,
+    aux: boolean,
+  ): MessagePort | null {
     try {
       if (!this.worker) {
         const w = new Worker(new URL("./worker.ts", import.meta.url), {
@@ -118,30 +149,44 @@ export class WebCodecsReceiver {
       }
       const ch = new MessageChannel();
       ch.port1.addEventListener("message", (e: MessageEvent<ToMain>) =>
-        this.onMessage(e.data),
+        aux ? this.onAuxMessage(e.data) : this.onMessage(e.data),
       );
       ch.port1.start();
       const options: TransformOptions = {
         port: ch.port2,
         mode,
         codecs: codecMap(r),
+        aux,
       };
       r.transform = new RTCRtpScriptTransform(this.worker, options, [ch.port2]);
-      this.port = ch.port1;
+      return ch.port1;
     } catch (e) {
-      this.fail(String(e));
+      if (aux) console.warn("chroma aux transform failed:", e);
+      else this.fail(String(e));
+      return null;
     }
+  }
+
+  private onAuxMessage(m: ToMain) {
+    if (m.type !== "frame") return;
+    if (this.enabled && this.frameListener)
+      this.frameListener(m.frame, m.rtp, true);
+    else m.frame.close();
   }
 
   private send(m: ToWorker) {
     this.port?.postMessage(m);
   }
 
+  private sendAux(m: ToWorker) {
+    this.auxPort?.postMessage(m);
+  }
+
   private onMessage(m: ToMain) {
     switch (m.type) {
       case "frame":
         if (this.enabled && this.frameListener)
-          this.frameListener(m.frame, m.rtp);
+          this.frameListener(m.frame, m.rtp, false);
         else m.frame.close();
         break;
       case "keyframe":
