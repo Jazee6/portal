@@ -19,6 +19,10 @@ import (
 // 第一帧是关键帧，采集时刻晚于主码流的最后一帧。输出辅助码流（.aux.h264，可用 ffmpeg 解码查看）、
 // 换算出的辅助帧拼回 4:4:4 的画面（.444.png）与主码流的 4:2:0 画面（.420.png），放大对比彩色文字。
 func TestWinAux(t *testing.T) {
+	// CI 的 Windows 虚拟机只有软件编码器，5 秒内主码流补不完，到不了辅助阶段。
+	if os.Getenv("CI") != "" {
+		t.Skip("需要硬件编码器和静止的真实桌面，在真机上运行")
+	}
 	src, err := NewSource()
 	if err != nil {
 		t.Fatalf("NewSource: %v", err)
