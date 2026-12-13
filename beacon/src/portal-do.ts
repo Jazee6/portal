@@ -451,7 +451,9 @@ export class PortalDO extends DurableObject<Env> {
   private async recordTurnUsers(ice: IceServers): Promise<void> {
     const added = turnUsernames(ice);
     if (added.length === 0) return;
-    const users = [...new Set([...((await this.get("turnUsers")) ?? []), ...added])];
+    const users = [
+      ...new Set([...((await this.get("turnUsers")) ?? []), ...added]),
+    ];
     await this.ctx.storage.put("turnUsers", users.slice(-MAX_TURN_USERS));
   }
 

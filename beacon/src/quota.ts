@@ -97,7 +97,8 @@ export async function turnEgressBytes(
       console.error("TURN usage query error", JSON.stringify(body.errors));
       return null;
     }
-    const groups = body.data?.viewer?.accounts?.[0]?.callsTurnUsageAdaptiveGroups;
+    const groups =
+      body.data?.viewer?.accounts?.[0]?.callsTurnUsageAdaptiveGroups;
     if (!groups) return null;
     return groups.reduce((n, g) => n + (g.sum?.egressBytes ?? 0), 0);
   } catch (err) {

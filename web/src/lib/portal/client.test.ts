@@ -610,7 +610,10 @@ describe("P2P 连通超时", () => {
       (st) => st.phase === "admitted" && st.rtc === "reconnecting",
     );
     await vi.waitFor(() => expect(sockets.length).toBe(2), { timeout: 3000 });
-    expect(hello?.resumeToken).toEqual(new Uint8Array(32).fill(7));
+    // 第二条连接的 Hello 在 WebSocket 打开之后才发出。
+    await vi.waitFor(() =>
+      expect(hello?.resumeToken).toEqual(new Uint8Array(32).fill(7)),
+    );
   });
 
   test("control 通道已打开：不会超时", async () => {
@@ -631,10 +634,7 @@ describe("TURN 配额", () => {
       case: "turnQuotaExceeded",
       value: { quotaBytes: 2n ** 31n },
     });
-    await until(
-      client,
-      (s) => s.phase === "admitted" && s.turnQuotaExceeded,
-    );
+    await until(client, (s) => s.phase === "admitted" && s.turnQuotaExceeded);
   });
 });
 
