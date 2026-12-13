@@ -20,6 +20,9 @@ export interface EncodeSettings {
 export interface ReceiveSettings {
   // 低延迟抖动缓冲：jitterBufferTarget 设为 0，Host 加 playout-delay 扩展头。
   lowLatencyJitter: boolean;
+  // 接收路径 B：自己解码（WebCodecs）并用 WebGPU 绘制；为假时是浏览器原生的 <video>（路径 A）。
+  // 浏览器与 Host 都支持时才能打开，目前不属于任何预设。
+  webcodecs: boolean;
 }
 
 const PRESETS: Record<
@@ -31,14 +34,14 @@ const PRESETS: Record<
       frameRateCap: FrameRateCap.STANDARD,
       encodeBuffer: EncodeBuffer.DEFAULT,
     },
-    receive: { lowLatencyJitter: false },
+    receive: { lowLatencyJitter: false, webcodecs: false },
   },
   lowLatency: {
     encode: {
       frameRateCap: FrameRateCap.HIGH,
       encodeBuffer: EncodeBuffer.ONE_FRAME,
     },
-    receive: { lowLatencyJitter: true },
+    receive: { lowLatencyJitter: true, webcodecs: false },
   },
 };
 
@@ -71,7 +74,9 @@ function sameEncode(a: EncodeSettings, b: EncodeSettings): boolean {
 }
 
 export function sameReceive(a: ReceiveSettings, b: ReceiveSettings): boolean {
-  return a.lowLatencyJitter === b.lowLatencyJitter;
+  return (
+    a.lowLatencyJitter === b.lowLatencyJitter && a.webcodecs === b.webcodecs
+  );
 }
 
 // 编码侧单项对应的模式；不是任何预设时为 null。

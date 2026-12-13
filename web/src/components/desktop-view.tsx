@@ -70,6 +70,7 @@ import {
   type StreamMode,
 } from "@/lib/portal/stream-mode";
 import { latencyMeter } from "@/lib/portal/latency";
+import { GpuRenderer } from "@/lib/portal/webcodecs/renderer";
 import {
   desktopInput,
   hostKeyCode,
@@ -120,14 +121,21 @@ export function DesktopView() {
   const stream = useSyncExternalStore(client.onVideo, client.getVideo);
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
-  // 当前画面（视频轨 + 显示器）已出第一帧：切换显示器或续连后重新等待。
+  // 接收路径 B：画面画在 canvas 上（见 WebCodecsCanvas），<video> 不挂载。
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const webcodecs = snap.receive.webcodecs;
+  // 当前画面（视频轨 + 显示器 + 接收路径）已出第一帧：切换显示器、接收路径或续连后重新等待。
   const [played, setPlayed] = useState<{
     stream: MediaStream | null;
     displayId: string;
+    webcodecs: boolean;
   } | null>(null);
   const playing =
-    played?.stream === stream && played.displayId === snap.displayId;
-  const onFrame = () => setPlayed({ stream, displayId: snap.displayId });
+    played?.stream === stream &&
+    played.displayId === snap.displayId &&
+    played.webcodecs === webcodecs;
+  const onFrame = () =>
+    setPlayed({ stream, displayId: snap.displayId, webcodecs });
   const [fullscreen, setFullscreen] = useState(false);
   const input = desktopInput(client);
   const inputOn = useSyncExternalStore(input.subscribe, input.getEnabled);
@@ -169,17 +177,24 @@ export function DesktopView() {
   }, [clipboard, inputOn]);
 
   useEffect(() => {
-    const v = videoRef.current;
+    // 切回路径 A 时是新挂载的 <video>，要重新接上视频轨。
+    const v = webcodecs ? null : videoRef.current;
     if (!v) return;
     v.srcObject = stream;
-  }, [stream]);
+  }, [stream, webcodecs]);
 
-  // 延迟测量在这个 <video> 上取每帧的显示时刻（调试面板打开期间）。
+  // 延迟测量在这个 <video> 上取每帧的显示时刻（调试面板打开期间）；路径 B 由 WebCodecsCanvas 在绘制时上报。
   useEffect(() => {
     const meter = latencyMeter(client);
-    meter.setVideo(videoRef.current);
+    meter.setVideo(webcodecs ? null : videoRef.current);
     return () => meter.setVideo(null);
-  }, [client]);
+  }, [client, webcodecs]);
+
+  useEffect(
+    () =>
+      store.onWebCodecsFailed(() => toast.error(m.desktop_webcodecs_failed())),
+    [store],
+  );
 
   useEffect(() => {
     const onChange = () =>
@@ -311,6 +326,7 @@ export function DesktopView() {
             av1={snap.av1}
             stream={snap.stream}
             receive={snap.receive}
+            webcodecs={snap.webcodecs === true && snap.webcodecsHost}
           />
           <ClipboardControls canSend={inputOn} />
           <DriverControls requested={snap.requested} />
@@ -345,18 +361,27 @@ export function DesktopView() {
         ref={containerRef}
         className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black"
       >
-        <video
-          ref={videoRef}
-          autoPlay
-          muted
-          playsInline
-          className="size-full object-contain"
-          onPlaying={onFrame}
-          onResize={onFrame}
-        />
+        {webcodecs ? (
+          <WebCodecsCanvas
+            canvasRef={canvasRef}
+            onFrame={(resized) => {
+              if (resized || !playing) onFrame();
+            }}
+          />
+        ) : (
+          <video
+            ref={videoRef}
+            autoPlay
+            muted
+            playsInline
+            className="size-full object-contain"
+            onPlaying={onFrame}
+            onResize={onFrame}
+          />
+        )}
         {playing && (
           <Surface
-            videoRef={videoRef}
+            videoRef={webcodecs ? canvasRef : videoRef}
             displayId={snap.displayId}
             displayWidth={current?.width ?? 0}
             textRef={textRef}
@@ -373,6 +398,88 @@ export function DesktopView() {
       </div>
     </div>
   );
+}
+
+// 接收路径 B 的画面：worker 解出的帧在下一次 rAF 里用 WebGPU 画到 canvas，只画最新的一帧，被跳过的帧直接 close。
+// 用不了 WebGPU（或设备丢失）时报告失败，由 Desktop 回落到 <video>。onFrame 在每次绘制后调用，resized 表示画面尺寸变了。
+function WebCodecsCanvas({
+  canvasRef,
+  onFrame,
+}: {
+  canvasRef: RefObject<HTMLCanvasElement | null>;
+  onFrame: (resized: boolean) => void;
+}) {
+  const { client } = usePortal();
+  const onFrameRef = useRef(onFrame);
+  useLayoutEffect(() => {
+    onFrameRef.current = onFrame;
+  });
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rx = desktop(client).webcodecsReceiver;
+    const meter = latencyMeter(client);
+    let renderer: GpuRenderer | null = null;
+    let pending: { frame: VideoFrame; rtp: number } | null = null;
+    let raf: number | null = null;
+    let first = true;
+    let disposed = false;
+    const draw = () => {
+      raf = null;
+      // 渲染器还没准备好：留着这一帧（画面静止时可能不会再有新帧）。
+      if (!renderer || !pending) return;
+      const p = pending;
+      pending = null;
+      let resized = false;
+      try {
+        resized = renderer.draw(p.frame);
+      } catch (e) {
+        rx.fail(String(e));
+        return;
+      } finally {
+        p.frame.close();
+      }
+      meter.drawn(p.rtp, performance.now());
+      onFrameRef.current(resized || first);
+      first = false;
+    };
+    rx.setFrameListener((frame, rtp) => {
+      pending?.frame.close();
+      pending = { frame, rtp };
+      raf ??= requestAnimationFrame(draw);
+    });
+    GpuRenderer.create(canvas, () => rx.fail("GPU device lost")).then(
+      (r) => {
+        if (disposed) {
+          r.destroy();
+          return;
+        }
+        renderer = r;
+        if (pending) raf ??= requestAnimationFrame(draw);
+      },
+      (e) => {
+        if (!disposed) rx.fail(String(e));
+      },
+    );
+    return () => {
+      disposed = true;
+      rx.setFrameListener(null);
+      if (raf !== null) cancelAnimationFrame(raf);
+      pending?.frame.close();
+      renderer?.destroy();
+    };
+  }, [client, canvasRef]);
+  return <canvas ref={canvasRef} className="size-full object-contain" />;
+}
+
+// mediaSize 返回画面元素的固有尺寸：<video> 是解码出的尺寸，canvas（接收路径 B）是最近一帧的尺寸。
+function mediaSize(el: HTMLVideoElement | HTMLCanvasElement): {
+  w: number;
+  h: number;
+} {
+  return el instanceof HTMLVideoElement
+    ? { w: el.videoWidth, h: el.videoHeight }
+    : { w: el.width, h: el.height };
 }
 
 interface KeyboardLock {
@@ -485,7 +592,7 @@ function Surface({
   keyboardOpen,
   onKeyboard,
 }: {
-  videoRef: RefObject<HTMLVideoElement | null>;
+  videoRef: RefObject<HTMLVideoElement | HTMLCanvasElement | null>;
   displayId: string;
   displayWidth: number;
   textRef: RefObject<HTMLTextAreaElement | null>;
@@ -551,13 +658,14 @@ function Surface({
   const geometry = () => {
     const v = videoRef.current;
     const box = v?.parentElement;
-    if (!v || !box || !v.videoWidth || !v.videoHeight) return null;
+    const size = v && mediaSize(v);
+    if (!v || !box || !size?.w || !size.h) return null;
     return {
       video: v,
       rect: v.getBoundingClientRect(),
       box: box.getBoundingClientRect(),
-      vw: v.videoWidth,
-      vh: v.videoHeight,
+      vw: size.w,
+      vh: size.h,
     };
   };
   const boxOf = (g: NonNullable<ReturnType<typeof geometry>>) =>
@@ -818,10 +926,11 @@ function Surface({
   const point = (e: { clientX: number; clientY: number }, clamp = false) => {
     const v = videoRef.current;
     if (!v) return null;
+    const size = mediaSize(v);
     return videoPoint(
       v.getBoundingClientRect(),
-      v.videoWidth,
-      v.videoHeight,
+      size.w,
+      size.h,
       e.clientX,
       e.clientY,
       clamp,
@@ -834,12 +943,14 @@ function Surface({
     // React 的 onWheel 是 passive 的，不能阻止页面滚动。
     const onWheel = (e: WheelEvent) => {
       const v = videoRef.current;
+      const size = v && mediaSize(v);
       const p =
         v &&
+        size &&
         videoPoint(
           v.getBoundingClientRect(),
-          v.videoWidth,
-          v.videoHeight,
+          size.w,
+          size.h,
           e.clientX,
           e.clientY,
         );
@@ -1488,12 +1599,15 @@ function QualityControls({
   av1,
   stream,
   receive,
+  webcodecs,
 }: {
   quality: Quality;
   codecPreference: CodecPreference;
   av1: boolean | null;
   stream: EncodeSettings | null;
   receive: ReceiveSettings;
+  // 接收路径 B 可选（浏览器与 Host 都支持）。
+  webcodecs: boolean;
 }) {
   const { client, state } = usePortal();
   const store = desktop(client);
@@ -1625,6 +1739,7 @@ function QualityControls({
           stream={stream}
           receive={receive}
           canSet={canSet}
+          webcodecs={webcodecs}
         />
       )}
     </>

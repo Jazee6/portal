@@ -168,6 +168,11 @@ export class LatencyMeter {
     };
   }
 
+  // drawn 由接收路径 B 的画面组件在每次绘制后调用（主线程的 performance.now()），只在测量期间记录。
+  drawn(rtp: number, at: number) {
+    if (this.active > 0) this.frame(rtp, at);
+  }
+
   // frame 处理一帧的显示：display 是本地显示时刻（performance.now() 时钟）。
   frame(rtp: number | undefined, display: number) {
     if (rtp === undefined) {

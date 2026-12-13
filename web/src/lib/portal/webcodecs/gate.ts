@@ -1,0 +1,146 @@
+// 接收路径 B 的纯逻辑：VideoDecoder 的 codec 字符串，以及每个组好的帧是送去解码还是丢掉、要不要请求关键帧。
+// 放在 worker 之外，便于单测（见 protocol.md §7 接收路径 B）。
+
+// 组好的一帧里决定去留需要的信息（取自 RTCEncodedVideoFrame 与它的 metadata）。
+export interface EncodedInfo {
+  payloadType: number;
+  // 编码的 MIME 类型（小写，如 "video/h264"）；不认识的 payload type 为 null。
+  mime: string | null;
+  type: "key" | "delta" | "empty";
+  // 浏览器给出的帧序号与它参考的帧（Chromium 有，其他浏览器可能没有）。
+  frameId?: number;
+  dependencies?: readonly number[];
+}
+
+export type GateAction =
+  // configure：先（重新）配置解码器（换了编码，或解码器出错后关闭了）。
+  { kind: "decode"; configure: boolean } | { kind: "drop" };
+
+export interface GateResult {
+  action: GateAction;
+  // 经 control 请求关键帧（已按间隔节流）。
+  askKeyframe: boolean;
+}
+
+// 等关键帧期间，两次请求之间的最短间隔（Host 也会把 250 ms 内的请求合并）。
+export const KEYFRAME_ASK_MS = 500;
+// 记住最近解码过的帧序号，用来发现丢了的参考帧。
+const SEEN_LIMIT = 256;
+
+// DecodeGate 跟踪当前编码与参考帧：换编码、刚开始、解码出错或参考帧丢失后，丢掉帧直到下一个关键帧，并请求关键帧。
+export class DecodeGate {
+  private payloadType: number | null = null;
+  private needKey = true;
+  private configured = false;
+  private seen = new Set<number>();
+  private order: number[] = [];
+  private lastAsk = Number.NEGATIVE_INFINITY;
+
+  constructor(private readonly askIntervalMs = KEYFRAME_ASK_MS) {}
+
+  next(f: EncodedInfo, now: number): GateResult {
+    if (f.type === "empty" || !f.mime)
+      return this.result({ kind: "drop" }, false, now);
+    if (f.payloadType !== this.payloadType) {
+      this.payloadType = f.payloadType;
+      this.needKey = true;
+      this.configured = false;
+    }
+    if (f.type === "key") {
+      const configure = !this.configured;
+      this.needKey = false;
+      this.configured = true;
+      this.seen.clear();
+      this.order = [];
+      this.remember(f.frameId);
+      return this.result({ kind: "decode", configure }, false, now);
+    }
+    if (!this.needKey && f.dependencies?.some((d) => !this.seen.has(d))) {
+      this.needKey = true;
+    }
+    if (this.needKey) return this.result({ kind: "drop" }, true, now);
+    this.remember(f.frameId);
+    return this.result({ kind: "decode", configure: false }, false, now);
+  }
+
+  // 解码器报错（之后它已关闭）：等下一个关键帧，重新配置。
+  failed(): void {
+    this.needKey = true;
+    this.configured = false;
+  }
+
+  // 重新开始（刚切到自己解码）：之前的帧没有经过这里，从关键帧开始。
+  reset(): void {
+    this.payloadType = null;
+    this.failed();
+    this.lastAsk = Number.NEGATIVE_INFINITY;
+  }
+
+  private remember(id: number | undefined) {
+    if (id === undefined) return;
+    this.seen.add(id);
+    this.order.push(id);
+    if (this.order.length > SEEN_LIMIT) this.seen.delete(this.order.shift()!);
+  }
+
+  private result(
+    action: GateAction,
+    wantKey: boolean,
+    now: number,
+  ): GateResult {
+    const askKeyframe = wantKey && now - this.lastAsk >= this.askIntervalMs;
+    if (askKeyframe) this.lastAsk = now;
+    return { action, askKeyframe };
+  }
+}
+
+// AV1 固定为 Main profile、8 bit（见 ADR-0008）；level 只是提示，取 5.3（seq_level_idx 15）覆盖原生档。
+export const AV1_CODEC = "av01.0.15M.08";
+
+// h264Codec 从关键帧（Annex B）的 SPS 取出 profile、约束与 level，返回 "avc1.PPCCLL"；没有 SPS 时为 null。
+// 不能写死：原生档的 level 会高于 SDP 里的 42e01f。
+export function h264Codec(data: Uint8Array): string | null {
+  for (let i = 0; i + 3 < data.length; i++) {
+    if (data[i] !== 0 || data[i + 1] !== 0 || data[i + 2] !== 1) continue;
+    const at = i + 3;
+    if (at + 3 < data.length && (data[at] & 0x1f) === 7) {
+      return `avc1.${hex(data[at + 1])}${hex(data[at + 2])}${hex(data[at + 3])}`;
+    }
+    i = at - 1;
+  }
+  return null;
+}
+
+function hex(b: number): string {
+  return b.toString(16).padStart(2, "0");
+}
+
+// decoderCodec 返回这一帧应该用的 codec 字符串；不支持的编码，或 H.264 关键帧里找不到 SPS 时为 null。
+export function decoderCodec(mime: string, key: Uint8Array): string | null {
+  switch (mime) {
+    case "video/h264":
+      return h264Codec(key);
+    case "video/av1":
+      return AV1_CODEC;
+    default:
+      return null;
+  }
+}
+
+// RtpClock 把 32 位 RTP 时间戳展开成单调的 64 位值，换成 VideoDecoder 用的微秒时间戳，并能换回原值。
+export class RtpClock {
+  private last: number | null = null;
+  private base = 0;
+
+  // 返回展开后的时间戳（90 kHz 刻度）。
+  unwrap(rtp: number): number {
+    if (this.last !== null) {
+      const d = (rtp - this.last) | 0;
+      this.base += d;
+    } else {
+      this.base = rtp;
+    }
+    this.last = rtp;
+    return this.base;
+  }
+}

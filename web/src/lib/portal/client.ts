@@ -963,6 +963,13 @@ export class PortalClient {
 
   getVideo = (): MediaStream | null => this.video;
 
+  // 当前连接的视频接收端（接收路径 B 在它上面挂 transform），没有视频时为 null。
+  getVideoReceiver(): RTCRtpReceiver | null {
+    return (
+      this.pc?.getReceivers().find((r) => r.track.kind === "video") ?? null
+    );
+  }
+
   // 视频的抖动缓冲目标（毫秒），null 表示浏览器默认。之后新建的连接也沿用。
   setJitterBufferTarget(ms: number | null): void {
     this.jitterTarget = ms;

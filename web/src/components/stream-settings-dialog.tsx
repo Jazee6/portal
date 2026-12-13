@@ -36,6 +36,7 @@ export function StreamSettingsDialog({
   stream,
   receive,
   canSet,
+  webcodecs,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -43,6 +44,8 @@ export function StreamSettingsDialog({
   stream: EncodeSettings;
   receive: ReceiveSettings;
   canSet: boolean;
+  // 接收路径 B 可选（浏览器与 Host 都支持）。
+  webcodecs: boolean;
 }) {
   const mobile = useIsMobile();
   const body = (
@@ -51,6 +54,7 @@ export function StreamSettingsDialog({
       stream={stream}
       receive={receive}
       canSet={canSet}
+      webcodecs={webcodecs}
       className={mobile ? "px-4 pb-6" : undefined}
     />
   );
@@ -83,12 +87,14 @@ function StreamSettingsForm({
   stream,
   receive,
   canSet,
+  webcodecs,
   className,
 }: {
   store: Desktop;
   stream: EncodeSettings;
   receive: ReceiveSettings;
   canSet: boolean;
+  webcodecs: boolean;
   className?: string;
 }) {
   const [busy, setBusy] = useState(false);
@@ -129,13 +135,30 @@ function StreamSettingsForm({
       />
       <Choice
         legend={m.desktop_jitter_buffer()}
+        // 路径 B 截取的帧不经过浏览器的抖动缓冲，这一项不起作用。
+        disabled={receive.webcodecs}
         value={receive.lowLatencyJitter ? "low" : "default"}
-        onChange={(v) => store.setReceive({ lowLatencyJitter: v === "low" })}
+        onChange={(v) =>
+          store.setReceive({ ...receive, lowLatencyJitter: v === "low" })
+        }
         options={[
           ["default", m.desktop_jitter_buffer_default()],
           ["low", m.desktop_jitter_buffer_low()],
         ]}
       />
+      {(webcodecs || receive.webcodecs) && (
+        <Choice
+          legend={m.desktop_receive_path()}
+          value={receive.webcodecs ? "webcodecs" : "video"}
+          onChange={(v) =>
+            store.setReceive({ ...receive, webcodecs: v === "webcodecs" })
+          }
+          options={[
+            ["video", m.desktop_receive_path_video()],
+            ["webcodecs", m.desktop_receive_path_webcodecs()],
+          ]}
+        />
+      )}
     </FieldGroup>
   );
 }

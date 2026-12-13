@@ -21,6 +21,11 @@ import {
   type StreamMode,
   sameReceive,
 } from "./stream-mode";
+import { webcodecsSupported } from "./webcodecs/renderer";
+import {
+  webcodecsReceiver,
+  type WebCodecsReceiver,
+} from "./webcodecs/receiver";
 
 // 观看期间读取当前编码的间隔。
 const CODEC_POLL_MS = 2000;
@@ -49,6 +54,9 @@ export interface DesktopSnapshot {
   receive: ReceiveSettings;
   // 接收侧改过、和当前模式的预设不一致：Driver 切换模式时不跟着改。
   receiveCustom: boolean;
+  // 接收路径 B 是否可用：浏览器支持（查询完成之前为 null；用起来失败后改为 false），并且 Host 推送了支持信号。
+  webcodecs: boolean | null;
+  webcodecsHost: boolean;
 }
 
 export type DriverRequestListener = (r: DriverRequested) => void;
@@ -74,6 +82,8 @@ export class Desktop {
     stream: null,
     receive: DEFAULT_RECEIVE,
     receiveCustom: false,
+    webcodecs: null,
+    webcodecsHost: false,
   };
   private listeners = new Set<() => void>();
   private requestListeners = new Set<DriverRequestListener>();
@@ -85,9 +95,23 @@ export class Desktop {
   private reported: Promise<void> = Promise.resolve();
   private readonly av1 = av1Supported();
   private codecTimer: ReturnType<typeof setInterval> | undefined;
+  private readonly rx: WebCodecsReceiver;
+  private failListeners = new Set<() => void>();
 
   constructor(private readonly client: PortalClient) {
     void this.av1.then((av1) => this.patch({ av1 }));
+    this.rx = webcodecsReceiver(client);
+    void webcodecsSupported().then((ok) => {
+      if (this.snapshot.webcodecs === null) this.patch({ webcodecs: ok });
+    });
+    // 路径 B 用不了（不支持的编码、GPU 设备丢失等）：这次会话里回落到 <video>，不再提供这条路径。
+    this.rx.onFailure((reason) => {
+      console.warn("WebCodecs receive path failed:", reason);
+      this.patch({ webcodecs: false });
+      if (!this.snapshot.receive.webcodecs) return;
+      this.setReceive({ ...this.snapshot.receive, webcodecs: false });
+      for (const l of this.failListeners) l();
+    });
     client.onControl((m) => {
       if (m.message.case !== "event") return;
       const e = m.message.value.event;
@@ -100,6 +124,8 @@ export class Desktop {
       } else if (e.case === "qualityChanged") {
         this.patch({ quality: e.value.quality || Quality.AUTO });
       } else if (e.case === "streamSettingsChanged") {
+        if (e.value.webcodecsReceive !== this.snapshot.webcodecsHost)
+          this.patch({ webcodecsHost: e.value.webcodecsReceive });
         this.onStreamSettings(normalizeEncode(e.value.settings));
       }
     });
@@ -113,6 +139,17 @@ export class Desktop {
   };
 
   getSnapshot = (): DesktopSnapshot => this.snapshot;
+
+  // 接收路径 B 中途失败、已回落到 <video>（画面组件据此提示一次）。
+  onWebCodecsFailed(listener: () => void): () => void {
+    this.failListeners.add(listener);
+    return () => this.failListeners.delete(listener);
+  }
+
+  // 接收路径 B 的解码器与渲染器（画面组件从这里取帧）。
+  get webcodecsReceiver(): WebCodecsReceiver {
+    return this.rx;
+  }
 
   onDriverRequested(listener: DriverRequestListener): () => void {
     this.requestListeners.add(listener);
@@ -188,14 +225,25 @@ export class Desktop {
   }
 
   private setReceiveState(receive: ReceiveSettings, receiveCustom: boolean) {
-    const changed = !sameReceive(receive, this.snapshot.receive);
+    const prev = this.snapshot.receive;
+    const changed = !sameReceive(receive, prev);
     this.patch({ receive, receiveCustom });
     if (!changed) return;
     const parts = lowJitterParts();
     this.client.setJitterBufferTarget(
       receive.lowLatencyJitter && parts.target ? 0 : null,
     );
-    if (this.usable) void this.reportReceive();
+    this.rx.setEnabled(receive.webcodecs);
+    if (!this.usable) return;
+    const sent = this.reportReceive();
+    // 切回 <video>：原生解码器没见过最近的关键帧。等 Host 改回响应 PLI 之后再主动要一个，比等浏览器的 PLI 快。
+    if (prev.webcodecs && !receive.webcodecs) {
+      void sent.then(() =>
+        this.client
+          .request({ request: { case: "requestKeyframe", value: {} } })
+          .catch(() => {}),
+      );
+    }
   }
 
   // 把接收侧单项告诉 Host（只对当前 P2P 连接有效，每次连通后重新发送）。
@@ -209,6 +257,7 @@ export class Desktop {
             lowLatencyJitterBuffer:
               this.snapshot.receive.lowLatencyJitter &&
               lowJitterParts().playout,
+            webcodecs: this.snapshot.receive.webcodecs,
           },
         },
       });
@@ -258,9 +307,11 @@ export class Desktop {
       if (this.snapshot.requested) this.patch({ requested: false });
     }
     if (usable && !this.usable) {
+      this.rx.refreshCodecs();
       this.reported = this.reportCodecs();
-      // 新连接上 Host 按默认处理，只有低延迟时需要重新发送。
-      if (this.snapshot.receive.lowLatencyJitter) void this.reportReceive();
+      // 新连接上 Host 按默认处理，只有不是默认值时需要重新发送。
+      if (!sameReceive(this.snapshot.receive, DEFAULT_RECEIVE))
+        void this.reportReceive();
       void this.refresh();
     }
     this.usable = usable;

@@ -1,0 +1,175 @@
+// 接收路径 B 的主线程一侧：在视频接收端挂上 RTCRtpScriptTransform（worker 见 ./worker.ts），
+// 把 worker 解出的帧交给画面组件，把关键帧请求经 control 发给 Host（RequestKeyframe）。
+// 每次 P2P 连通是新的接收端；挂上之后不再摘下，切回路径 A 时让 worker 原样写回（passthrough）。
+import type { PortalClient } from "../client";
+import type {
+  DecodeStats,
+  ReceiveMode,
+  ToMain,
+  ToWorker,
+  TransformOptions,
+} from "./messages";
+
+export type FrameListener = (frame: VideoFrame, rtp: number) => void;
+
+export interface WebCodecsStats extends DecodeStats {
+  // 当前解码器的 codec 字符串，还没配置时为 null。
+  codec: string | null;
+  lastError: string | null;
+}
+
+const EMPTY_STATS: WebCodecsStats = {
+  decoded: 0,
+  dropped: 0,
+  errors: 0,
+  keyframeRequests: 0,
+  codec: null,
+  lastError: null,
+};
+
+export class WebCodecsReceiver {
+  private worker: Worker | null = null;
+  private receiver: RTCRtpReceiver | null = null;
+  private port: MessagePort | null = null;
+  private enabled = false;
+  private frameListener: FrameListener | null = null;
+  private failListeners = new Set<(reason: string) => void>();
+  private stats: WebCodecsStats = EMPTY_STATS;
+
+  constructor(private readonly client: PortalClient) {
+    client.onVideo(() => this.onVideo());
+  }
+
+  // 打开或关闭自己解码。关闭时 Host 那边要先改回响应 PLI（由调用方发 SetReceiveOptions），再请求关键帧。
+  setEnabled(on: boolean): void {
+    if (on === this.enabled) return;
+    this.enabled = on;
+    this.stats = EMPTY_STATS;
+    this.apply();
+  }
+
+  // 画面组件接收解出的帧；同一时刻只有一个组件。没有组件时帧直接丢掉。
+  setFrameListener(l: FrameListener | null): void {
+    this.frameListener = l;
+  }
+
+  // 路径 B 用不了（不支持的编码、GPU 设备丢失等），调用方回落到 <video>。
+  onFailure(l: (reason: string) => void): () => void {
+    this.failListeners.add(l);
+    return () => this.failListeners.delete(l);
+  }
+
+  fail(reason: string): void {
+    for (const l of this.failListeners) l(reason);
+  }
+
+  // P2P 连通后调用：挂 transform 时（ontrack）接收端可能还没有协商出的编码表，这时补发给 worker。
+  refreshCodecs(): void {
+    if (this.port && this.receiver)
+      this.send({ type: "codecs", codecs: codecMap(this.receiver) });
+  }
+
+  getStats(): WebCodecsStats {
+    return this.stats;
+  }
+
+  private onVideo() {
+    const r = this.client.getVideoReceiver();
+    if (r === this.receiver) return;
+    // 新连接上的接收端：旧的 transform 随旧连接一起没了。
+    this.receiver = r;
+    this.port?.close();
+    this.port = null;
+    this.apply();
+  }
+
+  private apply() {
+    const r = this.receiver;
+    if (!r) return;
+    const mode: ReceiveMode = this.enabled ? "decode" : "passthrough";
+    if (this.port) {
+      this.send({ type: "codecs", codecs: codecMap(r) });
+      this.send({ type: "mode", mode });
+      return;
+    }
+    // 没打开过路径 B 的连接不挂 transform，不影响路径 A。
+    if (!this.enabled) return;
+    try {
+      this.worker ??= new Worker(new URL("./worker.ts", import.meta.url), {
+        type: "module",
+      });
+      const ch = new MessageChannel();
+      ch.port1.addEventListener("message", (e: MessageEvent<ToMain>) =>
+        this.onMessage(e.data),
+      );
+      ch.port1.start();
+      const options: TransformOptions = {
+        port: ch.port2,
+        mode,
+        codecs: codecMap(r),
+      };
+      r.transform = new RTCRtpScriptTransform(this.worker, options, [ch.port2]);
+      this.port = ch.port1;
+    } catch (e) {
+      this.fail(String(e));
+    }
+  }
+
+  private send(m: ToWorker) {
+    this.port?.postMessage(m);
+  }
+
+  private onMessage(m: ToMain) {
+    switch (m.type) {
+      case "frame":
+        if (this.enabled && this.frameListener)
+          this.frameListener(m.frame, m.rtp);
+        else m.frame.close();
+        break;
+      case "keyframe":
+        void this.client
+          .request({ request: { case: "requestKeyframe", value: {} } })
+          .catch(() => {});
+        break;
+      case "codec":
+        this.stats = { ...this.stats, codec: m.codec };
+        break;
+      case "error":
+        this.stats = { ...this.stats, lastError: m.message };
+        break;
+      case "unsupported":
+        this.fail(`unsupported codec ${m.codec}`);
+        break;
+      case "stats": {
+        const { type: _, ...s } = m;
+        this.stats = { ...this.stats, ...s };
+        break;
+      }
+    }
+  }
+}
+
+// codecMap 取接收端协商出的编码：payload type → MIME 类型（小写）。
+function codecMap(r: RTCRtpReceiver): Record<number, string> {
+  const out: Record<number, string> = {};
+  try {
+    for (const c of r.getParameters().codecs) {
+      if (c.payloadType !== undefined)
+        out[c.payloadType] = c.mimeType.toLowerCase();
+    }
+  } catch {
+    // 还没协商：worker 用帧 metadata 里的 mimeType，或等下一次更新。
+  }
+  return out;
+}
+
+const receivers = new WeakMap<PortalClient, WebCodecsReceiver>();
+
+export function webcodecsReceiver(client: PortalClient): WebCodecsReceiver {
+  let r = receivers.get(client);
+  if (!r) {
+    r = new WebCodecsReceiver(client);
+    receivers.set(client, r);
+  }
+  return r;
+}

@@ -25,17 +25,19 @@ describe("模式反推", () => {
     expect(encodeMode(normalizeEncode(undefined))).toBe("balanced");
   });
   it("编码侧与接收侧都对上预设才显示这个模式，否则为自定义", () => {
-    expect(displayMode(lowLatency, { lowLatencyJitter: true })).toBe(
-      "lowLatency",
-    );
-    expect(displayMode(lowLatency, { lowLatencyJitter: false })).toBe("custom");
+    expect(
+      displayMode(lowLatency, { lowLatencyJitter: true, webcodecs: false }),
+    ).toBe("lowLatency");
+    expect(
+      displayMode(lowLatency, { lowLatencyJitter: false, webcodecs: false }),
+    ).toBe("custom");
     expect(
       displayMode(
         {
           frameRateCap: FrameRateCap.HIGH,
           encodeBuffer: EncodeBuffer.DEFAULT,
         },
-        { lowLatencyJitter: false },
+        { lowLatencyJitter: false, webcodecs: false },
       ),
     ).toBe("custom");
   });
@@ -60,15 +62,20 @@ function fakeClient() {
       return { result: { case: "ack", value: {} } };
     },
     setJitterBufferTarget: (ms: number | null) => jitter.push(ms),
+    onVideo: () => () => {},
+    getVideoReceiver: () => null,
     videoCodec: async () => null,
   } as unknown as PortalClient;
-  const push = (settings: typeof balanced) => {
+  const push = (settings: typeof balanced, webcodecsReceive = false) => {
     for (const f of control)
       f({
         message: {
           case: "event",
           value: {
-            event: { case: "streamSettingsChanged", value: { settings } },
+            event: {
+              case: "streamSettingsChanged",
+              value: { settings, webcodecsReceive },
+            },
           },
         },
       } as unknown as ControlHostMessage);
@@ -101,14 +108,14 @@ describe("Desktop 模式", () => {
     const { client, push, jitter } = fakeClient();
     const d = new Desktop(client);
     push(balanced);
-    d.setReceive({ lowLatencyJitter: true });
+    d.setReceive({ lowLatencyJitter: true, webcodecs: false });
     expect(d.getSnapshot().receiveCustom).toBe(true);
     push(lowLatency);
     push(balanced);
     expect(d.getSnapshot().receive.lowLatencyJitter).toBe(true);
     expect(jitter).toEqual([0]);
     // 改回和当前预设一致：重新跟随。
-    d.setReceive({ lowLatencyJitter: false });
+    d.setReceive({ lowLatencyJitter: false, webcodecs: false });
     expect(d.getSnapshot().receiveCustom).toBe(false);
     push(lowLatency);
     expect(d.getSnapshot().receive.lowLatencyJitter).toBe(true);
@@ -118,7 +125,7 @@ describe("Desktop 模式", () => {
     const { client, push, requests } = fakeClient();
     const d = new Desktop(client);
     push(balanced);
-    d.setReceive({ lowLatencyJitter: true });
+    d.setReceive({ lowLatencyJitter: true, webcodecs: false });
     await d.setMode("balanced");
     expect(d.getSnapshot().receive.lowLatencyJitter).toBe(false);
     expect(d.getSnapshot().receiveCustom).toBe(false);
@@ -126,6 +133,32 @@ describe("Desktop 模式", () => {
     const sent = requests.filter((r) => r.case === "setStreamSettings");
     expect(sent.at(-1)?.value.settings).toEqual(lowLatency);
     expect(d.getSnapshot().receive.lowLatencyJitter).toBe(true);
+  });
+});
+
+describe("接收路径 B", () => {
+  it("Host 推送支持信号；打开后告诉 Host，关掉时先告诉 Host 再请求关键帧", async () => {
+    const { client, push, requests } = fakeClient();
+    const d = new Desktop(client);
+    push(balanced);
+    expect(d.getSnapshot().webcodecsHost).toBe(false);
+    push(balanced, true);
+    expect(d.getSnapshot().webcodecsHost).toBe(true);
+    d.setReceive({ lowLatencyJitter: false, webcodecs: true });
+    expect(d.getSnapshot().receiveCustom).toBe(true);
+    const receive = () =>
+      requests.flatMap((r) =>
+        r.case === "setReceiveOptions" ? [r.value.webcodecs] : [],
+      );
+    expect(receive()).toEqual([true]);
+    requests.length = 0;
+    d.setReceive({ lowLatencyJitter: false, webcodecs: false });
+    await new Promise((r) => setTimeout(r, 0));
+    const order = requests
+      .map((r) => r.case)
+      .filter((c) => c === "setReceiveOptions" || c === "requestKeyframe");
+    expect(order).toEqual(["setReceiveOptions", "requestKeyframe"]);
+    expect(receive()).toEqual([false]);
   });
 });
 

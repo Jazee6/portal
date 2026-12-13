@@ -219,7 +219,30 @@ export function DebugSheet({
           : info.jitterBufferTarget,
     ],
     ["Playout-delay", info.playoutDelay],
+    ["Receive path", snap.receive.webcodecs ? "webcodecs" : "video"],
+    [
+      "WebCodecs",
+      snap.webcodecs === null
+        ? undefined
+        : !snap.webcodecs
+          ? "unsupported"
+          : snap.webcodecsHost
+            ? "available"
+            : "host unsupported",
+    ],
   ];
+  // 接收路径 B 的解码统计（随面板每秒刷新）；没有走这条路径时不显示。
+  const wc = store.webcodecsReceiver.getStats();
+  if (snap.receive.webcodecs) {
+    desktopRows.push(
+      ["WebCodecs codec", wc.codec ?? undefined],
+      ["WebCodecs decoded", wc.decoded],
+      ["WebCodecs dropped", wc.dropped],
+      ["WebCodecs errors", wc.errors],
+      ["Keyframe requests", wc.keyframeRequests],
+      ["Last decode error", wc.lastError ?? undefined],
+    );
+  }
 
   const copy = async () => {
     const data = {
