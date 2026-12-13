@@ -56,7 +56,7 @@ type refiner struct {
 	began time.Time
 	bytes int
 	timer *time.Timer
-	// 4:4:4 色度辅助（见 aux.go）：auxOn 时主码流补完后进入辅助阶段（aux），把色度辅助帧按同样的规则补若干次。
+	// 4:4:4 色度辅助（见 auxstream.go）：auxOn 时主码流补完后进入辅助阶段（aux），把色度辅助帧按同样的规则补若干次。
 	// auxKey：辅助阶段的下一帧要求关键帧（每次静止都从关键帧开始，网页不用为辅助码流请求关键帧）。
 	// mainDone：这次静止的主码流已经补完，之后再打开辅助时直接进入辅助阶段。
 	auxOn, aux, auxKey, mainDone bool

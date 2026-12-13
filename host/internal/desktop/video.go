@@ -107,7 +107,7 @@ type StreamSettings struct {
 	HighBitRate bool
 	// KeepResolution：带宽不足时不降分辨率（自动档停在清晰），帧率最低降到 5（见 frameRate）。
 	KeepResolution bool
-	// Chroma444：给走接收路径 B 的观看者编色度辅助码流（见 aux.go、Hub.SetAux）。HDR 生效时不编。
+	// Chroma444：给走接收路径 B 的观看者编色度辅助码流（见 auxstream.go、Hub.SetAux）。HDR 生效时不编。
 	Chroma444 bool
 	// HDR（自动）：显示器开着 HDR、所有观看者都能接收时改用 HEVC Main10（见 Hub.wantCodec）。
 	HDR bool

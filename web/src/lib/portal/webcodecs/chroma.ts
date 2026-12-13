@@ -1,5 +1,5 @@
 // 4:4:4 拼合（见 protocol.md §7 4:4:4）：Host 在画面静止、主码流补完后，经第二个视频段发色度辅助帧。
-// 辅助帧是 w × auxHeight(h) 的 4:2:0 帧，装着编码尺寸 w×h 的全分辨率 U、V（布局同 host/internal/desktop/aux.go）：
+// 辅助帧是 w × auxHeight(h) 的 4:2:0 帧，装着编码尺寸 w×h 的全分辨率 U、V（布局同 host/internal/desktop/auxstream.go）：
 //   - Y 平面第 [0, h) 行：U；
 //   - Y 平面第 [h, ah) 行：V 的第 [0, ah−h) 行；
 //   - UV 平面（NV12 交错；I420 时分在 U、V 两个平面）的前 2h−ah 行：V 的其余各行。

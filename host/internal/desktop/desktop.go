@@ -58,7 +58,7 @@ type Sample struct {
 	// 延迟测量（见 Hub.Timing）：Captured 是画面的采集时刻（画面静止时重新编码的帧为重新编码的时刻），同一路严格递增；
 	// Submitted 是交给编码器的时刻，Encoded 是编码器输出的时刻。取不到时为零。
 	Captured, Submitted, Encoded time.Time
-	// Aux：4:4:4 的色度辅助帧（见 aux.go），只写给打开了辅助轨的观看者；Captured 是编码它的时刻，晚于它对应的主码流帧。
+	// Aux：4:4:4 的色度辅助帧（见 auxstream.go），只写给打开了辅助轨的观看者；Captured 是编码它的时刻，晚于它对应的主码流帧。
 	Aux bool
 }
 
