@@ -54,7 +54,7 @@ export interface DesktopSnapshot {
   av1: boolean | null;
   // 能否硬件解码 HEVC Main10 PQ（HDR）；查询完成之前为 null。
   hevc: boolean | null;
-  // 屏幕能显示 HDR（dynamic-range: high）。
+  // 屏幕能显示 HDR（dynamic-range: high）；不是时不上报 HEVC Main10（见 reportCodecs）。
   hdrScreen: boolean;
   // 正在接收的编码（MIME 类型），没有在看时为 null。
   codec: string | null;
@@ -140,6 +140,7 @@ export class Desktop {
     hdrMedia()?.addEventListener("change", (e) => {
       this.patch({ hdrScreen: e.matches });
       this.followPreset();
+      if (this.usable) this.reported = this.reportCodecs();
     });
     this.rx = webcodecsReceiver(client);
     void webcodecsSupported().then((ok) => {
@@ -378,10 +379,13 @@ export class Desktop {
   }
 
   private async reportCodecs(): Promise<void> {
+    // HEVC Main10 只在屏幕能显示 HDR 时上报：SDR 屏幕上浏览器把 PQ 映射成 SDR 时高光压缩得很重，
+    // SDR 内容（100–200 尼特）只到 135–187 / 255，比直接看 SDR 流暗得多（2026-12-13 Chrome 159 实测）。
+    const hevc = (await this.hevc) && this.snapshot.hdrScreen;
     const codecs = reportedCodecs(
       this.snapshot.codecPreference,
       await this.av1,
-      await this.hevc,
+      hevc,
     );
     try {
       // 旧版 Host 不认识这个请求，返回错误，按只用 H.264 处理。
