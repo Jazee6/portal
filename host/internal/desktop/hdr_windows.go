@@ -87,7 +87,7 @@ float4 pq(float4 pos : SV_Position) : SV_Target {
 	float3x3 to2020 = float3x3(0.6274, 0.3293, 0.0433, 0.0691, 0.9195, 0.0114, 0.0164, 0.0880, 0.8956);
 	float3 y = saturate(max(mul(to2020, c), 0) * k / 10000);
 	float3 p = pow(y, 0.1593017578125);
-	return float4(pow((0.8359375 + 18.8515625 * p) / (1 + 18.75 * p), 78.84375), 1);
+	return float4(pow((0.8359375 + 18.8515625 * p) / (1 + 18.6875 * p), 78.84375), 1);
 }
 `
 
