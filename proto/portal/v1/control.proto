@@ -244,6 +244,9 @@ message StreamSettings {
   // 4:4:4 色度补清（只用于 SDR）：画面静止、主码流补清结束后，另编一路色度辅助码流，发给走接收路径 B 的观看者，
   // 由网页拼回 4:4:4（见 protocol.md §7 4:4:4）。
   bool chroma444 = 5;
+  // HDR（自动）：Host 显示器是 HDR、且这个显示器的所有观看者都上报了 VIDEO_CODEC_H265_MAIN10 时，整路改用 HEVC Main10
+  // （BT.2020 PQ），否则维持 SDR。HDR 生效时不编 4:4:4 色度辅助码流（见 protocol.md §7 HDR）。
+  bool hdr = 6;
 }
 
 // 修改编码侧单项（仅 Driver）。有变化时正在采集的显示器重新开始采集，结果以 StreamSettingsChanged 告知所有 Controller。
@@ -262,6 +265,8 @@ message StreamSettingsChanged {
   bool high_quality = 3;
   // Host 支持 StreamSettings.chroma444（目前只有 Windows）。为假时网页不显示这一项，高画质模式也不开它。
   bool chroma444 = 4;
+  // Host 支持 StreamSettings.hdr（有 HEVC Main10 硬件编码器）。为假时网页不显示这一项，高画质模式也不开它。
+  bool hdr = 5;
 }
 
 // 本 Controller 的接收侧单项（View 与 Full 均可）。只对当前 P2P 连接有效，每次连通后重新发送；没有发送过按默认处理。
@@ -295,10 +300,13 @@ enum VideoCodec {
   VIDEO_CODEC_UNSPECIFIED = 0;
   VIDEO_CODEC_H264 = 1;
   VIDEO_CODEC_AV1 = 2;
+  // HEVC Main10（BT.2020 PQ），只用于 HDR（见 ADR-0010）。
+  VIDEO_CODEC_H265_MAIN10 = 3;
 }
 
 // 上报本 Controller 除 H.264 之外还愿意接收的编码（View 与 Full 均可）。每次 P2P 连通后在 WatchDisplay 之前发送一次，
-// 偏好变化时再发送。没有发送过（如旧版网页）按只接收 H.264 处理。AV1 只在能硬件解码、且没有选“仅 H.264”时列出。
+// 偏好变化时再发送。没有发送过（如旧版网页）按只接收 H.264 处理。AV1 只在能硬件解码、且没有选“仅 H.264”时列出；
+// H265_MAIN10 只在能硬件解码 HEVC Main10 PQ、且没有选“仅 H.264”时列出。
 message SetVideoCodecs {
   repeated VideoCodec codecs = 1;
 }

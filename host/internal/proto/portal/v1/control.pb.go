@@ -306,6 +306,8 @@ const (
 	VideoCodec_VIDEO_CODEC_UNSPECIFIED VideoCodec = 0
 	VideoCodec_VIDEO_CODEC_H264        VideoCodec = 1
 	VideoCodec_VIDEO_CODEC_AV1         VideoCodec = 2
+	// HEVC Main10（BT.2020 PQ），只用于 HDR（见 ADR-0010）。
+	VideoCodec_VIDEO_CODEC_H265_MAIN10 VideoCodec = 3
 )
 
 // Enum value maps for VideoCodec.
@@ -314,11 +316,13 @@ var (
 		0: "VIDEO_CODEC_UNSPECIFIED",
 		1: "VIDEO_CODEC_H264",
 		2: "VIDEO_CODEC_AV1",
+		3: "VIDEO_CODEC_H265_MAIN10",
 	}
 	VideoCodec_value = map[string]int32{
 		"VIDEO_CODEC_UNSPECIFIED": 0,
 		"VIDEO_CODEC_H264":        1,
 		"VIDEO_CODEC_AV1":         2,
+		"VIDEO_CODEC_H265_MAIN10": 3,
 	}
 )
 
@@ -2002,7 +2006,10 @@ type StreamSettings struct {
 	Degradation  Degradation            `protobuf:"varint,4,opt,name=degradation,proto3,enum=portal.v1.Degradation" json:"degradation,omitempty"`
 	// 4:4:4 色度补清（只用于 SDR）：画面静止、主码流补清结束后，另编一路色度辅助码流，发给走接收路径 B 的观看者，
 	// 由网页拼回 4:4:4（见 protocol.md §7 4:4:4）。
-	Chroma444     bool `protobuf:"varint,5,opt,name=chroma444,proto3" json:"chroma444,omitempty"`
+	Chroma444 bool `protobuf:"varint,5,opt,name=chroma444,proto3" json:"chroma444,omitempty"`
+	// HDR（自动）：Host 显示器是 HDR、且这个显示器的所有观看者都上报了 VIDEO_CODEC_H265_MAIN10 时，整路改用 HEVC Main10
+	// （BT.2020 PQ），否则维持 SDR。HDR 生效时不编 4:4:4 色度辅助码流（见 protocol.md §7 HDR）。
+	Hdr           bool `protobuf:"varint,6,opt,name=hdr,proto3" json:"hdr,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2072,6 +2079,13 @@ func (x *StreamSettings) GetChroma444() bool {
 	return false
 }
 
+func (x *StreamSettings) GetHdr() bool {
+	if x != nil {
+		return x.Hdr
+	}
+	return false
+}
+
 // 修改编码侧单项（仅 Driver）。有变化时正在采集的显示器重新开始采集，结果以 StreamSettingsChanged 告知所有 Controller。
 type SetStreamSettings struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -2128,7 +2142,9 @@ type StreamSettingsChanged struct {
 	// 面板里也不显示这些取值：旧版 Host 对未知的编码缓冲返回 INVALID_ARGUMENT，并忽略后两个字段。
 	HighQuality bool `protobuf:"varint,3,opt,name=high_quality,json=highQuality,proto3" json:"high_quality,omitempty"`
 	// Host 支持 StreamSettings.chroma444（目前只有 Windows）。为假时网页不显示这一项，高画质模式也不开它。
-	Chroma444     bool `protobuf:"varint,4,opt,name=chroma444,proto3" json:"chroma444,omitempty"`
+	Chroma444 bool `protobuf:"varint,4,opt,name=chroma444,proto3" json:"chroma444,omitempty"`
+	// Host 支持 StreamSettings.hdr（有 HEVC Main10 硬件编码器）。为假时网页不显示这一项，高画质模式也不开它。
+	Hdr           bool `protobuf:"varint,5,opt,name=hdr,proto3" json:"hdr,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2187,6 +2203,13 @@ func (x *StreamSettingsChanged) GetHighQuality() bool {
 func (x *StreamSettingsChanged) GetChroma444() bool {
 	if x != nil {
 		return x.Chroma444
+	}
+	return false
+}
+
+func (x *StreamSettingsChanged) GetHdr() bool {
+	if x != nil {
+		return x.Hdr
 	}
 	return false
 }
@@ -2374,7 +2397,8 @@ func (x *CursorShape) GetHotY() uint32 {
 }
 
 // 上报本 Controller 除 H.264 之外还愿意接收的编码（View 与 Full 均可）。每次 P2P 连通后在 WatchDisplay 之前发送一次，
-// 偏好变化时再发送。没有发送过（如旧版网页）按只接收 H.264 处理。AV1 只在能硬件解码、且没有选“仅 H.264”时列出。
+// 偏好变化时再发送。没有发送过（如旧版网页）按只接收 H.264 处理。AV1 只在能硬件解码、且没有选“仅 H.264”时列出；
+// H265_MAIN10 只在能硬件解码 HEVC Main10 PQ、且没有选“仅 H.264”时列出。
 type SetVideoCodecs struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Codecs        []VideoCodec           `protobuf:"varint,1,rep,packed,name=codecs,proto3,enum=portal.v1.VideoCodec" json:"codecs,omitempty"`
@@ -2722,21 +2746,23 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"SetQuality\x12,\n" +
 	"\aquality\x18\x01 \x01(\x0e2\x12.portal.v1.QualityR\aquality\">\n" +
 	"\x0eQualityChanged\x12,\n" +
-	"\aquality\x18\x01 \x01(\x0e2\x12.portal.v1.QualityR\aquality\"\x9e\x02\n" +
+	"\aquality\x18\x01 \x01(\x0e2\x12.portal.v1.QualityR\aquality\"\xb0\x02\n" +
 	"\x0eStreamSettings\x12=\n" +
 	"\x0eframe_rate_cap\x18\x01 \x01(\x0e2\x17.portal.v1.FrameRateCapR\fframeRateCap\x12<\n" +
 	"\rencode_buffer\x18\x02 \x01(\x0e2\x17.portal.v1.EncodeBufferR\fencodeBuffer\x127\n" +
 	"\fbit_rate_cap\x18\x03 \x01(\x0e2\x15.portal.v1.BitRateCapR\n" +
 	"bitRateCap\x128\n" +
 	"\vdegradation\x18\x04 \x01(\x0e2\x16.portal.v1.DegradationR\vdegradation\x12\x1c\n" +
-	"\tchroma444\x18\x05 \x01(\bR\tchroma444\"J\n" +
+	"\tchroma444\x18\x05 \x01(\bR\tchroma444\x12\x10\n" +
+	"\x03hdr\x18\x06 \x01(\bR\x03hdr\"J\n" +
 	"\x11SetStreamSettings\x125\n" +
-	"\bsettings\x18\x01 \x01(\v2\x19.portal.v1.StreamSettingsR\bsettings\"\xbc\x01\n" +
+	"\bsettings\x18\x01 \x01(\v2\x19.portal.v1.StreamSettingsR\bsettings\"\xce\x01\n" +
 	"\x15StreamSettingsChanged\x125\n" +
 	"\bsettings\x18\x01 \x01(\v2\x19.portal.v1.StreamSettingsR\bsettings\x12+\n" +
 	"\x11webcodecs_receive\x18\x02 \x01(\bR\x10webcodecsReceive\x12!\n" +
 	"\fhigh_quality\x18\x03 \x01(\bR\vhighQuality\x12\x1c\n" +
-	"\tchroma444\x18\x04 \x01(\bR\tchroma444\"l\n" +
+	"\tchroma444\x18\x04 \x01(\bR\tchroma444\x12\x10\n" +
+	"\x03hdr\x18\x05 \x01(\bR\x03hdr\"l\n" +
 	"\x11SetReceiveOptions\x129\n" +
 	"\x19low_latency_jitter_buffer\x18\x01 \x01(\bR\x16lowLatencyJitterBuffer\x12\x1c\n" +
 	"\twebcodecs\x18\x02 \x01(\bR\twebcodecs\"\x11\n" +
@@ -2788,12 +2814,13 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"\vDegradation\x12\x1b\n" +
 	"\x17DEGRADATION_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14DEGRADATION_STANDARD\x10\x01\x12\x1f\n" +
-	"\x1bDEGRADATION_KEEP_RESOLUTION\x10\x02*T\n" +
+	"\x1bDEGRADATION_KEEP_RESOLUTION\x10\x02*q\n" +
 	"\n" +
 	"VideoCodec\x12\x1b\n" +
 	"\x17VIDEO_CODEC_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10VIDEO_CODEC_H264\x10\x01\x12\x13\n" +
-	"\x0fVIDEO_CODEC_AV1\x10\x02B\x9b\x01\n" +
+	"\x0fVIDEO_CODEC_AV1\x10\x02\x12\x1b\n" +
+	"\x17VIDEO_CODEC_H265_MAIN10\x10\x03B\x9b\x01\n" +
 	"\rcom.portal.v1B\fControlProtoP\x01Z7portal.vuiki.com/host/internal/proto/portal/v1;portalv1\xa2\x02\x03PXX\xaa\x02\tPortal.V1\xca\x02\tPortal\\V1\xe2\x02\x15Portal\\V1\\GPBMetadata\xea\x02\n" +
 	"Portal::V1b\x06proto3"
 
