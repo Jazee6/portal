@@ -45,10 +45,11 @@ type VideoTrack struct {
 	playoutID   uint8
 	lowDelay    bool
 	playoutSent bool
-	// id 是轨道 ID；clock 不为 nil 时（色度辅助轨）带采集时刻的帧按 clock 的锚点算时间戳，
+	// id、streamID 是轨道 ID 与 msid 的流 ID（辅助轨单独一个流：同一个流里的两条视频轨会被浏览器放进同一个 MediaStream，
+	// 交给 <video> 的就会多一条轨）；clock 不为 nil 时（色度辅助轨）带采集时刻的帧按 clock 的锚点算时间戳，
 	// 网页可以直接比较两条轨上的时间戳（见 protocol.md §7 4:4:4）。
-	id    string
-	clock *VideoTrack
+	id, streamID string
+	clock        *VideoTrack
 }
 
 // PlayoutDelayURI 是 playout-delay RTP 扩展头。
@@ -70,9 +71,10 @@ func (t *VideoTrack) SetLowDelay(on bool) {
 
 func newVideoTrack() *VideoTrack {
 	return &VideoTrack{
-		id:  "desktop",
-		seq: rtp.NewRandomSequencer(),
-		ts:  rand.Uint32(), //nolint:gosec // RTP 时间戳的初值只要求不可预测，不用于安全目的
+		id:       "desktop",
+		streamID: "portal",
+		seq:      rtp.NewRandomSequencer(),
+		ts:       rand.Uint32(), //nolint:gosec // RTP 时间戳的初值只要求不可预测，不用于安全目的
 		payloader: map[string]rtp.Payloader{
 			strings.ToLower(webrtc.MimeTypeH264): &codecs.H264Payloader{},
 			strings.ToLower(webrtc.MimeTypeAV1):  &codecs.AV1Payloader{},
@@ -83,7 +85,7 @@ func newVideoTrack() *VideoTrack {
 // newAuxTrack 返回与 main 共用时间戳时钟的色度辅助轨。
 func newAuxTrack(main *VideoTrack) *VideoTrack {
 	t := newVideoTrack()
-	t.id, t.clock = "desktop-aux", main
+	t.id, t.streamID, t.clock = "desktop-aux", "portal-aux", main
 	return t
 }
 
@@ -166,7 +168,7 @@ func (t *VideoTrack) Clock() (ts uint32, captured time.Time, ok bool) {
 
 func (t *VideoTrack) ID() string                { return t.id }
 func (t *VideoTrack) RID() string               { return "" }
-func (t *VideoTrack) StreamID() string          { return "portal" }
+func (t *VideoTrack) StreamID() string          { return t.streamID }
 func (t *VideoTrack) Kind() webrtc.RTPCodecType { return webrtc.RTPCodecTypeVideo }
 
 // WriteFrame 发送一帧。mime 是这一帧的编码（webrtc.MimeTypeH264 或 webrtc.MimeTypeAV1）：H.264 为 Annex B，

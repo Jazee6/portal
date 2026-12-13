@@ -2,6 +2,7 @@ package rtc
 
 import (
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -63,7 +64,12 @@ func TestAuxVideoNegotiated(t *testing.T) {
 		p   *rtp.Packet
 	}
 	got := make(chan pkt, 256)
+	var streamsMu sync.Mutex
+	streams := map[string]string{} // 轨道 ID → 流 ID
 	ctrl.OnTrack(func(tr *webrtc.TrackRemote, r *webrtc.RTPReceiver) {
+		streamsMu.Lock()
+		streams[tr.ID()] = tr.StreamID()
+		streamsMu.Unlock()
 		mid := ""
 		for _, tc := range ctrl.GetTransceivers() {
 			if tc.Receiver() == r {
@@ -114,6 +120,12 @@ func TestAuxVideoNegotiated(t *testing.T) {
 	}
 	if ssrcs[0] == ssrcs[1] {
 		t.Error("两条轨的 SSRC 相同")
+	}
+	// 辅助轨在自己的流里：浏览器不会把它放进交给 <video> 的 MediaStream。
+	streamsMu.Lock()
+	defer streamsMu.Unlock()
+	if s, a := streams["desktop"], streams["desktop-aux"]; s == "" || a == "" || s == a {
+		t.Errorf("两条轨的流 ID：主轨 %q、辅助轨 %q，应不同", s, a)
 	}
 }
 
