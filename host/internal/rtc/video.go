@@ -45,6 +45,10 @@ type VideoTrack struct {
 	playoutID   uint8
 	lowDelay    bool
 	playoutSent bool
+	// id 是轨道 ID；clock 不为 nil 时（色度辅助轨）带采集时刻的帧按 clock 的锚点算时间戳，
+	// 网页可以直接比较两条轨上的时间戳（见 protocol.md §7 4:4:4）。
+	id    string
+	clock *VideoTrack
 }
 
 // PlayoutDelayURI 是 playout-delay RTP 扩展头。
@@ -66,6 +70,7 @@ func (t *VideoTrack) SetLowDelay(on bool) {
 
 func newVideoTrack() *VideoTrack {
 	return &VideoTrack{
+		id:  "desktop",
 		seq: rtp.NewRandomSequencer(),
 		ts:  rand.Uint32(), //nolint:gosec // RTP 时间戳的初值只要求不可预测，不用于安全目的
 		payloader: map[string]rtp.Payloader{
@@ -73,6 +78,23 @@ func newVideoTrack() *VideoTrack {
 			strings.ToLower(webrtc.MimeTypeAV1):  &codecs.AV1Payloader{},
 		},
 	}
+}
+
+// newAuxTrack 返回与 main 共用时间戳时钟的色度辅助轨。
+func newAuxTrack(main *VideoTrack) *VideoTrack {
+	t := newVideoTrack()
+	t.id, t.clock = "desktop-aux", main
+	return t
+}
+
+// tsAt 按锚点换算 at 的时间戳；还没有锚点时 ok 为假。
+func (t *VideoTrack) tsAt(at time.Time) (ts uint32, ok bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.anchorAt.IsZero() {
+		return 0, false
+	}
+	return t.anchorTS + rtpTicks(at.Sub(t.anchorAt)), true
 }
 
 // Bind 记下协商出的各编码的 payload type，返回 H.264（没有时返回 AV1）作为这条轨的“主”编码。
@@ -142,15 +164,26 @@ func (t *VideoTrack) Clock() (ts uint32, captured time.Time, ok bool) {
 	return t.sentTS, t.sentAt, true
 }
 
-func (t *VideoTrack) ID() string                { return "desktop" }
+func (t *VideoTrack) ID() string                { return t.id }
 func (t *VideoTrack) RID() string               { return "" }
 func (t *VideoTrack) StreamID() string          { return "portal" }
 func (t *VideoTrack) Kind() webrtc.RTPCodecType { return webrtc.RTPCodecTypeVideo }
 
 // WriteFrame 发送一帧。mime 是这一帧的编码（webrtc.MimeTypeH264 或 webrtc.MimeTypeAV1）：H.264 为 Annex B，
 // AV1 为带 obu_size 的 OBU 序列。s.Timestamp（采集时刻）不为零时，时间戳由它直接算出（与采集时刻线性，严格递增）；
-// 为零时按 s.Duration 推进。绑定之前写入的帧被丢弃。
+// 为零时按 s.Duration 推进。绑定之前写入的帧被丢弃。色度辅助轨按主轨的锚点算，主轨还没有写出过带采集时刻的帧时丢弃。
 func (t *VideoTrack) WriteFrame(mime string, s media.Sample) error {
+	var clockTS uint32
+	if t.clock != nil {
+		// 先取主轨的锁再取自己的：主轨从不反过来取辅助轨的锁。
+		var ok bool
+		if s.Timestamp.IsZero() {
+			return nil
+		}
+		if clockTS, ok = t.clock.tsAt(s.Timestamp); !ok {
+			return nil
+		}
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.w == nil {
@@ -162,13 +195,20 @@ func (t *VideoTrack) WriteFrame(mime string, s media.Sample) error {
 		return fmt.Errorf("%w: %s", ErrCodecNotNegotiated, mime)
 	}
 	var frameTS uint32
-	if s.Timestamp.IsZero() {
+	switch {
+	case t.clock != nil:
+		frameTS = clockTS
+		if t.wrote && int32(frameTS-t.sentTS) <= 0 {
+			frameTS = t.sentTS + 1
+		}
+		t.sentAt = s.Timestamp
+	case s.Timestamp.IsZero():
 		total := int64(s.Duration)*90000 + t.rem
 		frameTS = t.ts
 		t.ts += uint32(total / int64(time.Second))
 		t.rem = total % int64(time.Second)
 		t.anchorAt, t.sentAt = time.Time{}, time.Time{}
-	} else {
+	default:
 		switch {
 		case t.anchorAt.IsZero():
 			t.anchorTS, t.anchorAt = t.ts, s.Timestamp

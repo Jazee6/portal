@@ -65,6 +65,9 @@ type Handlers struct {
 type Options struct {
 	// Video 为 true 时 offer 中带一个 sendonly 的视频段，码流写入 Peer.Video()（见 protocol.md §7）。
 	Video bool
+	// AuxVideo（要求 Video）时再带一个 sendonly 的视频段，承载 4:4:4 的色度辅助码流，写入 Peer.Aux()。
+	// 只有 Hello.aux_video 为真的 Controller 才加：旧版网页会把后到的视频轨当成画面。
+	AuxVideo bool
 	// StartBitRate、MaxBitRate 是带宽估计的初始值与上限（bit/s），零值取 4 Mbps 与 20 Mbps。
 	StartBitRate, MaxBitRate int
 
@@ -159,6 +162,7 @@ type Peer struct {
 	control *webrtc.DataChannel
 	video   *webrtc.RTPSender
 	track   *VideoTrack
+	aux     *VideoTrack
 	// av1 表示 answer 中协商出了 AV1。
 	av1 bool
 	h   Handlers
@@ -224,6 +228,14 @@ func NewPeer(api *webrtc.API, servers []webrtc.ICEServer, opts Options, h Handle
 		}
 		p.video = t.Sender()
 		go p.readRTCP()
+		if opts.AuxVideo {
+			p.aux = newAuxTrack(p.track)
+			if t, err = pc.AddTransceiverFromTrack(p.aux, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionSendonly}); err != nil {
+				_ = pc.Close()
+				return nil, err
+			}
+			go drainRTCP(t.Sender())
+		}
 	}
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
@@ -380,6 +392,16 @@ func (p *Peer) readRTCP() {
 	}
 }
 
+// drainRTCP 读取色度辅助轨的 RTCP（interceptor 需要有人读）。它的 PLI 不处理：辅助码流每次静止都从关键帧开始，
+// 只走接收路径 B，浏览器的原生解码器收不到帧，会周期性地发 PLI。
+func drainRTCP(s *webrtc.RTPSender) {
+	for {
+		if _, _, err := s.ReadRTCP(); err != nil {
+			return
+		}
+	}
+}
+
 // watchBandwidth 把估计的变化交给 Handlers.Bandwidth。Pion 在各自的 goroutine 上回调，顺序不定，
 // 所以回调只做通知，由一个 goroutine 读取最新值，保证按顺序上报。
 func (p *Peer) watchBandwidth(e cc.BandwidthEstimator) {
@@ -449,6 +471,9 @@ func videoHasCodec(answer webrtc.SessionDescription, name string) bool {
 
 // Video 返回视频轨；没有视频段（Options.Video 为 false），或对端不支持 H.264 时返回 nil。
 func (p *Peer) Video() *VideoTrack { return p.track }
+
+// Aux 返回色度辅助轨；没有带辅助视频段（Options.AuxVideo）时为 nil。
+func (p *Peer) Aux() *VideoTrack { return p.aux }
 
 // AV1 报告 answer 中是否协商出了 AV1（收到 answer 之前为 false）。
 func (p *Peer) AV1() bool {
