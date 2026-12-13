@@ -39,11 +39,16 @@ const (
 	mfVideoTransFunc709     = 5
 	h264ProfileConstrained  = 256
 	h264ProfileBaseline     = 66
+	hevcProfileMain         = 1  // eAVEncH265VProfile_Main_420_8
+	hevcProfileMain10       = 2  // eAVEncH265VProfile_Main_420_10
+	mfVideoTransferBT2020   = 4  // MFVideoTransferMatrix_BT2020_10
+	mfVideoPrimariesBT2020  = 9  // MFVideoPrimaries_BT2020
+	mfVideoTransFunc2084    = 15 // MFVideoTransFunc_2084（PQ）
 	vtBool                  = 11
 	vtUI4                   = 19
 	rateControlCBR          = 0
 	scenarioDisplayRemoting = 1 // eAVScenarioInfo_DisplayRemoting：启用屏幕内容工具
-	// av1FailAfter 是 AV1 编码器连续出错多少次后放弃，交给 Hub 改用 H.264。
+	// av1FailAfter 是 AV1（或 HEVC）编码器连续出错多少次后放弃，交给 Hub 改用 H.264。
 	av1FailAfter = 5
 	// gopSeconds 是关键帧间隔（秒）。
 	gopSeconds          = 10
@@ -103,13 +108,18 @@ type encoderInfo struct {
 	act      com
 }
 
-// enumEncoders 列出 NV12 → codec 的编码器（硬件在前），调用方负责 release。AV1 只列硬件编码器，并跳过 Intel 的 hybrid AV1 MFT。
+// enumEncoders 列出 NV12 → codec 的编码器（硬件在前），调用方负责 release。AV1 只列硬件编码器，并跳过 Intel 的 hybrid AV1 MFT；
+// HEVC 只列接受 P010 的硬件编码器（HDR，见 hevc_windows.go）。
 func enumEncoders(codec Codec) []encoderInfo {
 	in := regTypeInfo{mfMediaTypeVideo, mfVideoFormatNV12}
 	out := regTypeInfo{mfMediaTypeVideo, mfVideoFormatH264}
 	kinds := []bool{true, false}
-	if codec == CodecAV1 {
+	switch codec {
+	case CodecAV1:
 		out.Sub = mfVideoFormatAV1
+		kinds = []bool{true}
+	case CodecH265:
+		in.Sub, out.Sub = mfVideoFormatP010, mfVideoFormatHEVC
 		kinds = []bool{true}
 	}
 	var list []encoderInfo
@@ -436,22 +446,41 @@ func (e *mfEncoder) commonType(t com) {
 	_ = setUINT64(t, &mfMTFrameRate, uint64(e.fps)<<32|1)
 	_ = setUINT64(t, &mfMTPixelAspectRatio, 1<<32|1)
 	_ = setUINT32(t, &mfMTInterlaceMode, mfVideoInterlaceProgr)
-	_ = setUINT32(t, &mfMTYUVMatrix, mfVideoTransferBT709)
 	_ = setUINT32(t, &mfMTVideoNominalRange, mfNominalRange16235)
+	if e.kind == CodecH265 {
+		_ = setUINT32(t, &mfMTYUVMatrix, mfVideoTransferBT2020)
+		_ = setUINT32(t, &mfMTVideoPrimaries, mfVideoPrimariesBT2020)
+		_ = setUINT32(t, &mfMTTransferFunction, mfVideoTransFunc2084)
+		return
+	}
+	_ = setUINT32(t, &mfMTYUVMatrix, mfVideoTransferBT709)
 	_ = setUINT32(t, &mfMTVideoPrimaries, mfVideoPrimariesBT709)
 	_ = setUINT32(t, &mfMTTransferFunction, mfVideoTransFunc709)
 }
 
+// inputFormat 是输入的像素格式：HEVC Main10 是 P010，其余是 NV12。
+func (e *mfEncoder) inputFormat() windows.GUID {
+	if e.kind == CodecH265 {
+		return mfVideoFormatP010
+	}
+	return mfVideoFormatNV12
+}
+
 // setOutputType 设置输出。H.264 优先 Constrained Baseline（与 SDP 的 profile-level-id 42e01f 一致），不支持时用 Baseline；
-// AV1 不指定 profile，硬件编码器默认 Main（8 bit 4:2:0）。
+// AV1 不指定 profile，硬件编码器默认 Main（8 bit 4:2:0）；HEVC 只用 Main10（profile-id=2）。
 func (e *mfEncoder) setOutputType() error {
-	if e.kind == CodecAV1 {
+	if e.kind == CodecAV1 || e.kind == CodecH265 {
 		t, err := newMediaType()
 		if err != nil {
 			return err
 		}
 		e.commonType(t)
-		_ = setGUID(t, &mfMTSubtype, &mfVideoFormatAV1)
+		sub := mfVideoFormatAV1
+		if e.kind == CodecH265 {
+			sub = mfVideoFormatHEVC
+			_ = setUINT32(t, &mfMTMPEG2Profile, hevcProfileMain10)
+		}
+		_ = setGUID(t, &mfMTSubtype, &sub)
 		_ = setUINT32(t, &mfMTAvgBitrate, uint32(e.bitRate))
 		err = check("SetOutputType", vcall(e.mft, mftSetOutputType, 0, uintptr(t), 0))
 		t.release()
@@ -476,14 +505,15 @@ func (e *mfEncoder) setOutputType() error {
 	return err
 }
 
-// setInputType 设置 NV12 输入；自己构造的类型不被接受时，从编码器提供的类型里找 NV12。
+// setInputType 设置 NV12（HEVC 是 P010）输入；自己构造的类型不被接受时，从编码器提供的类型里找。
 func (e *mfEncoder) setInputType() error {
 	t, err := newMediaType()
 	if err != nil {
 		return err
 	}
 	e.commonType(t)
-	_ = setGUID(t, &mfMTSubtype, &mfVideoFormatNV12)
+	in := e.inputFormat()
+	_ = setGUID(t, &mfMTSubtype, &in)
 	err = check("SetInputType", vcall(e.mft, mftSetInputType, 0, uintptr(t), 0))
 	t.release()
 	if err == nil {
@@ -496,7 +526,7 @@ func (e *mfEncoder) setInputType() error {
 		}
 		var sub windows.GUID
 		vcall(at, 10, uintptr(unsafe.Pointer(&mfMTSubtype)), uintptr(unsafe.Pointer(&sub)))
-		if sub == mfVideoFormatNV12 {
+		if sub == in {
 			e.commonType(at)
 			err2 := check("SetInputType", vcall(e.mft, mftSetInputType, 0, uintptr(at), 0))
 			at.release()
@@ -705,7 +735,7 @@ func (e *mfEncoder) errLocked(err error) {
 		e.gpuFailed = e.gpuFailed || e.errRun >= zeroCopyFailAfter
 		return
 	}
-	if e.kind == CodecAV1 && e.fail != nil && !e.failed && e.errRun >= av1FailAfter {
+	if (e.kind == CodecAV1 || e.kind == CodecH265) && e.fail != nil && !e.failed && e.errRun >= av1FailAfter {
 		e.failed = true
 		go e.fail(err)
 	}
@@ -746,11 +776,29 @@ func sampleBytes(s com) []byte {
 
 // emitLocked 输出一帧。smp.Keyframe 先是编码器的 CleanPoint 标记。
 func (e *mfEncoder) emitLocked(smp Sample) {
-	if e.kind == CodecAV1 {
+	switch e.kind {
+	case CodecAV1:
 		e.emitAV1Locked(smp)
-		return
+	case CodecH265:
+		e.emitH265Locked(smp)
+	default:
+		e.emitH264Locked(smp)
 	}
-	e.emitH264Locked(smp)
+}
+
+// emitH265Locked 输出 Annex B：IRAP 帧前缺少 VPS / SPS / PPS 时，从输出类型的序列头补上。
+func (e *mfEncoder) emitH265Locked(smp Sample) {
+	e.outputs++
+	data := smp.Data
+	key := hevcKeyframe(data)
+	if key && !hevcHasVPS(data) {
+		if e.seqHeader == nil {
+			e.seqHeader = e.sequenceHeader()
+		}
+		data = append(slices.Clone(e.seqHeader), data...)
+	}
+	smp.Data, smp.Keyframe = data, key
+	e.out(smp)
 }
 
 // emitAV1Locked 输出 AV1：每个关键帧前都带 sequence header。码流里带了就记下来，没带时补上（来自码流或输出类型的序列头）。

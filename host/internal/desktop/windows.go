@@ -347,6 +347,7 @@ type capture struct {
 	display    string
 	format     uint32
 	hdrOn      bool // 画面是 FP16，经 hdr 色调映射到 copyTex
+	pq         bool // 编 HEVC Main10：经 hdr 转成 BT.2020 PQ，视频处理器输出 P010（见 hevc_windows.go）
 	hdr        hdrState
 	hdrNote    string
 	// zeroCopy：编码器绑定了设备管理器 mgr，纹理池 zc 里的纹理直接送进编码器。
@@ -586,7 +587,7 @@ func (s *winStream) rebuild(c *capture) bool {
 			return true
 		}
 		s.setErr(err)
-		if s.cfg.Codec == CodecAV1 && errors.Is(err, errNoEncoder) && !failed && s.cfg.Fail != nil {
+		if (s.cfg.Codec == CodecAV1 || s.cfg.Codec == CodecH265) && (errors.Is(err, errNoEncoder) || errors.Is(err, errHDRConvert)) && !failed && s.cfg.Fail != nil {
 			failed = true
 			s.cfg.Fail(err)
 		}
@@ -634,7 +635,13 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), curs
 	}
 	c.format = dd.Format
 	c.hdrOn = dup1 && dd.Format == dxgiFormatRGBA16F
-	if err := c.setupGPU(); err != nil || forceCPUConvert {
+	c.pq = cfg.Codec == CodecH265
+	if c.pq {
+		// HDR 码流只走视频处理器；不支持时由 Hub 改用 H.264。
+		if err := c.setupPQ(display); err != nil {
+			return err
+		}
+	} else if err := c.setupGPU(); err != nil || forceCPUConvert {
 		c.teardownGPU()
 		if c.staging, err = c.texture(c.w, c.h, dxgiFormatBGRA, d3d11UsageStaging, 0, d3d11CPUAccessRead); err != nil {
 			return err
@@ -648,7 +655,7 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), curs
 	} else {
 		c.gpu = true
 	}
-	if c.hdrOn {
+	if c.hdrOn && !c.pq {
 		if err := c.setupHDR(display); err != nil {
 			// 退回旧的 DuplicateOutput：HDR 下过曝，但能用。
 			c.hdrNote = err.Error()
@@ -665,7 +672,7 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), curs
 			}
 		}
 	}
-	c.clean = make([]byte, c.ow*c.oh*3/2)
+	c.clean = make([]byte, c.ow*c.oh*3/2*c.sampleBytes())
 	codec := cmp.Or(cfg.Codec, CodecH264)
 	c.codec, c.buffer, c.auxOK = codec, cfg.Buffer, auxFits(c.ow, c.oh)
 	c.auxOut = func(smp Sample) {
@@ -721,13 +728,20 @@ func (c *capture) setupGPU() error {
 	if err := check("CreateVideoProcessor", vcall(c.vdev, vdevCreateVP, uintptr(c.venum), 0, uintptr(unsafe.Pointer(&c.vp)))); err != nil {
 		return err
 	}
-	if c.copyTex, err = c.texture(c.w, c.h, dxgiFormatBGRA, d3d11UsageDefault, d3d11BindRenderTarget, 0); err != nil {
+	inFormat, outFormat := uint32(dxgiFormatBGRA), c.outFormat()
+	if c.pq {
+		inFormat = dxgiFormatR10G10B10A2
+		if err := checkVPFormats(c.venum, inFormat, outFormat); err != nil {
+			return err
+		}
+	}
+	if c.copyTex, err = c.texture(c.w, c.h, inFormat, d3d11UsageDefault, d3d11BindRenderTarget, 0); err != nil {
 		return err
 	}
-	if c.nv12Tex, err = c.texture(c.ow, c.oh, dxgiFormatNV12, d3d11UsageDefault, d3d11BindRenderTarget, 0); err != nil {
+	if c.nv12Tex, err = c.texture(c.ow, c.oh, outFormat, d3d11UsageDefault, d3d11BindRenderTarget, 0); err != nil {
 		return err
 	}
-	if c.staging, err = c.texture(c.ow, c.oh, dxgiFormatNV12, d3d11UsageStaging, 0, d3d11CPUAccessRead); err != nil {
+	if c.staging, err = c.texture(c.ow, c.oh, outFormat, d3d11UsageStaging, 0, d3d11CPUAccessRead); err != nil {
 		return err
 	}
 	in := vpViewDesc{B: vpViewDimensionTexture2D}
@@ -748,6 +762,9 @@ func (c *capture) setupGPU() error {
 	vcall(c.vctx, vctxSetStreamSource, uintptr(c.vp), 0, 1, uintptr(unsafe.Pointer(&src)))
 	vcall(c.vctx, vctxSetStreamDest, uintptr(c.vp), 0, 1, uintptr(unsafe.Pointer(&dst)))
 	vcall(c.vctx, vctxSetStreamAuto, uintptr(c.vp), 0, 0)
+	if c.pq {
+		return c.setPQColorSpaces()
+	}
 	return nil
 }
 
@@ -790,7 +807,7 @@ func (c *capture) acquire(wait time.Duration) (bool, error) {
 		}
 		dst := c.copyTex
 		switch {
-		case c.hdrOn:
+		case c.shaded():
 			dst = c.hdr.srcTex
 		case !c.gpu:
 			dst = c.staging
@@ -858,7 +875,7 @@ func (c *capture) emit(key bool, captured time.Time) (time.Duration, error) {
 
 // convert 把最新画面转换为 NV12 写进 c.clean。
 func (c *capture) convert() error {
-	if c.hdrOn {
+	if c.shaded() {
 		c.toneMap(c.display)
 		if !c.gpu {
 			vcall(c.ctx, ctxCopyResource, uintptr(c.staging), uintptr(c.copyTex))
@@ -882,18 +899,18 @@ func (c *capture) convert() error {
 	return nil
 }
 
-// readStaging 把 NV12 暂存纹理回读进 c.clean。
+// readStaging 把 NV12（HDR 码流是 P010）暂存纹理回读进 c.clean。
 func (c *capture) readStaging() error {
 	var m mappedSubresource
 	if err := check("Map", vcall(c.ctx, ctxMap, uintptr(c.staging), 0, d3d11MapRead, 0, uintptr(unsafe.Pointer(&m)))); err != nil {
 		return err
 	}
 	defer vcall(c.ctx, ctxUnmap, uintptr(c.staging), 0)
-	pitch := int(m.RowPitch)
-	// NV12 的 UV 平面紧跟在 Y 平面（RowPitch × 高度）之后。
+	pitch, row := int(m.RowPitch), c.ow*c.sampleBytes()
+	// UV 平面紧跟在 Y 平面（RowPitch × 高度）之后。
 	src := unsafe.Slice((*byte)(cPtr(m.Data)), pitch*c.oh*3/2)
 	for y := range c.oh * 3 / 2 {
-		copy(c.clean[y*c.ow:(y+1)*c.ow], src[y*pitch:])
+		copy(c.clean[y*row:(y+1)*row], src[y*pitch:])
 	}
 	return nil
 }

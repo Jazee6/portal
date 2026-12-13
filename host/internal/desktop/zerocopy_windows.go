@@ -119,8 +119,8 @@ func (c *capture) freeSlot() (*zcSlot, error) {
 	}
 	s := &zcSlot{}
 	var err error
-	if s.tex, err = c.texture(c.ow, c.oh, dxgiFormatNV12, d3d11UsageDefault, d3d11BindRenderTarget|d3d11BindShaderResource, 0); err != nil {
-		if s.tex, err = c.texture(c.ow, c.oh, dxgiFormatNV12, d3d11UsageDefault, d3d11BindRenderTarget, 0); err != nil {
+	if s.tex, err = c.texture(c.ow, c.oh, c.outFormat(), d3d11UsageDefault, d3d11BindRenderTarget|d3d11BindShaderResource, 0); err != nil {
+		if s.tex, err = c.texture(c.ow, c.oh, c.outFormat(), d3d11UsageDefault, d3d11BindRenderTarget, 0); err != nil {
 			return nil, err
 		}
 	}
@@ -148,7 +148,7 @@ func (c *capture) teardownZeroCopy() {
 
 // emitGPU 把最新画面经视频处理器转进一张空闲纹理，直接送进编码器。画面静止时（关键帧请求）同样从 copyTex 重新转换。
 func (c *capture) emitGPU(key bool, captured time.Time) error {
-	if c.dirty && c.hdrOn {
+	if c.dirty && c.shaded() {
 		c.toneMap(c.display)
 	}
 	s, err := c.freeSlot()
