@@ -79,7 +79,10 @@ type Hello struct {
 	// X25519 临时公钥，32 字节。
 	PublicKey []byte `protobuf:"bytes,4,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
 	// 续连时携带接纳时拿到的 resumeToken。
-	ResumeToken   []byte `protobuf:"bytes,5,opt,name=resume_token,json=resumeToken,proto3" json:"resume_token,omitempty"`
+	ResumeToken []byte `protobuf:"bytes,5,opt,name=resume_token,json=resumeToken,proto3" json:"resume_token,omitempty"`
+	// Controller 能处理第二个视频段（4:4:4 的色度辅助码流，见 protocol.md §7 4:4:4）：按 mid 认出主视频轨，
+	// 不把后到的辅助轨当成画面。为真时 Host 在 offer 中多带一个 sendonly 的视频段；旧版网页不发送，Host 也就不加。
+	AuxVideo      bool `protobuf:"varint,6,opt,name=aux_video,json=auxVideo,proto3" json:"aux_video,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -147,6 +150,13 @@ func (x *Hello) GetResumeToken() []byte {
 		return x.ResumeToken
 	}
 	return nil
+}
+
+func (x *Hello) GetAuxVideo() bool {
+	if x != nil {
+		return x.AuxVideo
+	}
+	return false
 }
 
 // Host → Controller。
@@ -1146,7 +1156,7 @@ var File_portal_v1_signal_proto protoreflect.FileDescriptor
 
 const file_portal_v1_signal_proto_rawDesc = "" +
 	"\n" +
-	"\x16portal/v1/signal.proto\x12\tportal.v1\x1a\x16portal/v1/common.proto\"\xc5\x01\n" +
+	"\x16portal/v1/signal.proto\x12\tportal.v1\x1a\x16portal/v1/common.proto\"\xe2\x01\n" +
 	"\x05Hello\x126\n" +
 	"\bprotocol\x18\x01 \x01(\v2\x1a.portal.v1.ProtocolVersionR\bprotocol\x12\x1f\n" +
 	"\vweb_version\x18\x02 \x01(\tR\n" +
@@ -1154,7 +1164,8 @@ const file_portal_v1_signal_proto_rawDesc = "" +
 	"\fdisplay_name\x18\x03 \x01(\tR\vdisplayName\x12\x1d\n" +
 	"\n" +
 	"public_key\x18\x04 \x01(\fR\tpublicKey\x12!\n" +
-	"\fresume_token\x18\x05 \x01(\fR\vresumeToken\"p\n" +
+	"\fresume_token\x18\x05 \x01(\fR\vresumeToken\x12\x1b\n" +
+	"\taux_video\x18\x06 \x01(\bR\bauxVideo\"p\n" +
 	"\n" +
 	"HelloReply\x12'\n" +
 	"\x03ack\x18\x01 \x01(\v2\x13.portal.v1.HelloAckH\x00R\x03ack\x120\n" +

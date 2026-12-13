@@ -15,6 +15,9 @@ message Hello {
   bytes public_key = 4;
   // 续连时携带接纳时拿到的 resumeToken。
   bytes resume_token = 5;
+  // Controller 能处理第二个视频段（4:4:4 的色度辅助码流，见 protocol.md §7 4:4:4）：按 mid 认出主视频轨，
+  // 不把后到的辅助轨当成画面。为真时 Host 在 offer 中多带一个 sendonly 的视频段；旧版网页不发送，Host 也就不加。
+  bool aux_video = 6;
 }
 
 // Host → Controller。

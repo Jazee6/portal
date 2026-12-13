@@ -1995,11 +1995,14 @@ func (x *QualityChanged) GetQuality() Quality {
 
 // 编码侧单项。
 type StreamSettings struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	FrameRateCap  FrameRateCap           `protobuf:"varint,1,opt,name=frame_rate_cap,json=frameRateCap,proto3,enum=portal.v1.FrameRateCap" json:"frame_rate_cap,omitempty"`
-	EncodeBuffer  EncodeBuffer           `protobuf:"varint,2,opt,name=encode_buffer,json=encodeBuffer,proto3,enum=portal.v1.EncodeBuffer" json:"encode_buffer,omitempty"`
-	BitRateCap    BitRateCap             `protobuf:"varint,3,opt,name=bit_rate_cap,json=bitRateCap,proto3,enum=portal.v1.BitRateCap" json:"bit_rate_cap,omitempty"`
-	Degradation   Degradation            `protobuf:"varint,4,opt,name=degradation,proto3,enum=portal.v1.Degradation" json:"degradation,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	FrameRateCap FrameRateCap           `protobuf:"varint,1,opt,name=frame_rate_cap,json=frameRateCap,proto3,enum=portal.v1.FrameRateCap" json:"frame_rate_cap,omitempty"`
+	EncodeBuffer EncodeBuffer           `protobuf:"varint,2,opt,name=encode_buffer,json=encodeBuffer,proto3,enum=portal.v1.EncodeBuffer" json:"encode_buffer,omitempty"`
+	BitRateCap   BitRateCap             `protobuf:"varint,3,opt,name=bit_rate_cap,json=bitRateCap,proto3,enum=portal.v1.BitRateCap" json:"bit_rate_cap,omitempty"`
+	Degradation  Degradation            `protobuf:"varint,4,opt,name=degradation,proto3,enum=portal.v1.Degradation" json:"degradation,omitempty"`
+	// 4:4:4 色度补清（只用于 SDR）：画面静止、主码流补清结束后，另编一路色度辅助码流，发给走接收路径 B 的观看者，
+	// 由网页拼回 4:4:4（见 protocol.md §7 4:4:4）。
+	Chroma444     bool `protobuf:"varint,5,opt,name=chroma444,proto3" json:"chroma444,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2062,6 +2065,13 @@ func (x *StreamSettings) GetDegradation() Degradation {
 	return Degradation_DEGRADATION_UNSPECIFIED
 }
 
+func (x *StreamSettings) GetChroma444() bool {
+	if x != nil {
+		return x.Chroma444
+	}
+	return false
+}
+
 // 修改编码侧单项（仅 Driver）。有变化时正在采集的显示器重新开始采集，结果以 StreamSettingsChanged 告知所有 Controller。
 type SetStreamSettings struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -2116,7 +2126,9 @@ type StreamSettingsChanged struct {
 	WebcodecsReceive bool `protobuf:"varint,2,opt,name=webcodecs_receive,json=webcodecsReceive,proto3" json:"webcodecs_receive,omitempty"`
 	// Host 支持高画质的单项（ENCODE_BUFFER_HALF_SECOND、bit_rate_cap、degradation）。为假时网页不提供高画质模式，
 	// 面板里也不显示这些取值：旧版 Host 对未知的编码缓冲返回 INVALID_ARGUMENT，并忽略后两个字段。
-	HighQuality   bool `protobuf:"varint,3,opt,name=high_quality,json=highQuality,proto3" json:"high_quality,omitempty"`
+	HighQuality bool `protobuf:"varint,3,opt,name=high_quality,json=highQuality,proto3" json:"high_quality,omitempty"`
+	// Host 支持 StreamSettings.chroma444（目前只有 Windows）。为假时网页不显示这一项，高画质模式也不开它。
+	Chroma444     bool `protobuf:"varint,4,opt,name=chroma444,proto3" json:"chroma444,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2168,6 +2180,13 @@ func (x *StreamSettingsChanged) GetWebcodecsReceive() bool {
 func (x *StreamSettingsChanged) GetHighQuality() bool {
 	if x != nil {
 		return x.HighQuality
+	}
+	return false
+}
+
+func (x *StreamSettingsChanged) GetChroma444() bool {
+	if x != nil {
+		return x.Chroma444
 	}
 	return false
 }
@@ -2703,19 +2722,21 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"SetQuality\x12,\n" +
 	"\aquality\x18\x01 \x01(\x0e2\x12.portal.v1.QualityR\aquality\">\n" +
 	"\x0eQualityChanged\x12,\n" +
-	"\aquality\x18\x01 \x01(\x0e2\x12.portal.v1.QualityR\aquality\"\x80\x02\n" +
+	"\aquality\x18\x01 \x01(\x0e2\x12.portal.v1.QualityR\aquality\"\x9e\x02\n" +
 	"\x0eStreamSettings\x12=\n" +
 	"\x0eframe_rate_cap\x18\x01 \x01(\x0e2\x17.portal.v1.FrameRateCapR\fframeRateCap\x12<\n" +
 	"\rencode_buffer\x18\x02 \x01(\x0e2\x17.portal.v1.EncodeBufferR\fencodeBuffer\x127\n" +
 	"\fbit_rate_cap\x18\x03 \x01(\x0e2\x15.portal.v1.BitRateCapR\n" +
 	"bitRateCap\x128\n" +
-	"\vdegradation\x18\x04 \x01(\x0e2\x16.portal.v1.DegradationR\vdegradation\"J\n" +
+	"\vdegradation\x18\x04 \x01(\x0e2\x16.portal.v1.DegradationR\vdegradation\x12\x1c\n" +
+	"\tchroma444\x18\x05 \x01(\bR\tchroma444\"J\n" +
 	"\x11SetStreamSettings\x125\n" +
-	"\bsettings\x18\x01 \x01(\v2\x19.portal.v1.StreamSettingsR\bsettings\"\x9e\x01\n" +
+	"\bsettings\x18\x01 \x01(\v2\x19.portal.v1.StreamSettingsR\bsettings\"\xbc\x01\n" +
 	"\x15StreamSettingsChanged\x125\n" +
 	"\bsettings\x18\x01 \x01(\v2\x19.portal.v1.StreamSettingsR\bsettings\x12+\n" +
 	"\x11webcodecs_receive\x18\x02 \x01(\bR\x10webcodecsReceive\x12!\n" +
-	"\fhigh_quality\x18\x03 \x01(\bR\vhighQuality\"l\n" +
+	"\fhigh_quality\x18\x03 \x01(\bR\vhighQuality\x12\x1c\n" +
+	"\tchroma444\x18\x04 \x01(\bR\tchroma444\"l\n" +
 	"\x11SetReceiveOptions\x129\n" +
 	"\x19low_latency_jitter_buffer\x18\x01 \x01(\bR\x16lowLatencyJitterBuffer\x12\x1c\n" +
 	"\twebcodecs\x18\x02 \x01(\bR\twebcodecs\"\x11\n" +

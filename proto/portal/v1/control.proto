@@ -241,6 +241,9 @@ message StreamSettings {
   EncodeBuffer encode_buffer = 2;
   BitRateCap bit_rate_cap = 3;
   Degradation degradation = 4;
+  // 4:4:4 色度补清（只用于 SDR）：画面静止、主码流补清结束后，另编一路色度辅助码流，发给走接收路径 B 的观看者，
+  // 由网页拼回 4:4:4（见 protocol.md §7 4:4:4）。
+  bool chroma444 = 5;
 }
 
 // 修改编码侧单项（仅 Driver）。有变化时正在采集的显示器重新开始采集，结果以 StreamSettingsChanged 告知所有 Controller。
@@ -257,6 +260,8 @@ message StreamSettingsChanged {
   // Host 支持高画质的单项（ENCODE_BUFFER_HALF_SECOND、bit_rate_cap、degradation）。为假时网页不提供高画质模式，
   // 面板里也不显示这些取值：旧版 Host 对未知的编码缓冲返回 INVALID_ARGUMENT，并忽略后两个字段。
   bool high_quality = 3;
+  // Host 支持 StreamSettings.chroma444（目前只有 Windows）。为假时网页不显示这一项，高画质模式也不开它。
+  bool chroma444 = 4;
 }
 
 // 本 Controller 的接收侧单项（View 与 Full 均可）。只对当前 P2P 连接有效，每次连通后重新发送；没有发送过按默认处理。
