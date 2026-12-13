@@ -16,6 +16,34 @@ const AV1_QUERY: MediaDecodingConfiguration = {
   },
 };
 
+// HEVC Main10：webrtc 类型的查询不认 transferFunction 与 colorGamut（Chrome 159 报配置无效），
+// 所以另用 media-source 类型确认能硬件解码 Main10 PQ。
+const HEVC_QUERIES: MediaDecodingConfiguration[] = [
+  { type: "webrtc", video: { ...AV1_QUERY.video!, contentType: "video/H265" } },
+  {
+    type: "media-source",
+    video: {
+      ...AV1_QUERY.video!,
+      contentType: 'video/mp4; codecs="hvc1.2.4.L153.B0"',
+      transferFunction: "pq",
+      colorGamut: "rec2020",
+    },
+  },
+];
+
+// 能否硬件解码 HEVC Main10 PQ（HDR，见 ADR-0010）：几个查询的 supported 与 powerEfficient 都为真才算。
+export async function hevcHdrSupported(
+  mc: MediaCapabilities | undefined = globalThis.navigator?.mediaCapabilities,
+): Promise<boolean> {
+  if (!mc?.decodingInfo) return false;
+  try {
+    const rs = await Promise.all(HEVC_QUERIES.map((q) => mc.decodingInfo(q)));
+    return rs.every((r) => r.supported && r.powerEfficient);
+  } catch {
+    return false;
+  }
+}
+
 // 能否硬件解码 AV1：supported 与 powerEfficient 都为真才算。查询不到时按不支持处理。
 export async function av1Supported(
   mc: MediaCapabilities | undefined = globalThis.navigator?.mediaCapabilities,
@@ -33,8 +61,13 @@ export async function av1Supported(
 export function reportedCodecs(
   preference: CodecPreference,
   av1: boolean,
+  hevc: boolean,
 ): VideoCodec[] {
-  return preference === "auto" && av1 ? [VideoCodec.AV1] : [];
+  if (preference !== "auto") return [];
+  const out: VideoCodec[] = [];
+  if (av1) out.push(VideoCodec.AV1);
+  if (hevc) out.push(VideoCodec.H265_MAIN10);
+  return out;
 }
 
 // 正在接收的视频编码（MIME 类型，如 "video/AV1"），没有视频时为 null。
@@ -61,5 +94,12 @@ export function inboundVideoCodec(
 // 编码的显示名称。
 export function codecLabel(mime: string): string {
   const name = mime.replace(/^video\//i, "");
-  return name.toUpperCase() === "H264" ? "H.264" : name.toUpperCase();
+  switch (name.toUpperCase()) {
+    case "H264":
+      return "H.264";
+    case "H265":
+      return "HEVC";
+    default:
+      return name.toUpperCase();
+  }
 }

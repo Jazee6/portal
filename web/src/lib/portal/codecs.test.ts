@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   av1Supported,
   codecLabel,
+  hevcHdrSupported,
   inboundVideoCodec,
   reportedCodecs,
 } from "./codecs";
@@ -42,10 +43,75 @@ describe("av1Supported", () => {
 });
 
 describe("reportedCodecs", () => {
-  it("自动且能硬件解码时上报 AV1", () => {
-    expect(reportedCodecs("auto", true)).toEqual([VideoCodec.AV1]);
-    expect(reportedCodecs("auto", false)).toEqual([]);
-    expect(reportedCodecs("h264", true)).toEqual([]);
+  it("自动且能硬件解码时上报 AV1 与 HEVC Main10", () => {
+    expect(reportedCodecs("auto", true, false)).toEqual([VideoCodec.AV1]);
+    expect(reportedCodecs("auto", false, false)).toEqual([]);
+    expect(reportedCodecs("auto", true, true)).toEqual([
+      VideoCodec.AV1,
+      VideoCodec.H265_MAIN10,
+    ]);
+    expect(reportedCodecs("auto", false, true)).toEqual([
+      VideoCodec.H265_MAIN10,
+    ]);
+    expect(reportedCodecs("h264", true, true)).toEqual([]);
+  });
+});
+
+const hevcCaps = (
+  answer: (
+    c: MediaDecodingConfiguration,
+  ) => Partial<MediaCapabilitiesDecodingInfo>,
+) =>
+  ({
+    decodingInfo: async (c: MediaDecodingConfiguration) =>
+      answer(c) as MediaCapabilitiesDecodingInfo,
+  }) as unknown as MediaCapabilities;
+describe("hevcHdrSupported", () => {
+  const yes = { supported: true, powerEfficient: true };
+  it("WebRTC 能收 H265，且能硬件解码 Main10 PQ 才算", async () => {
+    const seen: MediaDecodingConfiguration[] = [];
+    expect(await hevcHdrSupported(hevcCaps((c) => (seen.push(c), yes)))).toBe(
+      true,
+    );
+    expect(seen).toContainEqual(
+      expect.objectContaining({
+        type: "webrtc",
+        video: expect.objectContaining({ contentType: "video/H265" }),
+      }),
+    );
+    expect(seen).toContainEqual(
+      expect.objectContaining({
+        type: "media-source",
+        video: expect.objectContaining({
+          transferFunction: "pq",
+          colorGamut: "rec2020",
+        }),
+      }),
+    );
+    // 只能软件解码 Main10 PQ（或不支持）时不算。
+    expect(
+      await hevcHdrSupported(
+        hevcCaps((c) =>
+          c.type === "media-source"
+            ? { supported: true, powerEfficient: false }
+            : yes,
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      await hevcHdrSupported(
+        hevcCaps((c) => (c.type === "webrtc" ? { supported: false } : yes)),
+      ),
+    ).toBe(false);
+  });
+  it("查询报错（如 Firefox 不认识的配置）时按不支持处理", async () => {
+    const bad = {
+      decodingInfo: async () => {
+        throw new TypeError("invalid");
+      },
+    } as unknown as MediaCapabilities;
+    expect(await hevcHdrSupported(bad)).toBe(false);
+    expect(await hevcHdrSupported(undefined)).toBe(false);
   });
 });
 
@@ -80,5 +146,6 @@ describe("codecLabel", () => {
   it("显示名称", () => {
     expect(codecLabel("video/H264")).toBe("H.264");
     expect(codecLabel("video/AV1")).toBe("AV1");
+    expect(codecLabel("video/H265")).toBe("HEVC");
   });
 });

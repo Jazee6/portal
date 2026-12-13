@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AV1_CODEC,
   DecodeGate,
+  HEVC_CODEC,
   decoderCodec,
   h264Codec,
   RtpClock,
@@ -106,6 +107,7 @@ describe("h264Codec", () => {
 
   it("maps MIME types to codec strings", () => {
     expect(decoderCodec("video/av1", new Uint8Array())).toBe(AV1_CODEC);
+    expect(decoderCodec("video/h265", new Uint8Array())).toBe(HEVC_CODEC);
     expect(decoderCodec("video/vp8", new Uint8Array())).toBeNull();
   });
 });

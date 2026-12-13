@@ -1838,6 +1838,7 @@ function QualityControls({
           webcodecs={webcodecs}
           highQuality={highQuality}
           chroma444={caps.chroma444}
+          hdr={caps.hdr}
         />
       )}
     </>

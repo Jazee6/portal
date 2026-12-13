@@ -61,6 +61,7 @@ describe("模式反推", () => {
       bitRateCap: BitRateCap.DOUBLE,
       degradation: Degradation.KEEP_RESOLUTION,
       chroma444: false,
+      hdr: false,
     });
     expect(pushed).toEqual(highQuality);
     expect(
@@ -76,15 +77,14 @@ describe("模式反推", () => {
     ).toBe(null);
   });
   it("高画质在 Host 支持时开 4:4:4，能走接收路径 B 时接收侧也改走 B", () => {
-    const hostOnly = { chroma444: true, webcodecs: false };
-    const both = { chroma444: true, webcodecs: true };
+    const hostOnly = { ...NO_CAPS, chroma444: true };
+    const both = { ...NO_CAPS, chroma444: true, webcodecs: true };
     expect(presetEncode("highQuality", hostOnly).chroma444).toBe(true);
     expect(presetEncode("balanced", both).chroma444).toBe(false);
     expect(presetReceive("highQuality", hostOnly).webcodecs).toBe(false);
     expect(presetReceive("highQuality", both).webcodecs).toBe(true);
     expect(
-      presetReceive("highQuality", { chroma444: false, webcodecs: true })
-        .webcodecs,
+      presetReceive("highQuality", { ...NO_CAPS, webcodecs: true }).webcodecs,
     ).toBe(false);
     const hq = presetEncode("highQuality", both);
     expect(encodeMode(hq, both)).toBe("highQuality");
@@ -97,6 +97,27 @@ describe("模式反推", () => {
     expect(
       displayMode(hq, { lowLatencyJitter: false, webcodecs: false }, both),
     ).toBe("custom");
+  });
+  it("高画质在 Host 支持时开 HDR；本机能显示 HDR 时接收侧以 HDR 为准，仍用 <video>", () => {
+    const all = { chroma444: true, webcodecs: true, hdr: true, hdrView: false };
+    const hq = presetEncode("highQuality", all);
+    expect(hq.hdr).toBe(true);
+    expect(hq.chroma444).toBe(true);
+    expect(presetEncode("highQuality", NO_CAPS).hdr).toBe(false);
+    expect(presetEncode("lowLatency", all).hdr).toBe(false);
+    // SDR 屏幕：照样走路径 B 拼 4:4:4（Host 显示器是 HDR 时由浏览器映射成 SDR）。
+    expect(presetReceive("highQuality", all).webcodecs).toBe(true);
+    const hdrView = { ...all, hdrView: true };
+    expect(presetReceive("highQuality", hdrView).webcodecs).toBe(false);
+    // Host 不支持 HDR 时本机能不能显示都一样。
+    expect(
+      presetReceive("highQuality", { ...hdrView, hdr: false }).webcodecs,
+    ).toBe(true);
+    expect(
+      displayMode(hq, { lowLatencyJitter: false, webcodecs: false }, hdrView),
+    ).toBe("highQuality");
+    // Host 支持 HDR 时，没开它的高画质单项是自定义。
+    expect(encodeMode({ ...hq, hdr: false }, all)).toBe(null);
   });
   it("Host 不支持时不提供高画质", () => {
     expect(streamModes(false)).toEqual(["balanced", "lowLatency"]);
@@ -133,6 +154,7 @@ function fakeClient() {
     webcodecsReceive = false,
     hqHost = false,
     chroma444Host = false,
+    hdrHost = false,
   ) => {
     for (const f of control)
       f({
@@ -146,6 +168,7 @@ function fakeClient() {
                 webcodecsReceive,
                 highQuality: hqHost,
                 chroma444: chroma444Host,
+                hdr: hdrHost,
               },
             },
           },
@@ -240,6 +263,27 @@ describe("4:4:4", () => {
     push(hq, true, true, true);
     expect(d.getSnapshot().receive.webcodecs).toBe(false);
     expect(d.getSnapshot().receiveCustom).toBe(false);
+  });
+});
+
+describe("HDR", () => {
+  it("Host 支持时高画质打开 HDR，并上报能否接收 HEVC Main10", async () => {
+    const { client, push, requests } = fakeClient();
+    const d = new Desktop(client);
+    push(balanced, true, true, false, true);
+    expect(d.getSnapshot().hdrHost).toBe(true);
+    await d.setMode("highQuality");
+    const sent = requests.filter((r) => r.case === "setStreamSettings");
+    const hq = { ...highQuality, hdr: true };
+    expect(sent.at(-1)?.value.settings).toEqual(hq);
+    push(hq, true, true, false, true);
+    expect(d.getSnapshot().receiveCustom).toBe(false);
+    // 测试环境查不到 HEVC 硬件解码：上报的编码里没有 H265_MAIN10。
+    await new Promise((r) => setTimeout(r, 0));
+    const codecs = requests.filter((r) => r.case === "setVideoCodecs");
+    expect(codecs.length).toBeGreaterThan(0);
+    expect(codecs.at(-1)?.value.codecs).toEqual([]);
+    expect(d.getSnapshot().hevc).toBe(false);
   });
 });
 

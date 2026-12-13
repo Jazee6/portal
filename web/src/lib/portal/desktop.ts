@@ -7,7 +7,12 @@ import {
   Quality,
 } from "@portal/proto/control";
 import type { PortalClient } from "./client";
-import { av1Supported, type CodecPreference, reportedCodecs } from "./codecs";
+import {
+  av1Supported,
+  type CodecPreference,
+  hevcHdrSupported,
+  reportedCodecs,
+} from "./codecs";
 import {
   DEFAULT_RECEIVE,
   type EncodeSettings,
@@ -47,6 +52,10 @@ export interface DesktopSnapshot {
   codecPreference: CodecPreference;
   // 能否硬件解码 AV1；查询完成之前为 null。
   av1: boolean | null;
+  // 能否硬件解码 HEVC Main10 PQ（HDR）；查询完成之前为 null。
+  hevc: boolean | null;
+  // 屏幕能显示 HDR（dynamic-range: high）。
+  hdrScreen: boolean;
   // 正在接收的编码（MIME 类型），没有在看时为 null。
   codec: string | null;
   // 编码侧单项（模式），所有显示器共用，只有 Driver 能改；Host 没有推送过（旧版）时为 null，不显示模式。
@@ -62,6 +71,8 @@ export interface DesktopSnapshot {
   highQualityHost: boolean;
   // Host 支持 4:4:4 色度补清（目前只有 Windows）；为假时面板不显示这一项，高画质也不开它。
   chroma444Host: boolean;
+  // Host 支持 HDR（有 HEVC Main10 硬件编码器）；为假时面板不显示这一项，高画质也不开它。
+  hdrHost: boolean;
 }
 
 // presetCaps 是预设里取决于两端能力的部分（见 PresetCaps）。
@@ -69,6 +80,8 @@ export function presetCaps(s: DesktopSnapshot): PresetCaps {
   return {
     chroma444: s.chroma444Host,
     webcodecs: s.webcodecs === true && s.webcodecsHost,
+    hdr: s.hdrHost,
+    hdrView: s.hevc === true && s.hdrScreen,
   };
 }
 
@@ -91,6 +104,8 @@ export class Desktop {
     quality: Quality.AUTO,
     codecPreference: "auto",
     av1: null,
+    hevc: null,
+    hdrScreen: hdrMedia()?.matches ?? false,
     codec: null,
     stream: null,
     receive: DEFAULT_RECEIVE,
@@ -99,6 +114,7 @@ export class Desktop {
     webcodecsHost: false,
     highQualityHost: false,
     chroma444Host: false,
+    hdrHost: false,
   };
   private listeners = new Set<() => void>();
   private requestListeners = new Set<DriverRequestListener>();
@@ -109,12 +125,22 @@ export class Desktop {
   // 本次连通后的编码上报；WatchDisplay 要等它完成，Host 才能一开始就按正确的编码打开采集。
   private reported: Promise<void> = Promise.resolve();
   private readonly av1 = av1Supported();
+  private readonly hevc = hevcHdrSupported();
   private codecTimer: ReturnType<typeof setInterval> | undefined;
   private readonly rx: WebCodecsReceiver;
   private failListeners = new Set<() => void>();
 
   constructor(private readonly client: PortalClient) {
     void this.av1.then((av1) => this.patch({ av1 }));
+    // 能否显示 HDR 影响高画质的接收路径（见 PresetCaps）。
+    void this.hevc.then((hevc) => {
+      this.patch({ hevc });
+      this.followPreset();
+    });
+    hdrMedia()?.addEventListener("change", (e) => {
+      this.patch({ hdrScreen: e.matches });
+      this.followPreset();
+    });
     this.rx = webcodecsReceiver(client);
     void webcodecsSupported().then((ok) => {
       if (this.snapshot.webcodecs !== null) return;
@@ -148,6 +174,8 @@ export class Desktop {
           this.patch({ highQualityHost: e.value.highQuality });
         if (e.value.chroma444 !== this.snapshot.chroma444Host)
           this.patch({ chroma444Host: e.value.chroma444 });
+        if (e.value.hdr !== this.snapshot.hdrHost)
+          this.patch({ hdrHost: e.value.hdr });
         this.onStreamSettings(normalizeEncode(e.value.settings));
       }
     });
@@ -353,6 +381,7 @@ export class Desktop {
     const codecs = reportedCodecs(
       this.snapshot.codecPreference,
       await this.av1,
+      await this.hevc,
     );
     try {
       // 旧版 Host 不认识这个请求，返回错误，按只用 H.264 处理。
@@ -449,4 +478,9 @@ function lowJitterParts(): LowJitterParts {
     // 隐私模式等：按默认。
   }
   return pickLowJitterParts(v, navigator.userAgent);
+}
+
+// 屏幕是否能显示 HDR；没有 matchMedia（测试环境等）时为 undefined。
+function hdrMedia(): MediaQueryList | undefined {
+  return globalThis.matchMedia?.("(dynamic-range: high)");
 }

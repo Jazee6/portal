@@ -44,6 +44,7 @@ export function StreamSettingsDialog({
   webcodecs,
   highQuality,
   chroma444,
+  hdr,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -57,6 +58,8 @@ export function StreamSettingsDialog({
   highQuality: boolean;
   // Host 支持 4:4:4 色度补清。
   chroma444: boolean;
+  // Host 支持 HDR。
+  hdr: boolean;
 }) {
   const mobile = useIsMobile();
   const body = (
@@ -68,6 +71,7 @@ export function StreamSettingsDialog({
       webcodecs={webcodecs}
       highQuality={highQuality}
       chroma444={chroma444}
+      hdr={hdr}
       className={mobile ? "px-4 pb-6" : undefined}
     />
   );
@@ -103,6 +107,7 @@ function StreamSettingsForm({
   webcodecs,
   highQuality,
   chroma444,
+  hdr,
   className,
 }: {
   store: Desktop;
@@ -112,6 +117,7 @@ function StreamSettingsForm({
   webcodecs: boolean;
   highQuality: boolean;
   chroma444: boolean;
+  hdr: boolean;
   className?: string;
 }) {
   const [busy, setBusy] = useState(false);
@@ -197,6 +203,19 @@ function StreamSettingsForm({
           options={[
             ["off", m.desktop_chroma444_off()],
             ["on", m.desktop_chroma444_on()],
+          ]}
+        />
+      )}
+      {(hdr || stream.hdr) && (
+        <Choice
+          legend={m.desktop_hdr()}
+          description={canSet ? undefined : m.desktop_stream_driver_only()}
+          disabled={encodeOff}
+          value={stream.hdr ? "auto" : "off"}
+          onChange={(v) => void setEncode({ hdr: v === "auto" })}
+          options={[
+            ["off", m.desktop_hdr_off()],
+            ["auto", m.desktop_hdr_auto()],
           ]}
         />
       )}

@@ -31,24 +31,36 @@ export interface EncodeSettings {
   degradation: Degradation;
   // 4:4:4 色度补清：Host 给走接收路径 B 的观看者编色度辅助码流（只有 Windows Host 支持）。
   chroma444: boolean;
+  // HDR（自动）：Host 显示器是 HDR、所有观看者都能接收 HEVC Main10 时整路改用 HDR；生效时不编 4:4:4。
+  hdr: boolean;
 }
 
-// 预设里取决于两端能力的部分：高画质在 Host 支持 4:4:4 时打开它，本机还能走接收路径 B 时接收侧也改走 B（能拼 4:4:4）。
+// 预设里取决于两端能力的部分：高画质打开 Host 支持的 4:4:4 与 HDR；本机还能走接收路径 B 时接收侧也改走 B（能拼 4:4:4），
+// 但本机能显示 HDR、Host 也支持时仍用 <video>：路径 B 把 HDR 映射成 SDR，以 HDR 为准。
 export interface PresetCaps {
   // Host 支持 4:4:4（StreamSettingsChanged.chroma444）。
   chroma444: boolean;
   // 本浏览器与 Host 都支持接收路径 B。
   webcodecs: boolean;
+  // Host 支持 HDR（StreamSettingsChanged.hdr）。
+  hdr: boolean;
+  // 本机能显示 HDR：能硬件解码 HEVC Main10 PQ，屏幕也是 HDR。
+  hdrView: boolean;
 }
 
-export const NO_CAPS: PresetCaps = { chroma444: false, webcodecs: false };
+export const NO_CAPS: PresetCaps = {
+  chroma444: false,
+  webcodecs: false,
+  hdr: false,
+  hdrView: false,
+};
 
 // 接收侧单项（每个 Controller 自己）。
 export interface ReceiveSettings {
   // 低延迟抖动缓冲：jitterBufferTarget 设为 0，Host 加 playout-delay 扩展头。
   lowLatencyJitter: boolean;
   // 接收路径 B：自己解码（WebCodecs）并用 WebGPU 绘制；为假时是浏览器原生的 <video>（路径 A）。
-  // 浏览器与 Host 都支持时才能打开；高画质在能拼 4:4:4 时用它（见 PresetCaps）。
+  // 浏览器与 Host 都支持时才能打开；高画质在能拼 4:4:4、又不能显示 HDR 时用它（见 PresetCaps）。
   webcodecs: boolean;
 }
 
@@ -63,6 +75,7 @@ const PRESETS: Record<
       bitRateCap: BitRateCap.STANDARD,
       degradation: Degradation.STANDARD,
       chroma444: false,
+      hdr: false,
     },
     receive: { lowLatencyJitter: false, webcodecs: false },
   },
@@ -73,10 +86,11 @@ const PRESETS: Record<
       bitRateCap: BitRateCap.STANDARD,
       degradation: Degradation.STANDARD,
       chroma444: false,
+      hdr: false,
     },
     receive: { lowLatencyJitter: true, webcodecs: false },
   },
-  // 4:4:4 与接收路径 B 取决于两端能力（见 presetEncode、presetReceive）；HDR 还没有实现。
+  // 4:4:4、HDR 与接收路径 B 取决于两端能力（见 presetEncode、presetReceive）。
   highQuality: {
     encode: {
       frameRateCap: FrameRateCap.STANDARD,
@@ -84,6 +98,7 @@ const PRESETS: Record<
       bitRateCap: BitRateCap.DOUBLE,
       degradation: Degradation.KEEP_RESOLUTION,
       chroma444: false,
+      hdr: false,
     },
     receive: { lowLatencyJitter: false, webcodecs: false },
   },
@@ -96,8 +111,8 @@ export function presetEncode(
   caps: PresetCaps,
 ): EncodeSettings {
   const e = PRESETS[mode].encode;
-  return mode === "highQuality" && caps.chroma444
-    ? { ...e, chroma444: true }
+  return mode === "highQuality"
+    ? { ...e, chroma444: caps.chroma444, hdr: caps.hdr }
     : e;
 }
 
@@ -106,7 +121,10 @@ export function presetReceive(
   caps: PresetCaps,
 ): ReceiveSettings {
   const r = PRESETS[mode].receive;
-  return mode === "highQuality" && caps.chroma444 && caps.webcodecs
+  return mode === "highQuality" &&
+    caps.chroma444 &&
+    caps.webcodecs &&
+    !(caps.hdr && caps.hdrView)
     ? { ...r, webcodecs: true }
     : r;
 }
@@ -132,6 +150,7 @@ export function normalizeEncode(s: StreamSettings | undefined): EncodeSettings {
         ? Degradation.KEEP_RESOLUTION
         : Degradation.STANDARD,
     chroma444: s?.chroma444 === true,
+    hdr: s?.hdr === true,
   };
 }
 
@@ -141,7 +160,8 @@ function sameEncode(a: EncodeSettings, b: EncodeSettings): boolean {
     a.encodeBuffer === b.encodeBuffer &&
     a.bitRateCap === b.bitRateCap &&
     a.degradation === b.degradation &&
-    a.chroma444 === b.chroma444
+    a.chroma444 === b.chroma444 &&
+    a.hdr === b.hdr
   );
 }
 

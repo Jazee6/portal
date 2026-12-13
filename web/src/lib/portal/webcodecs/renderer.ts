@@ -1,6 +1,8 @@
 // 接收路径 B 的绘制：WebGPU importExternalTexture 把解码出的 VideoFrame 画满 canvas（YUV 转 RGB 由浏览器完成）。
 // canvas 的像素尺寸跟着帧走，页面上的缩放交给 CSS（object-contain），和 <video> 一样。
 // 有 4:4:4 色度辅助帧时（见 ./chroma.ts）改用 drawChroma：Y、U、V 三个全分辨率平面逐像素换算（BT.709 有限范围）。
+// HDR（PQ、HLG）帧先经 2D canvas 转一道：Chrome 159 的 importExternalTexture、copyExternalImageToTexture 与 createImageBitmap
+// 都没有按 PQ 曲线换算，画出来发灰；2D canvas 的 drawImage 会按浏览器的 HDR → SDR 映射画（2026-12-13 Apple M4 实测）。
 import type { ChromaPlanes, Plane } from "./chroma";
 
 const SHADER = `
@@ -58,6 +60,8 @@ export class GpuRenderer {
 
   // 4:4:4 的三个平面纹理，尺寸变化时重建。
   private planes: { w: number; h: number; tex: GPUTexture[] } | null = null;
+  // HDR 帧的中转画布（见文件开头）。
+  private sdr: OffscreenCanvasRenderingContext2D | null = null;
 
   // create 打开 GPU 设备；拿不到时抛错（调用方回落到 <video>）。onLost 在设备丢失时调用（主动 destroy 不算）。
   static async create(
@@ -119,13 +123,16 @@ export class GpuRenderer {
       this.canvas.width = w;
       this.canvas.height = h;
     }
+    const mapped = isHDR(frame) ? this.toSDR(frame) : null;
     const bind = this.device.createBindGroup({
       layout: this.pipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: this.sampler },
         {
           binding: 1,
-          resource: this.device.importExternalTexture({ source: frame }),
+          resource: this.device.importExternalTexture({
+            source: mapped ?? frame,
+          }),
         },
       ],
     });
@@ -145,7 +152,22 @@ export class GpuRenderer {
     pass.draw(3);
     pass.end();
     this.device.queue.submit([enc.finish()]);
+    mapped?.close();
     return resized;
+  }
+
+  // toSDR 用 2D canvas 把 HDR 帧映射成 SDR，返回新的 VideoFrame（调用方 close）。
+  private toSDR(frame: VideoFrame): VideoFrame {
+    const w = frame.displayWidth;
+    const h = frame.displayHeight;
+    let ctx = this.sdr;
+    if (!ctx || ctx.canvas.width !== w || ctx.canvas.height !== h) {
+      ctx = new OffscreenCanvas(w, h).getContext("2d", { alpha: false });
+      if (!ctx) throw new Error("no 2D canvas context");
+      this.sdr = ctx;
+    }
+    ctx.drawImage(frame, 0, 0);
+    return new VideoFrame(ctx.canvas, { timestamp: frame.timestamp });
   }
 
   // drawChroma 用全分辨率的 Y、U、V 画一帧 4:4:4（canvas 尺寸应已是 p.width×p.height，由之前画的主码流帧决定）。
@@ -208,6 +230,13 @@ export class GpuRenderer {
     this.context.unconfigure();
     this.device.destroy();
   }
+}
+
+// isHDR 报告帧是否为 HDR 传递函数（PQ 或 HLG）。
+export function isHDR(frame: VideoFrame): boolean {
+  // DOM lib 的 VideoTransferCharacteristics 里还没有 pq、hlg。
+  const t: string | null | undefined = frame.colorSpace?.transfer;
+  return t === "pq" || t === "hlg";
 }
 
 // webcodecsSupported 报告本浏览器能否走接收路径 B：RTCRtpScriptTransform、WebCodecs、WebGPU 与 importExternalTexture 都要有。

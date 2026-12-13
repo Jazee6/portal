@@ -115,6 +115,9 @@ function hex(b: number): string {
   return b.toString(16).padStart(2, "0");
 }
 
+// HEVC 固定为 Main10（HDR，见 ADR-0010）；码流带 VPS / SPS / PPS（Annex B），level 5.1 只是提示。
+export const HEVC_CODEC = "hev1.2.4.L153.B0";
+
 // decoderCodec 返回这一帧应该用的 codec 字符串；不支持的编码，或 H.264 关键帧里找不到 SPS 时为 null。
 export function decoderCodec(mime: string, key: Uint8Array): string | null {
   switch (mime) {
@@ -122,6 +125,8 @@ export function decoderCodec(mime: string, key: Uint8Array): string | null {
       return h264Codec(key);
     case "video/av1":
       return AV1_CODEC;
+    case "video/h265":
+      return HEVC_CODEC;
     default:
       return null;
   }
