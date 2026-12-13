@@ -1,4 +1,9 @@
-import { EncodeBuffer, FrameRateCap } from "@portal/proto/control";
+import {
+  BitRateCap,
+  Degradation,
+  EncodeBuffer,
+  FrameRateCap,
+} from "@portal/proto/control";
 import { useId, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -37,6 +42,7 @@ export function StreamSettingsDialog({
   receive,
   canSet,
   webcodecs,
+  highQuality,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -46,6 +52,8 @@ export function StreamSettingsDialog({
   canSet: boolean;
   // 接收路径 B 可选（浏览器与 Host 都支持）。
   webcodecs: boolean;
+  // Host 支持高画质的单项（约 0.5 秒的编码缓冲、码率上限、带宽不足时）。
+  highQuality: boolean;
 }) {
   const mobile = useIsMobile();
   const body = (
@@ -55,6 +63,7 @@ export function StreamSettingsDialog({
       receive={receive}
       canSet={canSet}
       webcodecs={webcodecs}
+      highQuality={highQuality}
       className={mobile ? "px-4 pb-6" : undefined}
     />
   );
@@ -88,6 +97,7 @@ function StreamSettingsForm({
   receive,
   canSet,
   webcodecs,
+  highQuality,
   className,
 }: {
   store: Desktop;
@@ -95,6 +105,7 @@ function StreamSettingsForm({
   receive: ReceiveSettings;
   canSet: boolean;
   webcodecs: boolean;
+  highQuality: boolean;
   className?: string;
 }) {
   const [busy, setBusy] = useState(false);
@@ -131,8 +142,45 @@ function StreamSettingsForm({
         options={[
           [String(EncodeBuffer.DEFAULT), m.desktop_encode_buffer_default()],
           [String(EncodeBuffer.ONE_FRAME), m.desktop_encode_buffer_one_frame()],
+          ...(highQuality
+            ? ([
+                [
+                  String(EncodeBuffer.HALF_SECOND),
+                  m.desktop_encode_buffer_half_second(),
+                ],
+              ] as [string, string][])
+            : []),
         ]}
       />
+      {highQuality && (
+        <Choice
+          legend={m.desktop_bit_rate_cap()}
+          description={canSet ? undefined : m.desktop_stream_driver_only()}
+          disabled={encodeOff}
+          value={String(stream.bitRateCap)}
+          onChange={(v) => void setEncode({ bitRateCap: Number(v) })}
+          options={[
+            [String(BitRateCap.STANDARD), m.desktop_bit_rate_standard()],
+            [String(BitRateCap.DOUBLE), m.desktop_bit_rate_double()],
+          ]}
+        />
+      )}
+      {highQuality && (
+        <Choice
+          legend={m.desktop_degradation()}
+          description={canSet ? undefined : m.desktop_stream_driver_only()}
+          disabled={encodeOff}
+          value={String(stream.degradation)}
+          onChange={(v) => void setEncode({ degradation: Number(v) })}
+          options={[
+            [String(Degradation.STANDARD), m.desktop_degradation_standard()],
+            [
+              String(Degradation.KEEP_RESOLUTION),
+              m.desktop_degradation_keep_resolution(),
+            ],
+          ]}
+        />
+      )}
       <Choice
         legend={m.desktop_jitter_buffer()}
         // 路径 B 截取的帧不经过浏览器的抖动缓冲，这一项不起作用。

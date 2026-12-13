@@ -66,7 +66,7 @@ import {
   displayMode,
   type EncodeSettings,
   type ReceiveSettings,
-  STREAM_MODES,
+  streamModes,
   type StreamMode,
 } from "@/lib/portal/stream-mode";
 import { latencyMeter } from "@/lib/portal/latency";
@@ -327,6 +327,7 @@ export function DesktopView() {
             stream={snap.stream}
             receive={snap.receive}
             webcodecs={snap.webcodecs === true && snap.webcodecsHost}
+            highQuality={snap.highQualityHost}
           />
           <ClipboardControls canSend={inputOn} />
           <DriverControls requested={snap.requested} />
@@ -1581,15 +1582,25 @@ function qualityDescription(q: Quality): string {
 }
 
 function modeName(mode: StreamMode): string {
-  return mode === "lowLatency"
-    ? m.desktop_mode_low_latency()
-    : m.desktop_mode_balanced();
+  switch (mode) {
+    case "balanced":
+      return m.desktop_mode_balanced();
+    case "lowLatency":
+      return m.desktop_mode_low_latency();
+    case "highQuality":
+      return m.desktop_mode_high_quality();
+  }
 }
 
 function modeDescription(mode: StreamMode): string {
-  return mode === "lowLatency"
-    ? m.desktop_mode_low_latency_description()
-    : m.desktop_mode_balanced_description();
+  switch (mode) {
+    case "balanced":
+      return m.desktop_mode_balanced_description();
+    case "lowLatency":
+      return m.desktop_mode_low_latency_description();
+    case "highQuality":
+      return m.desktop_mode_high_quality_description();
+  }
 }
 
 const CODEC_PREFERENCES: CodecPreference[] = ["auto", "h264"];
@@ -1617,6 +1628,7 @@ function QualityControls({
   stream,
   receive,
   webcodecs,
+  highQuality,
 }: {
   quality: Quality;
   codecPreference: CodecPreference;
@@ -1625,6 +1637,8 @@ function QualityControls({
   receive: ReceiveSettings;
   // 接收路径 B 可选（浏览器与 Host 都支持）。
   webcodecs: boolean;
+  // Host 支持高画质的单项。
+  highQuality: boolean;
 }) {
   const { client, state } = usePortal();
   const store = desktop(client);
@@ -1700,7 +1714,7 @@ function QualityControls({
                     if (v !== "custom") changeMode(v as StreamMode);
                   }}
                 >
-                  {STREAM_MODES.map((md) => (
+                  {streamModes(highQuality).map((md) => (
                     <DropdownMenuRadioItem
                       key={md}
                       value={md}
@@ -1757,6 +1771,7 @@ function QualityControls({
           receive={receive}
           canSet={canSet}
           webcodecs={webcodecs}
+          highQuality={highQuality}
         />
       )}
     </>

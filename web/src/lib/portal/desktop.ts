@@ -57,6 +57,8 @@ export interface DesktopSnapshot {
   // 接收路径 B 是否可用：浏览器支持（查询完成之前为 null；用起来失败后改为 false），并且 Host 推送了支持信号。
   webcodecs: boolean | null;
   webcodecsHost: boolean;
+  // Host 支持高画质的单项（编码缓冲约 0.5 秒、码率上限翻倍、不降分辨率）；为假时不提供高画质模式。
+  highQualityHost: boolean;
 }
 
 export type DriverRequestListener = (r: DriverRequested) => void;
@@ -84,6 +86,7 @@ export class Desktop {
     receiveCustom: false,
     webcodecs: null,
     webcodecsHost: false,
+    highQualityHost: false,
   };
   private listeners = new Set<() => void>();
   private requestListeners = new Set<DriverRequestListener>();
@@ -126,6 +129,8 @@ export class Desktop {
       } else if (e.case === "streamSettingsChanged") {
         if (e.value.webcodecsReceive !== this.snapshot.webcodecsHost)
           this.patch({ webcodecsHost: e.value.webcodecsReceive });
+        if (e.value.highQuality !== this.snapshot.highQualityHost)
+          this.patch({ highQualityHost: e.value.highQuality });
         this.onStreamSettings(normalizeEncode(e.value.settings));
       }
     });

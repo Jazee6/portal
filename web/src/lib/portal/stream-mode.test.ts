@@ -1,7 +1,9 @@
 import { Capability } from "@portal/proto/common";
 import {
+  BitRateCap,
   type ControlHostMessage,
   type ControlRequest,
+  Degradation,
   EncodeBuffer,
   FrameRateCap,
 } from "@portal/proto/control";
@@ -14,10 +16,12 @@ import {
   encodeMode,
   normalizeEncode,
   presetEncode,
+  streamModes,
 } from "./stream-mode";
 
 const balanced = presetEncode("balanced");
 const lowLatency = presetEncode("lowLatency");
+const highQuality = presetEncode("highQuality");
 
 describe("模式反推", () => {
   it("未指定按均衡处理", () => {
@@ -33,13 +37,31 @@ describe("模式反推", () => {
     ).toBe("custom");
     expect(
       displayMode(
-        {
-          frameRateCap: FrameRateCap.HIGH,
-          encodeBuffer: EncodeBuffer.DEFAULT,
-        },
+        { ...balanced, frameRateCap: FrameRateCap.HIGH },
         { lowLatencyJitter: false, webcodecs: false },
       ),
     ).toBe("custom");
+  });
+  it("高画质：约 0.5 秒的缓冲、码率翻倍、不降分辨率", () => {
+    const pushed = normalizeEncode({
+      $typeName: "portal.v1.StreamSettings",
+      frameRateCap: FrameRateCap.STANDARD,
+      encodeBuffer: EncodeBuffer.HALF_SECOND,
+      bitRateCap: BitRateCap.DOUBLE,
+      degradation: Degradation.KEEP_RESOLUTION,
+    });
+    expect(pushed).toEqual(highQuality);
+    expect(
+      displayMode(pushed, { lowLatencyJitter: false, webcodecs: false }),
+    ).toBe("highQuality");
+    // 只改一项就是自定义。
+    expect(
+      encodeMode({ ...highQuality, bitRateCap: BitRateCap.STANDARD }),
+    ).toBe(null);
+  });
+  it("Host 不支持时不提供高画质", () => {
+    expect(streamModes(false)).toEqual(["balanced", "lowLatency"]);
+    expect(streamModes(true)).toContain("highQuality");
   });
 });
 
@@ -66,7 +88,11 @@ function fakeClient() {
     getVideoReceiver: () => null,
     videoCodec: async () => null,
   } as unknown as PortalClient;
-  const push = (settings: typeof balanced, webcodecsReceive = false) => {
+  const push = (
+    settings: typeof balanced,
+    webcodecsReceive = false,
+    hqHost = false,
+  ) => {
     for (const f of control)
       f({
         message: {
@@ -74,7 +100,7 @@ function fakeClient() {
           value: {
             event: {
               case: "streamSettingsChanged",
-              value: { settings, webcodecsReceive },
+              value: { settings, webcodecsReceive, highQuality: hqHost },
             },
           },
         },
@@ -133,6 +159,24 @@ describe("Desktop 模式", () => {
     const sent = requests.filter((r) => r.case === "setStreamSettings");
     expect(sent.at(-1)?.value.settings).toEqual(lowLatency);
     expect(d.getSnapshot().receive.lowLatencyJitter).toBe(true);
+  });
+});
+
+describe("高画质", () => {
+  it("Host 推送支持信号；Driver 选高画质时把三个单项交给 Host", async () => {
+    const { client, push, requests } = fakeClient();
+    const d = new Desktop(client);
+    push(balanced);
+    expect(d.getSnapshot().highQualityHost).toBe(false);
+    push(balanced, false, true);
+    expect(d.getSnapshot().highQualityHost).toBe(true);
+    await d.setMode("highQuality");
+    const sent = requests.filter((r) => r.case === "setStreamSettings");
+    expect(sent.at(-1)?.value.settings).toEqual(highQuality);
+    expect(d.getSnapshot().receive).toEqual({
+      lowLatencyJitter: false,
+      webcodecs: false,
+    });
   });
 });
 

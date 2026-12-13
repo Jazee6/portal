@@ -1,19 +1,34 @@
 // 模式（StreamMode）：一组单项的预设（见 protocol.md §7 模式）。Host 只保存编码侧单项，模式名在这里按预设反推；
 // 接收侧单项每个 Controller 自己设定，只保存在内存中。
 import {
+  BitRateCap,
+  Degradation,
   EncodeBuffer,
   FrameRateCap,
   type StreamSettings,
 } from "@portal/proto/control";
 
-export type StreamMode = "balanced" | "lowLatency";
+export type StreamMode = "balanced" | "lowLatency" | "highQuality";
 
-export const STREAM_MODES: StreamMode[] = ["balanced", "lowLatency"];
+export const STREAM_MODES: StreamMode[] = [
+  "balanced",
+  "lowLatency",
+  "highQuality",
+];
+
+// 可选的模式：Host 不支持高画质的单项（StreamSettingsChanged.high_quality 为假，旧版 Host）时不提供高画质。
+export function streamModes(highQuality: boolean): StreamMode[] {
+  return highQuality
+    ? STREAM_MODES
+    : STREAM_MODES.filter((m) => m !== "highQuality");
+}
 
 // 编码侧单项（所有观看者共用，只有 Driver 能改）。
 export interface EncodeSettings {
   frameRateCap: FrameRateCap;
   encodeBuffer: EncodeBuffer;
+  bitRateCap: BitRateCap;
+  degradation: Degradation;
 }
 
 // 接收侧单项（每个 Controller 自己）。
@@ -33,6 +48,8 @@ const PRESETS: Record<
     encode: {
       frameRateCap: FrameRateCap.STANDARD,
       encodeBuffer: EncodeBuffer.DEFAULT,
+      bitRateCap: BitRateCap.STANDARD,
+      degradation: Degradation.STANDARD,
     },
     receive: { lowLatencyJitter: false, webcodecs: false },
   },
@@ -40,8 +57,20 @@ const PRESETS: Record<
     encode: {
       frameRateCap: FrameRateCap.HIGH,
       encodeBuffer: EncodeBuffer.ONE_FRAME,
+      bitRateCap: BitRateCap.STANDARD,
+      degradation: Degradation.STANDARD,
     },
     receive: { lowLatencyJitter: true, webcodecs: false },
+  },
+  // 4:4:4 与 HDR 还没有实现；接收侧暂时和均衡相同。
+  highQuality: {
+    encode: {
+      frameRateCap: FrameRateCap.STANDARD,
+      encodeBuffer: EncodeBuffer.HALF_SECOND,
+      bitRateCap: BitRateCap.DOUBLE,
+      degradation: Degradation.KEEP_RESOLUTION,
+    },
+    receive: { lowLatencyJitter: false, webcodecs: false },
   },
 };
 
@@ -63,14 +92,28 @@ export function normalizeEncode(s: StreamSettings | undefined): EncodeSettings {
         ? FrameRateCap.HIGH
         : FrameRateCap.STANDARD,
     encodeBuffer:
-      s?.encodeBuffer === EncodeBuffer.ONE_FRAME
-        ? EncodeBuffer.ONE_FRAME
+      s?.encodeBuffer === EncodeBuffer.ONE_FRAME ||
+      s?.encodeBuffer === EncodeBuffer.HALF_SECOND
+        ? s.encodeBuffer
         : EncodeBuffer.DEFAULT,
+    bitRateCap:
+      s?.bitRateCap === BitRateCap.DOUBLE
+        ? BitRateCap.DOUBLE
+        : BitRateCap.STANDARD,
+    degradation:
+      s?.degradation === Degradation.KEEP_RESOLUTION
+        ? Degradation.KEEP_RESOLUTION
+        : Degradation.STANDARD,
   };
 }
 
 function sameEncode(a: EncodeSettings, b: EncodeSettings): boolean {
-  return a.frameRateCap === b.frameRateCap && a.encodeBuffer === b.encodeBuffer;
+  return (
+    a.frameRateCap === b.frameRateCap &&
+    a.encodeBuffer === b.encodeBuffer &&
+    a.bitRateCap === b.bitRateCap &&
+    a.degradation === b.degradation
+  );
 }
 
 export function sameReceive(a: ReceiveSettings, b: ReceiveSettings): boolean {
