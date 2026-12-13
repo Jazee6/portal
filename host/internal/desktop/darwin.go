@@ -299,6 +299,8 @@ type macStream struct {
 	// 所以 macOS 上沿用编码器的默认缓冲。
 	fpsCap   int
 	lowDelay bool
+	// hdr：HEVC Main10、BT.2020 PQ（StreamConfig.Codec 为 CodecH265，见 hdr_darwin.go）。
+	hdr bool
 
 	mu       sync.Mutex
 	session  uintptr
@@ -327,7 +329,7 @@ type macStream struct {
 	cursor *cursorWatch
 }
 
-// Open 只编码 H.264：macOS 没有 AV1 编码器，macSource 不实现 AV1Source，cfg.Codec 总是 CodecH264。
+// Open 编码 H.264，或 HDR 时编码 HEVC Main10：macOS 没有 AV1 编码器，macSource 不实现 AV1Source，cfg.Codec 不会是 CodecAV1。
 func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Stream, error) {
 	var id uint32
 	if _, err := fmt.Sscan(displayID, &id); err != nil {
@@ -338,12 +340,18 @@ func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 	if w == 0 || h == 0 {
 		return nil, fmt.Errorf("desktop: display %q not found", displayID)
 	}
+	hdr := cfg.Codec == CodecH265
+	if hdr {
+		if err := loadHDR(); err != nil {
+			return nil, err
+		}
+	}
 	display, err := findSCDisplay(id)
 	if err != nil {
 		return nil, err
 	}
 	s := &macStream{out: out, start: time.Now(), forceKey: true, cursor: watchCursor(id, cfg.Cursor),
-		fpsCap: refreshCap(cmp.Or(cfg.FPS, maxFPS), refreshRate(id)), lowDelay: cfg.Buffer == BufferOneFrame}
+		fpsCap: refreshCap(cmp.Or(cfg.FPS, maxFPS), refreshRate(id)), lowDelay: cfg.Buffer == BufferOneFrame, hdr: hdr}
 	s.wantFPS.Store(int32(s.fpsCap))
 	s.refine = newRefiner(displayID, rate, s.fpsCap, s.lowDelay, s.refineTick)
 	streamsMu.Lock()
@@ -433,14 +441,27 @@ func (s *macStream) createEncoder(w, h, bitRate int) error {
 	var err error
 	withPool(func() {
 		spec := class("NSDictionary").Send(sel("dictionaryWithObject:forKey:"), objc.ID(kCFBooleanTrue), objc.ID(vtKeys["kVTVideoEncoderSpecification_EnableLowLatencyRateControl"]))
+		codec, profile := uint32(codecH264), vtKeys["profile"]
+		if s.hdr {
+			spec, codec, profile = hdrEncoderSpec(), codecHEVC, hdrKeys["kVTProfileLevel_HEVC_Main10_AutoLevel"]
+		}
 		var session uintptr
-		if st := vtCompressionSessionCreate(0, int32(w), int32(h), codecH264, uintptr(spec), 0, 0, vtCallback, s.refcon, &session); st != 0 {
+		if st := vtCompressionSessionCreate(0, int32(w), int32(h), codec, uintptr(spec), 0, 0, vtCallback, s.refcon, &session); st != 0 {
 			err = fmt.Errorf("desktop: VTCompressionSessionCreate: %d", st)
 			return
 		}
 		set := func(key string, v uintptr) { vtSessionSetProperty(session, vtKeys[key], v) }
 		set("kVTCompressionPropertyKey_RealTime", kCFBooleanTrue)
-		set("kVTCompressionPropertyKey_ProfileLevel", vtKeys["profile"])
+		if st := vtSessionSetProperty(session, vtKeys["kVTCompressionPropertyKey_ProfileLevel"], profile); st != 0 && s.hdr {
+			// 不接受 Main10：这台机器编不了 HDR。
+			vtCompressionSessionInvalidate(session)
+			cfRelease(session)
+			err = fmt.Errorf("desktop: HEVC Main10 profile: %d", st)
+			return
+		}
+		if s.hdr {
+			setHDRProperties(session)
+		}
 		set("kVTCompressionPropertyKey_AllowFrameReordering", kCFBooleanFalse)
 		set("kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration", uintptr(nsNumberInt(10)))
 		set("kVTCompressionPropertyKey_AverageBitRate", uintptr(nsNumberInt(bitRate)))
@@ -468,6 +489,9 @@ func (s *macStream) startCapture(display objc.ID, w, h int) error {
 		cfg.Send(sel("setWidth:"), uintptr(w))
 		cfg.Send(sel("setHeight:"), uintptr(h))
 		cfg.Send(sel("setPixelFormat:"), uint32(pixelFormat420v))
+		if s.hdr {
+			configureHDRCapture(cfg)
+		}
 		cfg.Send(sel("setShowsCursor:"), s.cursor == nil)
 		cfg.Send(sel("setQueueDepth:"), uintptr(5))
 		msgSendCMTime(cfg, sel("setMinimumFrameInterval:"), cmTime{Value: 1, Timescale: int32(s.fpsCap), Flags: cmTimeValid})
@@ -683,7 +707,7 @@ func onEncodedFrame(refcon, frameRefcon uintptr, status int32, info uint32, sb u
 	sub, ok := s.submitted[pts]
 	delete(s.submitted, pts)
 	s.tmu.Unlock()
-	if smp, ok2 := annexB(sb); ok2 {
+	if smp, ok2 := annexB(sb, s.hdr); ok2 {
 		smp.Encoded = time.Now()
 		if s.refine != nil {
 			s.refine.output(smp.Encoded, len(smp.Data))
@@ -695,8 +719,8 @@ func onEncodedFrame(refcon, frameRefcon uintptr, status int32, info uint32, sb u
 	}
 }
 
-// annexB 把 VideoToolbox 输出的 AVCC（4 字节长度前缀）转为 Annex B，关键帧前加 SPS / PPS。
-func annexB(sb uintptr) (Sample, bool) {
+// annexB 把 VideoToolbox 输出的 AVCC（4 字节长度前缀）转为 Annex B，关键帧前加 SPS / PPS（hevc 时为 VPS / SPS / PPS）。
+func annexB(sb uintptr, hevc bool) (Sample, bool) {
 	bb := cmSampleBufferGetDataBuffer(sb)
 	if bb == 0 {
 		return Sample{}, false
@@ -719,11 +743,15 @@ func annexB(sb uintptr) (Sample, bool) {
 	out := make([]byte, 0, len(avcc)+256)
 	if key {
 		fd := cmSampleBufferGetFormatDescription(sb)
+		paramSet := cmVideoFormatDescriptionGetH264ParameterSetAtIndex
+		if hevc {
+			paramSet = cmHEVCParameterSet
+		}
 		var ptr, size, count uintptr
 		var hdr int32
-		if cmVideoFormatDescriptionGetH264ParameterSetAtIndex(fd, 0, &ptr, &size, &count, &hdr) == 0 {
+		if paramSet(fd, 0, &ptr, &size, &count, &hdr) == 0 {
 			for i := uintptr(0); i < count; i++ {
-				if cmVideoFormatDescriptionGetH264ParameterSetAtIndex(fd, i, &ptr, &size, nil, nil) != 0 {
+				if paramSet(fd, i, &ptr, &size, nil, nil) != 0 {
 					break
 				}
 				out = append(out, startCode...)
