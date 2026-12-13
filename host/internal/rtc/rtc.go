@@ -94,7 +94,15 @@ var AV1 = webrtc.RTPCodecCapability{
 	RTCPFeedback: videoFeedback,
 }
 
-// NewAPI 返回协商 H.264 与 AV1 视频的 Pion API（含 NACK、RTCP 报告等默认 interceptor），不做带宽估计。
+// H265 是 HDR 时使用的编码：HEVC Main10（profile-id=2，见 ADR-0010）。fmtp 与 Chrome 的接收能力一致（level 6.0、Main tier、SRST），
+// Chrome 只在有硬件解码器时把它放进 answer。不注册 RTX。
+var H265 = webrtc.RTPCodecCapability{
+	MimeType: webrtc.MimeTypeH265, ClockRate: 90000,
+	SDPFmtpLine:  "level-id=180;profile-id=2;tier-flag=0;tx-mode=SRST",
+	RTCPFeedback: videoFeedback,
+}
+
+// NewAPI 返回协商 H.264、AV1 与 H265 视频的 Pion API（含 NACK、RTCP 报告等默认 interceptor），不做带宽估计。
 func NewAPI() (*webrtc.API, error) { return newAPI(nil, nil) }
 
 // newAPI 在 bwe 非 nil 时加上 GCC 发送端带宽估计与 TWCC 序号；估计器在创建 PeerConnection 时交给 bwe，
@@ -110,6 +118,7 @@ func newAPI(bwe *gccOptions, settings *webrtc.SettingEngine) (*webrtc.API, error
 		}, PayloadType: 102},
 		// H.264 排在前面：浏览器的 answer 不含 AV1 时照常可用。
 		{RTPCodecCapability: AV1, PayloadType: 45},
+		{RTPCodecCapability: H265, PayloadType: 49},
 	}
 	for _, c := range codecs {
 		if err := m.RegisterCodec(c, webrtc.RTPCodecTypeVideo); err != nil {
@@ -118,6 +127,10 @@ func newAPI(bwe *gccOptions, settings *webrtc.SettingEngine) (*webrtc.API, error
 	}
 	// 低延迟抖动缓冲（见 VideoTrack.SetLowDelay）：总是参与协商，按观看者开关。
 	if err := m.RegisterHeaderExtension(webrtc.RTPHeaderExtensionCapability{URI: PlayoutDelayURI}, webrtc.RTPCodecTypeVideo); err != nil {
+		return nil, err
+	}
+	// HDR 的色彩空间（见 VideoTrack.WriteFrame）：总是参与协商，只在 H265 帧上写。
+	if err := m.RegisterHeaderExtension(webrtc.RTPHeaderExtensionCapability{URI: ColorSpaceURI}, webrtc.RTPCodecTypeVideo); err != nil {
 		return nil, err
 	}
 	reg := &interceptor.Registry{}
@@ -163,9 +176,9 @@ type Peer struct {
 	video   *webrtc.RTPSender
 	track   *VideoTrack
 	aux     *VideoTrack
-	// av1 表示 answer 中协商出了 AV1。
-	av1 bool
-	h   Handlers
+	// av1、h265 表示 answer 中协商出了 AV1、H265（HEVC Main10）。
+	av1, h265 bool
+	h         Handlers
 
 	// bweDone 在 Close 时关闭，结束 watchBandwidth 的 goroutine。
 	bweDone chan struct{}
@@ -327,6 +340,7 @@ func (p *Peer) HandleSignal(m *portalv1.SignalMessage) error {
 		if p.track != nil {
 			p.mu.Lock()
 			p.av1 = videoHasCodec(answer, "AV1")
+			p.h265 = videoHasCodec(answer, "H265")
 			p.mu.Unlock()
 		}
 		if err := p.pc.SetRemoteDescription(answer); err != nil {
@@ -480,6 +494,13 @@ func (p *Peer) AV1() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.av1
+}
+
+// H265 报告 answer 中是否协商出了 HEVC Main10（收到 answer 之前为 false）。
+func (p *Peer) H265() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.h265
 }
 
 // SendControl 在 control 通道上发送一条消息。

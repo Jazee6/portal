@@ -14,7 +14,7 @@ import (
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
-// videoMTU 与 Pion 的 TrackLocalStaticSample 相同。
+// videoMTU 与 Pion 的 TrackLocalStaticSample 相同（只算 RTP 负载与固定头；扩展头另加十几个字节，1200 本身留足了余量）。
 const videoMTU = 1200
 
 // ErrCodecNotNegotiated 表示对端没有协商这种编码。
@@ -45,6 +45,8 @@ type VideoTrack struct {
 	playoutID   uint8
 	lowDelay    bool
 	playoutSent bool
+	// colorSpaceID 是协商出的 color-space 扩展头 ID（0 表示没有协商出）。
+	colorSpaceID uint8
 	// id、streamID 是轨道 ID 与 msid 的流 ID（辅助轨单独一个流：同一个流里的两条视频轨会被浏览器放进同一个 MediaStream，
 	// 交给 <video> 的就会多一条轨）；clock 不为 nil 时（色度辅助轨）带采集时刻的帧按 clock 的锚点算时间戳，
 	// 网页可以直接比较两条轨上的时间戳（见 protocol.md §7 4:4:4）。
@@ -54,6 +56,13 @@ type VideoTrack struct {
 
 // PlayoutDelayURI 是 playout-delay RTP 扩展头。
 const PlayoutDelayURI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
+
+// ColorSpaceURI 是 libwebrtc 的 color-space RTP 扩展头：H265（HDR）帧的每个包都带 BT.2020 / PQ / BT.2020 NCL / 有限范围，
+// Chrome 据此把解出的帧当成 HDR 显示（没有时按 BT.709 SDR）。不带 HDR 元数据（4 字节的形式），所以用一字节扩展头即可。
+// 取值同 ITU-T H.273；最后一字节为 range << 4 | 水平色度位置 << 2 | 垂直色度位置（range：1 有限，色度位置：0 未指定）。
+const ColorSpaceURI = "http://www.webrtc.org/experiments/rtp-hdrext/color-space"
+
+var colorSpacePQ = []byte{9, 16, 9, 1 << 4}
 
 // 低延迟抖动缓冲的 playout-delay（单位 10 ms）：min 0、max 100 ms，避开 0/0（有报告称会导致丢帧和不停的 PLI）。
 // 关闭时发 libwebrtc 的默认上限 10 秒。max 不超过 500 ms 时 Chrome 走低延迟渲染。
@@ -78,6 +87,7 @@ func newVideoTrack() *VideoTrack {
 		payloader: map[string]rtp.Payloader{
 			strings.ToLower(webrtc.MimeTypeH264): &codecs.H264Payloader{},
 			strings.ToLower(webrtc.MimeTypeAV1):  &codecs.AV1Payloader{},
+			strings.ToLower(webrtc.MimeTypeH265): &codecs.H265Payloader{},
 		},
 	}
 }
@@ -100,7 +110,7 @@ func (t *VideoTrack) tsAt(at time.Time) (ts uint32, ok bool) {
 }
 
 // Bind 记下协商出的各编码的 payload type，返回 H.264（没有时返回 AV1）作为这条轨的“主”编码。
-// 两种编码都是 90 kHz、RTCP 反馈相同，interceptor 按哪一个处理都一样。
+// 几种编码都是 90 kHz、RTCP 反馈相同，interceptor 按哪一个处理都一样。只协商出 H265 时不能用（SDR 总要有 H.264 或 AV1）。
 func (t *VideoTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParameters, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -124,10 +134,13 @@ func (t *VideoTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParamete
 		}
 	}
 	t.w, t.ssrc, t.pt = ctx.WriteStream(), uint32(ctx.SSRC()), pt
-	t.playoutID = 0
+	t.playoutID, t.colorSpaceID = 0, 0
 	for _, e := range ctx.HeaderExtensions() {
-		if e.URI == PlayoutDelayURI {
+		switch e.URI {
+		case PlayoutDelayURI:
 			t.playoutID = uint8(e.ID)
+		case ColorSpaceURI:
+			t.colorSpaceID = uint8(e.ID)
 		}
 	}
 	return main, nil
@@ -171,8 +184,8 @@ func (t *VideoTrack) RID() string               { return "" }
 func (t *VideoTrack) StreamID() string          { return t.streamID }
 func (t *VideoTrack) Kind() webrtc.RTPCodecType { return webrtc.RTPCodecTypeVideo }
 
-// WriteFrame 发送一帧。mime 是这一帧的编码（webrtc.MimeTypeH264 或 webrtc.MimeTypeAV1）：H.264 为 Annex B，
-// AV1 为带 obu_size 的 OBU 序列。s.Timestamp（采集时刻）不为零时，时间戳由它直接算出（与采集时刻线性，严格递增）；
+// WriteFrame 发送一帧。mime 是这一帧的编码（webrtc.MimeTypeH264、MimeTypeAV1 或 MimeTypeH265）：H.264 与 H265 为 Annex B，
+// AV1 为带 obu_size 的 OBU 序列。H265 帧的每个包带 color-space 扩展头（见 ColorSpaceURI）。s.Timestamp（采集时刻）不为零时，时间戳由它直接算出（与采集时刻线性，严格递增）；
 // 为零时按 s.Duration 推进。绑定之前写入的帧被丢弃。色度辅助轨按主轨的锚点算，主轨还没有写出过带采集时刻的帧时丢弃。
 func (t *VideoTrack) WriteFrame(mime string, s media.Sample) error {
 	var clockTS uint32
@@ -235,6 +248,7 @@ func (t *VideoTrack) WriteFrame(mime string, s media.Sample) error {
 		playout, _ = ext.Marshal()
 		t.playoutSent = true
 	}
+	hdr := t.colorSpaceID != 0 && m == strings.ToLower(webrtc.MimeTypeH265)
 	payloads := t.payloader[m].Payload(videoMTU-12, s.Data)
 	var errs []error
 	for i, p := range payloads {
@@ -244,6 +258,9 @@ func (t *VideoTrack) WriteFrame(mime string, s media.Sample) error {
 		}
 		if playout != nil {
 			_ = h.SetExtension(t.playoutID, playout)
+		}
+		if hdr {
+			_ = h.SetExtension(t.colorSpaceID, colorSpacePQ)
 		}
 		if _, err := t.w.WriteRTP(&h, p); err != nil {
 			errs = append(errs, err)
