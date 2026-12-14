@@ -279,6 +279,45 @@ func TestKickAll(t *testing.T) {
 	h.wait("清空", func(v View) bool { return len(v.Controllers) == 0 })
 }
 
+// 已断开、还在续连窗口里的 Controller 不在列表中：KickAll 之后也不能再续连，Driver 的保留期一并作废。
+func TestKickAllRevokesOfflineResume(t *testing.T) {
+	h := start(t, nil)
+	link := h.link()
+	a := h.hub.connect()
+	adm := a.enter(link, "Alice")
+	h.hub.connect().enter(link, "Bob")
+	h.wait("两人", func(v View) bool { return len(v.Controllers) == 2 })
+	h.hub.leave(a.id)
+	h.wait("Alice 断开", func(v View) bool { return len(v.Controllers) == 1 })
+	h.p.KickAll()
+	h.wait("清空", func(v View) bool { return len(v.Controllers) == 0 })
+	if r := h.hub.connect().hello(linkKey(t, link), "Alice", adm.GetResumeToken()); r.GetReject().GetCode() != portalv1.ErrorCode_ERROR_CODE_RESUME_INVALID {
+		t.Fatalf("KickAll 后续连：%v", r)
+	}
+}
+
+func TestResumeTokenExpires(t *testing.T) {
+	h := start(t, func(c *Config) { c.ResumeGrace = 200 * time.Millisecond })
+	link := h.link()
+	a := h.hub.connect()
+	adm := a.enter(link, "Alice")
+	h.hub.leave(a.id)
+	h.wait("断开", func(v View) bool { return len(v.Controllers) == 0 })
+	// 窗口内可以续连；再次断开后重新计时，超时作废。
+	a2 := h.hub.connect()
+	if r := a2.hello(linkKey(t, link), "Alice", adm.GetResumeToken()); r.GetAck() == nil {
+		t.Fatalf("窗口内续连：%v", r)
+	}
+	a2.admitted()
+	time.Sleep(300 * time.Millisecond)
+	h.hub.leave(a2.id)
+	h.wait("再次断开", func(v View) bool { return len(v.Controllers) == 0 })
+	time.Sleep(400 * time.Millisecond)
+	if r := h.hub.connect().hello(linkKey(t, link), "Alice", adm.GetResumeToken()); r.GetReject().GetCode() != portalv1.ErrorCode_ERROR_CODE_RESUME_INVALID {
+		t.Fatalf("过期后续连：%v", r)
+	}
+}
+
 func TestOneTime(t *testing.T) {
 	h := start(t, func(c *Config) { c.OneTime = true })
 	link := h.link()

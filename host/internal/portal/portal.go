@@ -62,6 +62,7 @@ type Config struct {
 	JoinTimeout     time.Duration // 等待 Join 之后第一个有效 Hello 的时间，30 秒
 	ICEWait         time.Duration // 等待 Beacon 下发 ICE 服务器的时间，5 秒
 	DriverGrace     time.Duration // Driver 断开后保留输入权的时间，10 秒
+	ResumeGrace     time.Duration // 断开后 resumeToken 仍可续连的时间，75 秒（协议的 60 秒加上 Beacon 发现断开的余量）
 	WebRTC          *webrtc.API   // 默认每个 Controller 单独建一个，并做带宽估计（测试用来换成不带估计的 API）
 }
 
@@ -79,6 +80,7 @@ type Portal struct {
 	controllers map[string]*controller
 	order       []string // 进入顺序
 	resume      map[string]resumeEntry
+	resumeGen   uint64
 	seenHello   map[string]bool
 	approvals   []string // 等待 Approval 的 controllerId，按到达顺序
 
@@ -100,8 +102,10 @@ type Portal struct {
 type resumeEntry struct {
 	access      portalv1.AccessLevel
 	displayName string
-	// controllerID 是持有该令牌的当前连接。
+	// controllerID 是持有该令牌的当前连接；为空表示已断开，等待续连。
 	controllerID string
+	// offline 标识这次断开：超过 ResumeGrace 仍未续连（offline 没变）时删除。
+	offline uint64
 }
 
 // New 创建 Portal。调用 Run 开始运行。
@@ -117,6 +121,9 @@ func New(cfg Config) *Portal {
 	}
 	if cfg.DriverGrace == 0 {
 		cfg.DriverGrace = defaultDriverGrace
+	}
+	if cfg.ResumeGrace == 0 {
+		cfg.ResumeGrace = defaultResumeGrace
 	}
 	if cfg.Access == portalv1.AccessLevel_ACCESS_LEVEL_UNSPECIFIED {
 		cfg.Access = portalv1.AccessLevel_ACCESS_LEVEL_FULL
@@ -409,8 +416,15 @@ func (p *Portal) remove(id string) *controller {
 	p.order = slices.DeleteFunc(p.order, func(x string) bool { return x == id })
 	p.approvals = slices.DeleteFunc(p.approvals, func(x string) bool { return x == id })
 	if e, ok := p.resume[string(c.resumeToken)]; ok && e.controllerID == id {
-		e.controllerID = ""
-		p.resume[string(c.resumeToken)] = e
+		p.resumeGen++
+		gen, token := p.resumeGen, string(c.resumeToken)
+		e.controllerID, e.offline = "", gen
+		p.resume[token] = e
+		p.after(p.cfg.ResumeGrace, func() {
+			if e, ok := p.resume[token]; ok && e.controllerID == "" && e.offline == gen {
+				delete(p.resume, token)
+			}
+		})
 	}
 	p.onRemovedDriver(c)
 	p.syncInput()
@@ -425,11 +439,15 @@ func (p *Portal) Rotate() { p.post(p.rotate) }
 // Kick 踢出一个 Controller，并作废其 resumeToken。
 func (p *Portal) Kick(id string) { p.post(func() { p.kick(id) }) }
 
-// KickAll 踢出所有 Controller。
+// KickAll 踢出所有 Controller，并作废所有 resumeToken：包括已断开、还在续连窗口里的（它们不在列表中，没法单独踢）。
 func (p *Portal) KickAll() {
 	p.post(func() {
 		for _, id := range slices.Clone(p.order) {
 			p.kick(id)
+		}
+		clear(p.resume)
+		if p.driver.token != "" {
+			p.setDriver(nil)
 		}
 	})
 }

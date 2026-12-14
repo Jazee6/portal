@@ -20,6 +20,9 @@ type driverState struct {
 	requests []string
 }
 
+// defaultResumeGrace 是断开后 resumeToken 仍可续连的时间：协议给 Controller 60 秒，再留出 Beacon 发现断开的余量。
+const defaultResumeGrace = 75 * time.Second
+
 // defaultDriverGrace 是 Driver 断开后保留输入权的时间，期间凭 resumeToken 续连仍是 Driver。
 const defaultDriverGrace = 10 * time.Second
 
