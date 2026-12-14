@@ -656,3 +656,48 @@ func pubOf(t *testing.T, priv []byte) []byte {
 	}
 	return k.PublicKey().Bytes()
 }
+
+// TestPostKeepsOrder：事件循环忙时大量投递也按顺序全部执行，不丢弃。
+func TestPostKeepsOrder(t *testing.T) {
+	h := start(t, nil)
+	release := make(chan struct{})
+	h.p.post(func() { <-release })
+	const workers, each = 8, 200
+	var mu sync.Mutex
+	got := make([][]int, workers)
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range each {
+				h.p.post(func() {
+					mu.Lock()
+					got[w] = append(got[w], i)
+					mu.Unlock()
+				})
+			}
+		}()
+	}
+	wg.Wait()
+	close(release)
+	done := make(chan struct{})
+	h.p.post(func() { close(done) })
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("投递没有执行")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for w, seq := range got {
+		if len(seq) != each {
+			t.Fatalf("worker %d 执行了 %d 个", w, len(seq))
+		}
+		for i, v := range seq {
+			if v != i {
+				t.Fatalf("worker %d 顺序错乱：%v", w, seq[:i+1])
+			}
+		}
+	}
+}

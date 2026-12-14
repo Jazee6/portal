@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/pion/webrtc/v4"
@@ -73,8 +74,13 @@ const MaxJoinFailures = 5
 type Portal struct {
 	cfg     Config
 	ctx     context.Context
-	cmds    chan func()
 	updates chan Update
+	// cmds 是投递到事件循环的函数，按投递顺序执行，不丢弃；cmdReady 通知循环有新的投递。
+	// Run 结束后（cmdStopped）不再接收。
+	cmdMu      sync.Mutex
+	cmds       []func()
+	cmdReady   chan struct{}
+	cmdStopped bool
 
 	keys        [][]byte // keys[0] 为当前 portalKey，其余为 Rotation 之前的
 	keyGen      uint64   // keys[0] 的代数，每次 Rotation 加一；keys[i] 的代数为 keyGen - i
@@ -131,7 +137,7 @@ func New(cfg Config) *Portal {
 	}
 	p := &Portal{
 		cfg:         cfg,
-		cmds:        make(chan func(), 64),
+		cmdReady:    make(chan struct{}, 1),
 		updates:     make(chan Update, 64),
 		keys:        [][]byte{crypto.NewPortalKey()},
 		controllers: map[string]*controller{},
@@ -207,6 +213,7 @@ func (p *Portal) Run(ctx context.Context) error {
 	defer cancel()
 	p.ctx = runCtx
 	defer close(p.updates)
+	defer p.stopCmds()
 	p.startInput(runCtx)
 	p.startClipboard(runCtx)
 	p.publish(nil)
@@ -216,8 +223,14 @@ func (p *Portal) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			p.shutdown()
 			return ErrClosedByHost
-		case f := <-p.cmds:
-			f()
+		case <-p.cmdReady:
+			p.cmdMu.Lock()
+			batch := p.cmds
+			p.cmds = nil
+			p.cmdMu.Unlock()
+			for _, f := range batch {
+				f()
+			}
 		case e, ok := <-events:
 			if !ok {
 				p.closeAll()
@@ -231,19 +244,26 @@ func (p *Portal) Run(ctx context.Context) error {
 	}
 }
 
-// post 把 f 投递到事件循环；循环已结束时丢弃。
+// post 把 f 投递到事件循环，按投递顺序执行；循环已结束时丢弃。不阻塞，可以在事件循环上调用。
 func (p *Portal) post(f func()) {
-	select {
-	case p.cmds <- f:
-	default:
-		// 队列满时阻塞投递，但不能在循环结束后永远阻塞。
-		go func() {
-			select {
-			case p.cmds <- f:
-			case <-time.After(5 * time.Second):
-			}
-		}()
+	p.cmdMu.Lock()
+	if p.cmdStopped {
+		p.cmdMu.Unlock()
+		return
 	}
+	p.cmds = append(p.cmds, f)
+	p.cmdMu.Unlock()
+	select {
+	case p.cmdReady <- struct{}{}:
+	default:
+	}
+}
+
+func (p *Portal) stopCmds() {
+	p.cmdMu.Lock()
+	p.cmdStopped = true
+	p.cmds = nil
+	p.cmdMu.Unlock()
 }
 
 func (p *Portal) after(d time.Duration, f func()) {
