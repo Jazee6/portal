@@ -359,6 +359,9 @@ func (p *Portal) closeAll() {
 			c.peer.Close()
 		}
 	}
+	for c := range p.clip.subs {
+		p.dropClip(c) // 结束各订阅的发送 goroutine
+	}
 	p.shells.Close()
 	p.files.Close()
 	if p.desktop != nil {

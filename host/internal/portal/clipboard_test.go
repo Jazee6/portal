@@ -301,3 +301,14 @@ func TestClipboardAccess(t *testing.T) {
 	h.p.ToggleAccess(f.id)
 	fc.waitClosed()
 }
+
+// begin 声明的大小不预先分配：非 Driver 也能发 begin，不能凭 10 字节让 Host 分配 16 MiB。
+func TestClipAssemblerNoPrealloc(t *testing.T) {
+	var a clipAssembler
+	if _, _, _, ok := a.add(&portalv1.ClipboardFrame{Frame: &portalv1.ClipboardFrame_Begin{Begin: &portalv1.ClipboardBegin{Id: 1, TextSize: desktop.MaxClip}}}); !ok {
+		t.Fatal("begin 被拒绝")
+	}
+	if cap(a.buf) > clipChunk {
+		t.Fatalf("预先分配了 %d 字节", cap(a.buf))
+	}
+}

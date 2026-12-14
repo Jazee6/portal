@@ -138,12 +138,17 @@ func (p *Portal) releaseInput() {
 // syncInput 在 Driver、Access Level、成员或观看的显示器变化后调用。换了 Controller（或不再有）时先释放所有按键。
 func (p *Portal) syncInput() {
 	p.syncLead()
-	if p.input.queue == nil {
-		return
-	}
 	var next *inputTarget
 	if d := p.driverController(); d != nil && d.access == portalv1.AccessLevel_ACCESS_LEVEL_FULL {
 		next = &inputTarget{c: d, display: d.watching}
+	}
+	if next != nil {
+		p.clip.writer.Store(next.c)
+	} else {
+		p.clip.writer.Store(nil)
+	}
+	if p.input.queue == nil {
+		return
 	}
 	prev := p.input.target.Swap(next)
 	if prev != nil && (next == nil || next.c != prev.c) {

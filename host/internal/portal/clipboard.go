@@ -3,6 +3,7 @@ package portal
 import (
 	"bytes"
 	"context"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/webrtc/v4"
@@ -30,6 +31,12 @@ type clipState struct {
 	subs    map[*controller]*clipSub
 	polling bool
 	jobs    chan func(desktop.Clipboard)
+	// writing：有一次写入正在 worker 上执行；next 是等它完成后再写的最新内容（更早的被它替换）。
+	writing bool
+	next    *clipWrite
+	// writer 是能写入剪贴板的 Controller（Full Driver），由事件循环在 syncInput 时更新；worker 写入前再核对一次，
+	// 排队期间被收回输入权、降为 View 或踢出时不再写入。
+	writer atomic.Pointer[controller]
 
 	// 以下只由 worker 访问：最近一次读到或写入时的变更计数，以及对应的内容。
 	seen int64
@@ -106,15 +113,21 @@ func (p *Portal) openClipboardChannel(c *controller, dc *webrtc.DataChannel, in 
 				})
 			})
 			var asm clipAssembler
+			failed := false // 协议出错后通道正在关闭：之后的帧都不再处理（不能再拼出内容写入）
 			in.set(func(b []byte) {
+				if failed {
+					return
+				}
 				f := &portalv1.ClipboardFrame{}
 				if proto.Unmarshal(b, f) != nil {
+					failed = true
 					s.fail(0)
 					return
 				}
 				id, clip, done, ok := asm.add(f)
 				switch {
 				case !ok:
+					failed = true
 					s.fail(id)
 				case done:
 					p.post(func() { p.writeClip(c, s, id, clip) })
@@ -204,25 +217,71 @@ func (p *Portal) writeClip(c *controller, s *clipSub, id uint32, clip desktop.Cl
 		s.ack(id, 0)
 		return
 	}
-	p.clipJob(func(cb desktop.Clipboard) {
-		// 与当前内容相同时不重写，保留系统剪贴板里的其他格式（如富文本）。
-		if cur := p.clip.cur; cb.ChangeCount() == p.clip.seen && cur.Text == clip.Text && bytes.Equal(cur.PNG, clip.PNG) {
-			p.post(func() { s.ack(id, 0) })
-			return
+	w := &clipWrite{c: c, s: s, id: id, clip: clip}
+	if p.clip.writing {
+		// 一次只写一份：还没开始写的旧内容被新的替换（回成功，最新的内容会写入）。
+		if old := p.clip.next; old != nil {
+			old.s.ack(old.id, 0)
 		}
-		n, err := cb.Write(clip)
-		if err == nil {
-			p.clip.seen, p.clip.cur = n, clip
-		}
+		p.clip.next = w
+		return
+	}
+	p.startClipWrite(w)
+}
+
+// clipWrite 是一次待写入的内容。
+type clipWrite struct {
+	c    *controller
+	s    *clipSub
+	id   uint32
+	clip desktop.Clip
+}
+
+// startClipWrite 把 w 交给 worker；完成后接着写 next。只在事件循环上调用。
+func (p *Portal) startClipWrite(w *clipWrite) {
+	p.clip.writing = true
+	job := func(cb desktop.Clipboard) {
+		code, changed := p.doClipWrite(cb, w)
 		p.post(func() {
-			if err != nil {
-				s.ack(id, portalv1.ErrorCode_ERROR_CODE_INTERNAL)
-				return
+			w.s.ack(w.id, code)
+			if changed {
+				p.broadcastClip(w.clip, w.c)
 			}
-			s.ack(id, 0)
-			p.broadcastClip(clip, c)
+			p.clip.writing = false
+			if n := p.clip.next; n != nil {
+				p.clip.next = nil
+				p.startClipWrite(n)
+			}
 		})
-	}, true)
+	}
+	select {
+	case p.clip.jobs <- job:
+	default:
+		// 队列被轮询占满（每次最多一个写入在等）：等空位，Portal 结束时放弃。
+		go func() {
+			select {
+			case p.clip.jobs <- job:
+			case <-p.ctx.Done():
+			}
+		}()
+	}
+}
+
+// doClipWrite 在 worker 上写入 w，返回回给写入方的错误码与剪贴板是否变了。
+func (p *Portal) doClipWrite(cb desktop.Clipboard, w *clipWrite) (portalv1.ErrorCode, bool) {
+	if p.clip.writer.Load() != w.c {
+		return portalv1.ErrorCode_ERROR_CODE_PERMISSION_DENIED, false
+	}
+	// 与当前内容相同时不重写，保留系统剪贴板里的其他格式（如富文本）。
+	if cur := p.clip.cur; cb.ChangeCount() == p.clip.seen && cur.Text == w.clip.Text && bytes.Equal(cur.PNG, w.clip.PNG) {
+		return 0, false
+	}
+	n, err := cb.Write(w.clip)
+	if err != nil {
+		return portalv1.ErrorCode_ERROR_CODE_INTERNAL, false
+	}
+	p.clip.seen, p.clip.cur = n, w.clip
+	return 0, true
 }
 
 // push 排入一次推送；还没发出的旧内容被替换（只有事件循环调用）。
@@ -301,7 +360,8 @@ func (a *clipAssembler) add(f *portalv1.ClipboardFrame) (id uint32, clip desktop
 		if a.active || total > desktop.MaxClip {
 			return b.GetId(), clip, false, false
 		}
-		*a = clipAssembler{active: true, id: b.GetId(), textSize: int(b.GetTextSize()), want: int(total), buf: make([]byte, 0, total)}
+		// 不按声明的大小预先分配（最多 16 MiB）：数据到了再增长。
+		*a = clipAssembler{active: true, id: b.GetId(), textSize: int(b.GetTextSize()), want: int(total), buf: make([]byte, 0, min(total, clipChunk))}
 	case *portalv1.ClipboardFrame_Data:
 		if !a.active || len(a.buf)+len(f.Data) > a.want {
 			return a.id, clip, false, false
