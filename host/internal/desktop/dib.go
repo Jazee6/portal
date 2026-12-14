@@ -32,7 +32,7 @@ func dibToImage(b []byte) (*image.NRGBA, error) {
 	if topDown {
 		h = -h
 	}
-	if hdr < 40 || hdr > len(b) || w <= 0 || h <= 0 || w > 1<<14 || h > 1<<14 || (bpp != 24 && bpp != 32) {
+	if hdr < 40 || hdr > len(b) || w <= 0 || h <= 0 || w > 1<<14 || h > 1<<14 || w*h > maxClipPixels || (bpp != 24 && bpp != 32) {
 		return nil, errDIB
 	}
 	masks := [4]uint32{0xff0000, 0xff00, 0xff, 0}

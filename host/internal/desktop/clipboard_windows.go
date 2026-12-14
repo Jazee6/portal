@@ -5,11 +5,10 @@ package desktop
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"image/png"
 	"runtime"
-	"strings"
 	"time"
-	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -77,9 +76,13 @@ func available(f uintptr) bool {
 	return r != 0
 }
 
-// globalBytes 复制一个 HGLOBAL 的内容。
-func globalBytes(h uintptr) []byte {
+// globalBytes 复制一个 HGLOBAL 的内容；超过 limit 字节时返回 nil（不复制）。
+func globalBytes(h uintptr, limit int) []byte {
 	if h == 0 {
+		return nil
+	}
+	n, _, _ := procGlobalSize.Call(h)
+	if n == 0 || n > uintptr(limit) {
 		return nil
 	}
 	p, _, _ := procGlobalLock.Call(h)
@@ -87,17 +90,22 @@ func globalBytes(h uintptr) []byte {
 		return nil
 	}
 	defer procGlobalUnlock.Call(h) //nolint:errcheck
-	n, _, _ := procGlobalSize.Call(h)
 	return bytes.Clone(unsafe.Slice((*byte)(cPtr(p)), n))
 }
 
-func getData(f uintptr) []byte {
+func getData(f uintptr, limit int) []byte {
 	if !available(f) {
 		return nil
 	}
 	h, _, _ := procGetClipboardData.Call(f)
-	return globalBytes(h)
+	return globalBytes(h, limit)
 }
+
+// 各格式读取的上限：UTF-16 文本最多是 UTF-8 的两倍；DIB 是未压缩的位图。
+const (
+	maxClipText = 2*MaxClip + 2
+	maxClipDIB  = 4*maxClipPixels + 4096
+)
 
 func (c *winClipboard) Read() (Clip, int64, error) {
 	runtime.LockOSThread()
@@ -107,18 +115,17 @@ func (c *winClipboard) Read() (Clip, int64, error) {
 	}
 	defer procCloseClipboard.Call() //nolint:errcheck
 	var clip Clip
-	if b := getData(cfUnicodeText); len(b) >= 2 {
-		u := unsafe.Slice((*uint16)(unsafe.Pointer(&b[0])), len(b)/2)
-		clip.Text = strings.ReplaceAll(windows.UTF16ToString(u), "\r\n", "\n")
+	if b := getData(cfUnicodeText, maxClipText); len(b) >= 2 {
+		clip.Text = utf16Text(b)
 	}
 	if c.png != 0 {
-		if b := getData(c.png); len(b) > 8 && bytes.HasPrefix(b, []byte("\x89PNG")) {
+		if b := getData(c.png, MaxClip); len(b) > 8 && bytes.HasPrefix(b, []byte("\x89PNG")) {
 			clip.PNG = b
 		}
 	}
 	if clip.PNG == nil {
 		for _, f := range []uintptr{cfDIBV5, cfDIB} {
-			if b := getData(f); b != nil {
+			if b := getData(f, maxClipDIB); b != nil {
 				if img, err := dibToImage(b); err == nil {
 					var buf bytes.Buffer
 					if png.Encode(&buf, img) == nil {
@@ -133,32 +140,36 @@ func (c *winClipboard) Read() (Clip, int64, error) {
 }
 
 // setData 把 b 复制到新分配的 HGLOBAL 并交给剪贴板；成功后内存归系统所有，不能释放。
-func setData(f uintptr, b []byte) {
+func setData(f uintptr, b []byte) error {
 	if len(b) == 0 {
-		return
+		return nil
 	}
-	h, _, _ := procGlobalAlloc.Call(gmemMoveable, uintptr(len(b)))
+	h, _, err := procGlobalAlloc.Call(gmemMoveable, uintptr(len(b)))
 	if h == 0 {
-		return
+		return fmt.Errorf("desktop: GlobalAlloc: %w", err)
 	}
-	p, _, _ := procGlobalLock.Call(h)
+	p, _, err := procGlobalLock.Call(h)
 	if p == 0 {
 		_, _, _ = procGlobalFree.Call(h)
-		return
+		return fmt.Errorf("desktop: GlobalLock: %w", err)
 	}
 	copy(unsafe.Slice((*byte)(cPtr(p)), len(b)), b)
 	_, _, _ = procGlobalUnlock.Call(h)
-	if r, _, _ := procSetClipboardData.Call(f, h); r == 0 {
+	if r, _, err := procSetClipboardData.Call(f, h); r == 0 {
 		_, _, _ = procGlobalFree.Call(h)
+		return fmt.Errorf("desktop: SetClipboardData: %w", err)
 	}
+	return nil
 }
 
 func (c *winClipboard) Write(clip Clip) (int64, error) {
-	// 先在锁外解码图片，缩短占用剪贴板的时间。
+	// 先在锁外解码图片，缩短占用剪贴板的时间。解码前先看声明的尺寸：解压炸弹会解出几 GB 的位图。
 	var dib []byte
 	if len(clip.PNG) > 0 {
-		if img, err := png.Decode(bytes.NewReader(clip.PNG)); err == nil {
-			dib = imageToDIB(img)
+		if cfg, err := png.DecodeConfig(bytes.NewReader(clip.PNG)); err == nil && cfg.Width*cfg.Height <= maxClipPixels {
+			if img, err := png.Decode(bytes.NewReader(clip.PNG)); err == nil {
+				dib = imageToDIB(img)
+			}
 		}
 	}
 	runtime.LockOSThread()
@@ -166,16 +177,18 @@ func (c *winClipboard) Write(clip Clip) (int64, error) {
 	if err := open(); err != nil {
 		return 0, err
 	}
-	_, _, _ = procEmptyClipboard.Call()
+	defer procCloseClipboard.Call() //nolint:errcheck
+	if r, _, err := procEmptyClipboard.Call(); r == 0 {
+		return 0, fmt.Errorf("desktop: EmptyClipboard: %w", err)
+	}
+	var errs []error
 	if clip.Text != "" {
-		u := utf16.Encode([]rune(strings.ReplaceAll(clip.Text, "\n", "\r\n")))
-		u = append(u, 0)
-		setData(cfUnicodeText, unsafe.Slice((*byte)(unsafe.Pointer(&u[0])), len(u)*2))
+		errs = append(errs, setData(cfUnicodeText, clipboardText(clip.Text)))
 	}
 	if c.png != 0 {
-		setData(c.png, clip.PNG)
+		errs = append(errs, setData(c.png, clip.PNG))
 	}
-	setData(cfDIB, dib)
-	_, _, _ = procCloseClipboard.Call()
-	return c.ChangeCount(), nil
+	errs = append(errs, setData(cfDIB, dib))
+	// 关闭之前读序列号：关闭之后读到的可能已经是其他程序写入之后的。
+	return c.ChangeCount(), errors.Join(errs...)
 }

@@ -66,10 +66,6 @@ func (macClipboard) ChangeCount() int64 {
 	return n
 }
 
-// maxClipPixels 是剪贴板图片在 TIFF / PNG 之间转换时允许的最大像素数：转换要解出未压缩的位图（每像素 4 字节以上），
-// 几 KB 的 PNG 也可能声明出几十亿像素。
-const maxClipPixels = 32 << 20
-
 func (macClipboard) Read() (Clip, int64, error) {
 	var c Clip
 	var n int64

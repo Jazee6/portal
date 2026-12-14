@@ -3,6 +3,10 @@ package desktop
 // MaxClip 是一次剪贴板内容（文本的 UTF-8 字节加 PNG）的上限。
 const MaxClip = 16 << 20
 
+// maxClipPixels 是剪贴板图片在格式之间转换（TIFF、DIB 与 PNG）时允许的最大像素数：转换要解出未压缩的位图
+// （每像素 4 字节以上），几 KB 的 PNG 也可能声明出几十亿像素。
+const maxClipPixels = 32 << 20
+
 // Clip 是剪贴板内容：文本、PNG 图片，或两者都有。
 type Clip struct {
 	Text string
