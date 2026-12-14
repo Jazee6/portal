@@ -1,4 +1,5 @@
 import {
+  AudioBitRate,
   BitRateCap,
   Degradation,
   EncodeBuffer,
@@ -45,6 +46,8 @@ export function StreamSettingsDialog({
   highQuality,
   chroma444,
   hdr,
+  audio,
+  audioBitRate,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -60,6 +63,9 @@ export function StreamSettingsDialog({
   chroma444: boolean;
   // Host 支持 HDR。
   hdr: boolean;
+  // Host 转发 System Audio；audioBitRate 是它的码率上限。
+  audio: boolean;
+  audioBitRate: AudioBitRate;
 }) {
   const mobile = useIsMobile();
   const body = (
@@ -72,6 +78,8 @@ export function StreamSettingsDialog({
       highQuality={highQuality}
       chroma444={chroma444}
       hdr={hdr}
+      audio={audio}
+      audioBitRate={audioBitRate}
       className={mobile ? "px-4 pb-6" : undefined}
     />
   );
@@ -108,6 +116,8 @@ function StreamSettingsForm({
   highQuality,
   chroma444,
   hdr,
+  audio,
+  audioBitRate,
   className,
 }: {
   store: Desktop;
@@ -118,6 +128,8 @@ function StreamSettingsForm({
   highQuality: boolean;
   chroma444: boolean;
   hdr: boolean;
+  audio: boolean;
+  audioBitRate: AudioBitRate;
   className?: string;
 }) {
   const [busy, setBusy] = useState(false);
@@ -125,6 +137,16 @@ function StreamSettingsForm({
     setBusy(true);
     try {
       await store.setStreamSettings({ ...stream, ...patch });
+    } catch {
+      toast.error(m.desktop_request_failed());
+    } finally {
+      setBusy(false);
+    }
+  };
+  const setAudioBitRate = async (r: AudioBitRate) => {
+    setBusy(true);
+    try {
+      await store.setAudioBitRate(r);
     } catch {
       toast.error(m.desktop_request_failed());
     } finally {
@@ -216,6 +238,29 @@ function StreamSettingsForm({
           options={[
             ["off", m.desktop_hdr_off()],
             ["auto", m.desktop_hdr_auto()],
+          ]}
+        />
+      )}
+      {audio && (
+        <Choice
+          legend={m.desktop_audio_bit_rate()}
+          description={canSet ? undefined : m.desktop_stream_driver_only()}
+          disabled={encodeOff}
+          value={String(audioBitRate)}
+          onChange={(v) => void setAudioBitRate(Number(v))}
+          options={[
+            [
+              String(AudioBitRate.AUDIO_BIT_RATE_64K),
+              m.desktop_audio_bit_rate_64(),
+            ],
+            [
+              String(AudioBitRate.AUDIO_BIT_RATE_96K),
+              m.desktop_audio_bit_rate_96(),
+            ],
+            [
+              String(AudioBitRate.AUDIO_BIT_RATE_160K),
+              m.desktop_audio_bit_rate_160(),
+            ],
           ]}
         />
       )}

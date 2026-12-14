@@ -1,5 +1,6 @@
 import { Capability } from "@portal/proto/common";
 import {
+  AudioBitRate,
   BitRateCap,
   type ControlHostMessage,
   type ControlRequest,
@@ -62,6 +63,7 @@ describe("模式反推", () => {
       degradation: Degradation.KEEP_RESOLUTION,
       chroma444: false,
       hdr: false,
+      audioBitRate: AudioBitRate.AUDIO_BIT_RATE_UNSPECIFIED,
     });
     expect(pushed).toEqual(highQuality);
     expect(
@@ -155,6 +157,7 @@ function fakeClient() {
     hqHost = false,
     chroma444Host = false,
     hdrHost = false,
+    audioHost = false,
   ) => {
     for (const f of control)
       f({
@@ -169,6 +172,7 @@ function fakeClient() {
                 highQuality: hqHost,
                 chroma444: chroma444Host,
                 hdr: hdrHost,
+                audio: audioHost,
               },
             },
           },
@@ -284,6 +288,53 @@ describe("HDR", () => {
     expect(codecs.length).toBeGreaterThan(0);
     expect(codecs.at(-1)?.value.codecs).toEqual([]);
     expect(d.getSnapshot().hevc).toBe(false);
+  });
+});
+
+describe("System Audio", () => {
+  it("Host 推送支持信号与码率上限；静音经 SetReceiveOptions 告诉 Host", async () => {
+    const { client, push, requests } = fakeClient();
+    const d = new Desktop(client);
+    push(balanced);
+    expect(d.getSnapshot().audioHost).toBe(false);
+    push(
+      {
+        ...balanced,
+        audioBitRate: AudioBitRate.AUDIO_BIT_RATE_160K,
+      } as typeof balanced,
+      false,
+      false,
+      false,
+      false,
+      true,
+    );
+    expect(d.getSnapshot().audioHost).toBe(true);
+    expect(d.getSnapshot().audioBitRate).toBe(AudioBitRate.AUDIO_BIT_RATE_160K);
+    // 模式里的编码侧单项不含音频：只比较画面的单项。
+    expect(d.getSnapshot().stream).toEqual(balanced);
+    d.setAudioMuted(true);
+    await new Promise((r) => setTimeout(r, 0));
+    const sent = requests.filter((r) => r.case === "setReceiveOptions");
+    expect(sent.at(-1)?.value.audioMuted).toBe(true);
+    d.setAudioMuted(false);
+    expect(d.getSnapshot().audioMuted).toBe(false);
+  });
+
+  it("Driver 改码率上限：编码侧其他单项原样带上；切换模式时不带音频（Host 不修改）", async () => {
+    const { client, push, requests } = fakeClient();
+    const d = new Desktop(client);
+    push(lowLatency, false, false, false, false, true);
+    await d.setAudioBitRate(AudioBitRate.AUDIO_BIT_RATE_64K);
+    const sent = requests.filter((r) => r.case === "setStreamSettings");
+    expect(sent.at(-1)?.value.settings).toEqual({
+      ...lowLatency,
+      audioBitRate: AudioBitRate.AUDIO_BIT_RATE_64K,
+    });
+    await d.setMode("balanced");
+    expect(
+      requests.filter((r) => r.case === "setStreamSettings").at(-1)?.value
+        .settings?.audioBitRate,
+    ).toBeUndefined();
   });
 });
 

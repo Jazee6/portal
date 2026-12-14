@@ -1,5 +1,9 @@
 import { AccessLevel } from "@portal/proto/common";
-import { type Display, Quality } from "@portal/proto/control";
+import {
+  type AudioBitRate,
+  type Display,
+  Quality,
+} from "@portal/proto/control";
 import { MouseButton } from "@portal/proto/input";
 import {
   ClipboardIcon,
@@ -13,6 +17,8 @@ import {
   MinimizeIcon,
   MonitorIcon,
   MousePointer2Icon,
+  Volume2Icon,
+  VolumeXIcon,
 } from "lucide-react";
 import {
   type RefObject,
@@ -107,6 +113,20 @@ import {
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 
+// playAudio 开始播放 System Audio；被自动播放策略拒绝时报告 blocked，由画面上的提示在用户手势里重试。
+async function playAudio(
+  a: HTMLAudioElement,
+  setBlocked: (blocked: boolean) => void,
+): Promise<void> {
+  try {
+    await a.play();
+    setBlocked(false);
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "NotAllowedError")
+      setBlocked(true);
+  }
+}
+
 function touchModeLabel(mode: TouchMode): string {
   return mode === "trackpad"
     ? m.desktop_touch_trackpad()
@@ -126,6 +146,11 @@ export function DesktopView() {
   const store = desktop(client);
   const snap = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const stream = useSyncExternalStore(client.onVideo, client.getVideo);
+  const audioStream = useSyncExternalStore(client.onAudio, client.getAudio);
+  const audioRef = useRef<HTMLAudioElement>(null);
+  // 浏览器的自动播放策略挡住了这条音频轨的有声播放：在画面上提示，点击后在这次用户手势里播放。
+  const [blockedAudio, setBlockedAudio] = useState<MediaStream | null>(null);
+  const audioBlocked = audioStream !== null && blockedAudio === audioStream;
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   // 接收路径 B：画面画在 canvas 上（见 WebCodecsCanvas），<video> 不挂载。
@@ -189,6 +214,24 @@ export function DesktopView() {
     if (!v) return;
     v.srcObject = stream;
   }, [stream, webcodecs]);
+
+  // System Audio 用单独的 <audio> 播放，两条接收路径都一样；不和画面同步，优先低延迟。
+  useEffect(() => {
+    const a = audioRef.current;
+    if (!a) return;
+    a.srcObject = audioStream;
+    if (!audioStream || snap.audioMuted) return;
+    void playAudio(a, (b) => setBlockedAudio(b ? audioStream : null));
+  }, [audioStream, snap.audioMuted]);
+  const unmute = () => {
+    store.setAudioMuted(false);
+    // 在点击处理函数里同步调用 play，Safari 才算用户手势。
+    const a = audioRef.current;
+    if (a?.srcObject) {
+      a.muted = false;
+      void playAudio(a, (b) => setBlockedAudio(b ? audioStream : null));
+    }
+  };
 
   // 延迟测量在这个 <video> 上取每帧的显示时刻（调试面板打开期间）；路径 B 由 WebCodecsCanvas 在绘制时上报。
   useEffect(() => {
@@ -327,6 +370,33 @@ export function DesktopView() {
               hostOs={state.phase === "admitted" ? state.hostOs : ""}
             />
           )}
+          {snap.audioHost && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={
+                      snap.audioMuted
+                        ? m.desktop_audio_unmute()
+                        : m.desktop_audio_mute()
+                    }
+                    onClick={() =>
+                      snap.audioMuted ? unmute() : store.setAudioMuted(true)
+                    }
+                  />
+                }
+              >
+                {snap.audioMuted ? <VolumeXIcon /> : <Volume2Icon />}
+              </TooltipTrigger>
+              <TooltipContent>
+                {snap.audioMuted
+                  ? m.desktop_audio_unmute()
+                  : m.desktop_audio_mute()}
+              </TooltipContent>
+            </Tooltip>
+          )}
           <QualityControls
             quality={snap.quality}
             codecPreference={snap.codecPreference}
@@ -336,6 +406,8 @@ export function DesktopView() {
             webcodecs={snap.webcodecs === true && snap.webcodecsHost}
             highQuality={snap.highQualityHost}
             caps={presetCaps(snap)}
+            audio={snap.audioHost}
+            audioBitRate={snap.audioBitRate}
           />
           <ClipboardControls canSend={inputOn} />
           <DriverControls requested={snap.requested} />
@@ -403,6 +475,18 @@ export function DesktopView() {
         )}
         {(!playing || state.rtc !== "connected") && (
           <Skeleton className="absolute inset-0 rounded-none" />
+        )}
+        <audio ref={audioRef} muted={snap.audioMuted} />
+        {audioBlocked && !snap.audioMuted && (
+          <Button
+            variant="secondary"
+            size="sm"
+            className="absolute bottom-4 left-1/2 z-10 -translate-x-1/2"
+            onClick={unmute}
+          >
+            <Volume2Icon />
+            {m.desktop_audio_blocked()}
+          </Button>
         )}
       </div>
     </div>
@@ -1692,6 +1776,8 @@ function QualityControls({
   webcodecs,
   highQuality,
   caps,
+  audio,
+  audioBitRate,
 }: {
   quality: Quality;
   codecPreference: CodecPreference;
@@ -1704,6 +1790,9 @@ function QualityControls({
   highQuality: boolean;
   // 预设里取决于两端能力的部分（4:4:4、高画质的接收路径）。
   caps: PresetCaps;
+  // Host 转发 System Audio；audioBitRate 是它的码率上限。
+  audio: boolean;
+  audioBitRate: AudioBitRate;
 }) {
   const { client, state } = usePortal();
   const store = desktop(client);
@@ -1839,6 +1928,8 @@ function QualityControls({
           highQuality={highQuality}
           chroma444={caps.chroma444}
           hdr={caps.hdr}
+          audio={audio}
+          audioBitRate={audioBitRate}
         />
       )}
     </>

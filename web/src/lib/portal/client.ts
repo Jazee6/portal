@@ -231,6 +231,9 @@ export class PortalClient {
   private video: MediaStream | null = null;
   private jitterTarget: number | null = null;
   private videoListeners = new Set<() => void>();
+  // Host 发来的 System Audio 音频轨（Hello.audio，新版 Host 且 Desktop 开放时才有）。
+  private audio: MediaStream | null = null;
+  private audioListeners = new Set<() => void>();
 
   // 续连。
   private resumeDeadline = 0;
@@ -526,6 +529,7 @@ export class PortalClient {
       resumeToken: this.resumeToken ?? undefined,
       // 认得出主视频轨，Host 可以多带一个色度辅助视频段（4:4:4）。
       auxVideo: true,
+      audio: true,
     });
     this.send(
       EnvelopeKind.HELLO,
@@ -702,7 +706,12 @@ export class PortalClient {
       });
     };
     pc.ontrack = (e) => {
-      if (this.pc !== pc || e.track.kind !== "video") return;
+      if (this.pc !== pc) return;
+      if (e.track.kind === "audio") {
+        this.setAudio(new MediaStream([e.track]));
+        return;
+      }
+      if (e.track.kind !== "video") return;
       // 第一个视频段是画面；之后的是 4:4:4 的色度辅助轨（Hello.auxVideo），只给接收路径 B 用。
       if (e.transceiver !== videoTransceivers(pc)[0]) {
         for (const l of this.videoListeners) l();
@@ -854,7 +863,10 @@ export class PortalClient {
         const pending = this.remoteCandidates;
         this.remoteCandidates = [];
         for (const c of pending) await pc.addIceCandidate(c);
-        await pc.setLocalDescription(await pc.createAnswer());
+        const answer = await pc.createAnswer();
+        // 不加 stereo=1 时 Chrome 和 Safari 按单声道解码 System Audio（见 protocol.md §7 音频）。
+        if (answer.sdp) answer.sdp = enableOpusStereo(answer.sdp);
+        await pc.setLocalDescription(answer);
         await this.sendSignal({
           case: "description",
           value: { type: SdpType.ANSWER, sdp: pc.localDescription?.sdp ?? "" },
@@ -976,6 +988,7 @@ export class PortalClient {
     this.earlySignals = [];
     this.remoteCandidates = [];
     this.setVideo(null);
+    this.setAudio(null);
     pc?.close();
   }
 
@@ -1059,6 +1072,54 @@ export class PortalClient {
     this.video = s;
     for (const l of this.videoListeners) l();
   }
+
+  // ===== System Audio =====
+
+  getAudio = (): MediaStream | null => this.audio;
+
+  onAudio = (listener: () => void): (() => void) => {
+    this.audioListeners.add(listener);
+    return () => this.audioListeners.delete(listener);
+  };
+
+  private setAudio(s: MediaStream | null) {
+    if (this.audio === s) return;
+    this.audio = s;
+    for (const l of this.audioListeners) l();
+  }
+}
+
+// enableOpusStereo 在 answer 的 Opus fmtp 里加上 stereo=1（浏览器按自己 answer 里的这一项决定是否按立体声解码）。
+// 没有 Opus 或已经有 stereo 时原样返回。
+export function enableOpusStereo(sdp: string): string {
+  const eol = sdp.includes("\r\n") ? "\r\n" : "\n";
+  const lines = sdp.split(eol);
+  const pts = new Set<string>();
+  for (const l of lines) {
+    const m = /^a=rtpmap:(\d+) opus\/48000\/2$/i.exec(l);
+    if (m) pts.add(m[1]);
+  }
+  if (pts.size === 0) return sdp;
+  const out: string[] = [];
+  const hasFmtp = new Set<string>();
+  for (const l of lines) {
+    const m = /^a=fmtp:(\d+) (.*)$/.exec(l);
+    if (m && pts.has(m[1])) {
+      hasFmtp.add(m[1]);
+      out.push(/(^|;)\s*stereo=/.test(m[2]) ? l : `${l};stereo=1`);
+      continue;
+    }
+    out.push(l);
+  }
+  // 没有 fmtp 行的 Opus：紧跟 rtpmap 补一行。
+  for (const pt of pts) {
+    if (hasFmtp.has(pt)) continue;
+    const i = out.findIndex(
+      (l) => l.toLowerCase() === `a=rtpmap:${pt} opus/48000/2`,
+    );
+    out.splice(i + 1, 0, `a=fmtp:${pt} stereo=1`);
+  }
+  return out.join(eol);
 }
 
 // videoTransceivers 按 m-line 顺序返回视频段：第一个是画面，第二个（有的话）是色度辅助轨。

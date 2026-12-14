@@ -39,7 +39,12 @@ import {
   seal,
   type Session,
 } from "./crypto";
-import { type Options, PortalClient, type State } from "./client";
+import {
+  enableOpusStereo,
+  type Options,
+  PortalClient,
+  type State,
+} from "./client";
 import { ShellSessions } from "./shell";
 import * as storage from "./storage";
 
@@ -822,5 +827,38 @@ describe("ShellSessions", () => {
     });
     await expect(ended).rejects.toMatchObject({ code: ErrorCode.NOT_FOUND });
     client.dispose();
+  });
+});
+
+describe("Opus 立体声", () => {
+  const answer = [
+    "v=0",
+    "m=audio 9 UDP/TLS/RTP/SAVPF 111 63",
+    "a=rtpmap:111 opus/48000/2",
+    "a=rtcp-fb:111 transport-cc",
+    "a=fmtp:111 minptime=10;useinbandfec=1",
+    "a=rtpmap:63 red/48000/2",
+    "",
+  ].join("\r\n");
+
+  test("在 Opus 的 fmtp 里加上 stereo=1，其他行不变", () => {
+    const out = enableOpusStereo(answer);
+    expect(out).toContain("a=fmtp:111 minptime=10;useinbandfec=1;stereo=1\r\n");
+    expect(out.split("\r\n").length).toBe(answer.split("\r\n").length);
+    expect(enableOpusStereo(out)).toBe(out);
+  });
+
+  test("没有 fmtp 行时补一行；没有 Opus 时原样返回", () => {
+    const bare = "m=audio 9 RTP 111\na=rtpmap:111 opus/48000/2\na=mid:2\n";
+    expect(enableOpusStereo(bare)).toBe(
+      "m=audio 9 RTP 111\na=rtpmap:111 opus/48000/2\na=fmtp:111 stereo=1\na=mid:2\n",
+    );
+    const video = "m=video 9 RTP 106\na=rtpmap:106 H264/90000\n";
+    expect(enableOpusStereo(video)).toBe(video);
+  });
+
+  test("已经有 stereo（哪怕是 0）时不改", () => {
+    const s = answer.replace("useinbandfec=1", "useinbandfec=1;stereo=0");
+    expect(enableOpusStereo(s)).toBe(s);
   });
 });

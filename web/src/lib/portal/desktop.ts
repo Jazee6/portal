@@ -2,6 +2,7 @@
 // 只在 Desktop 视图打开期间观看（start / stop 计数），其余时间不占用带宽；每次 P2P 连通（含续连）后先上报编码，再重新拉取并观看。
 import { Capability, ErrorCode } from "@portal/proto/common";
 import {
+  AudioBitRate,
   type Display,
   type DriverRequested,
   Quality,
@@ -73,6 +74,12 @@ export interface DesktopSnapshot {
   chroma444Host: boolean;
   // Host 支持 HDR（有 HEVC Main10 硬件编码器）；为假时面板不显示这一项，高画质也不开它。
   hdrHost: boolean;
+  // Host 转发 System Audio（StreamSettingsChanged.audio）；为假时不显示静音按钮和音频码率上限。
+  audioHost: boolean;
+  // System Audio 的码率上限，所有收听者共用，只有 Driver 能改。
+  audioBitRate: AudioBitRate;
+  // 本 Controller 把 System Audio 静音了，保存在 localStorage 里。
+  audioMuted: boolean;
 }
 
 // presetCaps 是预设里取决于两端能力的部分（见 PresetCaps）。
@@ -115,6 +122,9 @@ export class Desktop {
     highQualityHost: false,
     chroma444Host: false,
     hdrHost: false,
+    audioHost: false,
+    audioBitRate: AudioBitRate.AUDIO_BIT_RATE_96K,
+    audioMuted: loadAudioMuted(),
   };
   private listeners = new Set<() => void>();
   private requestListeners = new Set<DriverRequestListener>();
@@ -177,6 +187,13 @@ export class Desktop {
           this.patch({ chroma444Host: e.value.chroma444 });
         if (e.value.hdr !== this.snapshot.hdrHost)
           this.patch({ hdrHost: e.value.hdr });
+        const audioBitRate =
+          e.value.settings?.audioBitRate || AudioBitRate.AUDIO_BIT_RATE_96K;
+        if (
+          e.value.audio !== this.snapshot.audioHost ||
+          audioBitRate !== this.snapshot.audioBitRate
+        )
+          this.patch({ audioHost: e.value.audio, audioBitRate });
         this.onStreamSettings(normalizeEncode(e.value.settings));
       }
     });
@@ -261,6 +278,31 @@ export class Desktop {
     if (r.result.case !== "ack") throw desktopError(r.result);
   }
 
+  // 修改 System Audio 的码率上限（仅 Driver）。编码侧其他单项原样带上，Host 只改音频，不重新采集画面。
+  async setAudioBitRate(audioBitRate: AudioBitRate): Promise<void> {
+    const { stream } = this.snapshot;
+    if (!stream) return;
+    const r = await this.client.request({
+      request: {
+        case: "setStreamSettings",
+        value: { settings: { ...stream, audioBitRate } },
+      },
+    });
+    if (r.result.case !== "ack") throw desktopError(r.result);
+  }
+
+  // 本 Controller 静音或取消静音（任何人都能改）。所有收听者都静音时 Host 停止采集音频。
+  setAudioMuted(audioMuted: boolean): void {
+    if (audioMuted === this.snapshot.audioMuted) return;
+    this.patch({ audioMuted });
+    try {
+      localStorage.setItem(AUDIO_MUTED_KEY, audioMuted ? "1" : "0");
+    } catch {
+      // 隐私模式等：只在这次会话里生效。
+    }
+    if (this.usable) void this.reportReceive();
+  }
+
   // 修改本 Controller 的接收侧单项（任何人都能改）。和当前模式的预设不一致时记为自定义。
   setReceive(receive: ReceiveSettings): void {
     const caps = presetCaps(this.snapshot);
@@ -318,6 +360,7 @@ export class Desktop {
               this.snapshot.receive.lowLatencyJitter &&
               lowJitterParts().playout,
             webcodecs: this.snapshot.receive.webcodecs,
+            audioMuted: this.snapshot.audioMuted,
           },
         },
       });
@@ -370,7 +413,10 @@ export class Desktop {
       this.rx.refreshCodecs();
       this.reported = this.reportCodecs();
       // 新连接上 Host 按默认处理，只有不是默认值时需要重新发送。
-      if (!sameReceive(this.snapshot.receive, DEFAULT_RECEIVE))
+      if (
+        !sameReceive(this.snapshot.receive, DEFAULT_RECEIVE) ||
+        this.snapshot.audioMuted
+      )
         void this.reportReceive();
       void this.refresh();
     }
@@ -482,6 +528,16 @@ function lowJitterParts(): LowJitterParts {
     // 隐私模式等：按默认。
   }
   return pickLowJitterParts(v, navigator.userAgent);
+}
+
+const AUDIO_MUTED_KEY = "portal.audioMuted";
+
+function loadAudioMuted(): boolean {
+  try {
+    return localStorage.getItem(AUDIO_MUTED_KEY) === "1";
+  } catch {
+    return false;
+  }
 }
 
 // 屏幕是否能显示 HDR；没有 matchMedia（测试环境等）时为 undefined。
