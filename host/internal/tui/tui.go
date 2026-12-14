@@ -142,19 +142,22 @@ func (m *model) onKey(k tea.KeyPressMsg) tea.Cmd {
 	if key == "ctrl+c" {
 		return tea.Quit
 	}
+	// Approval 弹窗只占用 f / v / n：其他快捷键照常生效，链接泄露后被连接请求刷屏时仍能 Rotation、踢人、收回输入权。
 	if len(m.view.Approvals) > 0 {
 		id := m.view.Approvals[0].ID
 		switch key {
 		case "f":
 			m.p.Decide(id, portalv1.AccessLevel_ACCESS_LEVEL_FULL)
+			return nil
 		case "v":
 			if m.desktop() {
 				m.p.Decide(id, portalv1.AccessLevel_ACCESS_LEVEL_VIEW)
 			}
+			return nil
 		case "n":
 			m.p.Decide(id, portalv1.AccessLevel_ACCESS_LEVEL_UNSPECIFIED)
+			return nil
 		}
-		return nil
 	}
 	switch key {
 	case "r":
@@ -264,34 +267,35 @@ func (m *model) View() tea.View {
 	}
 	line("")
 
+	// Approval 弹窗显示在已连接列表上方，不替换它：等待 Approval 时 Host 仍能看到并处置已连接的 Controller。
 	if len(v.Approvals) > 0 {
 		line(m.approvalView(v))
-	} else {
-		title := bold.Render(i18n.T("controllers.title", "Count", len(v.Controllers)))
-		if v.DriverLocked {
-			title += "  " + warn.Render(i18n.T("driver.locked"))
+		line("")
+	}
+	title := bold.Render(i18n.T("controllers.title", "Count", len(v.Controllers)))
+	if v.DriverLocked {
+		title += "  " + warn.Render(i18n.T("driver.locked"))
+	}
+	line(title)
+	if len(v.Controllers) == 0 {
+		line(dim.Render("  " + i18n.T("controllers.empty")))
+	}
+	for _, c := range v.Controllers {
+		cursor := "  "
+		if c.ID == m.selected {
+			cursor = "› "
 		}
-		line(title)
-		if len(v.Controllers) == 0 {
-			line(dim.Render("  " + i18n.T("controllers.empty")))
+		row := pad(truncate(name(c), 20), 21) + pad(truncate(location(c), 24), 25) + pad(accessName(c.Access), 7) + pad(routeName(c), 8)
+		switch {
+		case c.Driver:
+			row += accent.Render(i18n.T("tag.driver"))
+		case c.DriverRequested:
+			row += warn.Render(i18n.T("tag.requesting"))
 		}
-		for _, c := range v.Controllers {
-			cursor := "  "
-			if c.ID == m.selected {
-				cursor = "› "
-			}
-			row := pad(truncate(name(c), 20), 21) + pad(truncate(location(c), 24), 25) + pad(accessName(c.Access), 7) + pad(routeName(c), 8)
-			switch {
-			case c.Driver:
-				row += accent.Render(i18n.T("tag.driver"))
-			case c.DriverRequested:
-				row += warn.Render(i18n.T("tag.requesting"))
-			}
-			if m.now.Sub(c.AdmittedAt) < highlightFor {
-				row = newRow.Render(row)
-			}
-			line(cursor + row)
+		if m.now.Sub(c.AdmittedAt) < highlightFor {
+			row = newRow.Render(row)
 		}
+		line(cursor + row)
 	}
 	line("")
 	if m.notice != "" && m.now.Sub(m.noticeAt) < 10*time.Second {
