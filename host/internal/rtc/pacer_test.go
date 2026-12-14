@@ -1,0 +1,133 @@
+package rtc
+
+import (
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/pion/interceptor"
+	"github.com/pion/rtp"
+	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media"
+)
+
+type recordWriter struct {
+	mu   sync.Mutex
+	seqs []uint16
+	at   []time.Time
+}
+
+func (w *recordWriter) Write(h *rtp.Header, _ []byte, _ interceptor.Attributes) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.seqs = append(w.seqs, h.SequenceNumber)
+	w.at = append(w.at, time.Now())
+	return 0, nil
+}
+
+func (w *recordWriter) count() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.seqs)
+}
+
+// 突发额度以内直接写出；超出的部分按速率写出，顺序不变；Close 丢掉排队的包。
+func TestBurstPacer(t *testing.T) {
+	// 估计 8 Mbps、1 倍：1 MB/s，突发额度取下限 19200 字节（16 个 1200 字节的包）。
+	p := newBurstPacer(1, 8_000_000)
+	defer func() { _ = p.Close() }()
+	rec := &recordWriter{}
+	w := p.BindLocalStream(&interceptor.StreamInfo{}, rec)
+	payload := make([]byte, 1200-12)
+	start := time.Now()
+	for i := range 100 {
+		if _, err := w.Write(&rtp.Header{Version: 2, SequenceNumber: uint16(i)}, payload, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := rec.count(); n != 16 {
+		t.Fatalf("突发额度内应直接写出 16 个包，写出 %d 个", n)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for rec.count() < 100 {
+		if time.Now().After(deadline) {
+			t.Fatalf("只写出 %d 个包", rec.count())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// 剩下 84 个包约 100 KB，按 1 MB/s 约 100 ms。
+	if d := rec.at[99].Sub(start); d < 80*time.Millisecond || d > 500*time.Millisecond {
+		t.Errorf("用了 %v 写完", d)
+	}
+	for i, s := range rec.seqs {
+		if s != uint16(i) {
+			t.Fatalf("第 %d 个写出的是 %d", i, s)
+		}
+	}
+	// 令牌用完后再来的包排队。
+	for i := range 40 {
+		_, _ = w.Write(&rtp.Header{Version: 2, SequenceNumber: uint16(200 + i)}, payload, nil)
+	}
+	_ = p.Close()
+	if p.queued() != 0 {
+		t.Error("Close 后不应还有排队的包")
+	}
+}
+
+// 打开实验开关后，大帧经 pacer 摊开，Controller 收到的序号连续。
+func TestPacingEndToEnd(t *testing.T) {
+	defer func(f float64) { pacingFactor = f }(pacingFactor)
+	pacingFactor = 1
+	hostSE, ctrlSE := vnetPair(t)
+	ctrl := browser(t, ctrlSE, nil)
+	got := make(chan uint16, 1024)
+	ctrl.OnTrack(func(tr *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		for {
+			p, _, err := tr.ReadRTP()
+			if err != nil {
+				return
+			}
+			got <- p.SequenceNumber
+		}
+	})
+	peer := startPair(t, ctrl, Options{Video: true, StartBitRate: 1_000_000, settings: hostSE}, Handlers{})
+	waitConnected(t, peer)
+	if peer.pacer == nil {
+		t.Fatal("应启用 pacer")
+	}
+	// 约 60 KB 的 IDR 帧，拆成约 50 个包；1 Mbps 时突发额度只有 16 个包。
+	frame := append([]byte{0, 0, 0, 1, 0x65}, make([]byte, 60_000)...)
+	var seqs []uint16
+	for range 3 {
+		seqs = seqs[:0]
+		if err := peer.Video().WriteFrame(webrtc.MimeTypeH264, media.Sample{Data: frame, Duration: time.Second / 30}); err != nil {
+			t.Fatal(err)
+		}
+		if peer.pacer.queued() == 0 {
+			t.Fatal("大帧应有一部分排队")
+		}
+		timeout := time.After(3 * time.Second)
+	collect:
+		for {
+			select {
+			case s := <-got:
+				seqs = append(seqs, s)
+			case <-timeout:
+				break collect
+			case <-time.After(1500 * time.Millisecond):
+				break collect
+			}
+		}
+		if len(seqs) >= 50 {
+			break
+		}
+	}
+	if len(seqs) < 50 {
+		t.Fatalf("只收到 %d 个包", len(seqs))
+	}
+	for i := 1; i < len(seqs); i++ {
+		if seqs[i] != seqs[i-1]+1 {
+			t.Fatalf("序号不连续：%d 之后是 %d", seqs[i-1], seqs[i])
+		}
+	}
+}

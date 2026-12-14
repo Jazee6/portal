@@ -163,6 +163,11 @@ func newAPI(bwe *gccOptions, settings *webrtc.SettingEngine) (*webrtc.API, error
 	if err := webrtc.RegisterDefaultInterceptors(m, reg); err != nil {
 		return nil, err
 	}
+	if bwe != nil && pacingFactor > 0 {
+		// 最后注册：最外层，见 burstPacer。
+		bwe.pacer = newBurstPacer(pacingFactor, bwe.start)
+		reg.Add(pacerFactory{bwe.pacer})
+	}
 	opts := []func(*webrtc.API){webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(reg)}
 	if settings != nil {
 		opts = append(opts, webrtc.WithSettingEngine(*settings))
@@ -173,6 +178,8 @@ func newAPI(bwe *gccOptions, settings *webrtc.SettingEngine) (*webrtc.API, error
 type gccOptions struct {
 	start, max int
 	got        cc.BandwidthEstimator
+	// pacer 是实验性的大帧 pacing（PORTAL_PACING），没打开时为 nil。
+	pacer *burstPacer
 }
 
 // Peer 是与一个 Controller 的 PeerConnection。
@@ -189,6 +196,8 @@ type Peer struct {
 
 	// bweDone 在 Close 时关闭，结束 watchBandwidth 的 goroutine。
 	bweDone chan struct{}
+	// pacer 是实验性的大帧 pacing（PORTAL_PACING），没打开时为 nil。
+	pacer *burstPacer
 
 	mu         sync.Mutex
 	remoteSet  bool
@@ -228,6 +237,9 @@ func NewPeer(api *webrtc.API, servers []webrtc.ICEServer, opts Options, h Handle
 		return nil, err
 	}
 	p := &Peer{pc: pc, h: h}
+	if bwe != nil {
+		p.pacer = bwe.pacer
+	}
 
 	ordered := true
 	p.control, err = pc.CreateDataChannel(ControlLabel, &webrtc.DataChannelInit{Ordered: &ordered})
@@ -307,7 +319,7 @@ func NewPeer(api *webrtc.API, servers []webrtc.ICEServer, opts Options, h Handle
 		return nil, err
 	}
 	if bwe != nil && bwe.got != nil && h.Bandwidth != nil {
-		p.watchBandwidth(bwe.got)
+		p.watchBandwidth(bwe.got, bwe.pacer)
 	}
 	h.Signal(&portalv1.SignalMessage{Message: &portalv1.SignalMessage_Description{Description: &portalv1.SessionDescription{
 		Type: portalv1.SdpType_SDP_TYPE_OFFER, Sdp: offer.SDP,
@@ -487,7 +499,7 @@ func drainRTCP(s *webrtc.RTPSender) {
 
 // watchBandwidth 把估计的变化交给 Handlers.Bandwidth。Pion 在各自的 goroutine 上回调，顺序不定，
 // 所以回调只做通知，由一个 goroutine 读取最新值，保证按顺序上报。
-func (p *Peer) watchBandwidth(e cc.BandwidthEstimator) {
+func (p *Peer) watchBandwidth(e cc.BandwidthEstimator, pacer *burstPacer) {
 	changed := make(chan struct{}, 1)
 	e.OnTargetBitrateChange(func(int) {
 		select {
@@ -507,6 +519,9 @@ func (p *Peer) watchBandwidth(e cc.BandwidthEstimator) {
 			}
 			if b := e.GetTargetBitrate(); b != last {
 				last = b
+				if pacer != nil {
+					pacer.SetRate(b)
+				}
 				p.h.Bandwidth(b)
 			}
 		}
