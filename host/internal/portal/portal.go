@@ -273,6 +273,9 @@ func (p *Portal) shutdown() {
 // closeAll 关闭所有连接，结束所有 Shell Session 与传输（删除未完成上传的 .portal-part）。
 func (p *Portal) closeAll() {
 	for _, c := range p.controllers {
+		if c.upgrade != nil {
+			c.upgrade.Stop()
+		}
 		if c.peer != nil {
 			c.peer.Close()
 		}
@@ -393,6 +396,10 @@ func (p *Portal) remove(id string) *controller {
 		}
 	}
 	p.dropClip(c)
+	if c.upgrade != nil {
+		c.upgrade.Stop()
+		c.upgrade = nil
+	}
 	if c.peer != nil {
 		c.peer.Close()
 	}
