@@ -350,8 +350,14 @@ func (c *winCapture) capture(enum com, d *device) error {
 			}
 		}
 		// 没有数据：按真实时间补静音（DTX 让它几乎不占带宽），一段声音的结尾不会卡在半帧上。
+		// 空档超过 resync（休眠、长时间卡住）时只补一帧把残留的半帧推出去：Hub 看到之后的时间戳跳过去会自己重新对齐，
+		// 不按真实时长补（休眠 10 分钟就是 230 MB 的静音和 3 万帧编码）。
 		if now := time.Now(); now.Sub(lastEnd) > silenceAfter {
-			n := int(now.Sub(lastEnd)*SampleRate/time.Second) * Channels
+			gap := now.Sub(lastEnd)
+			if gap > resync {
+				gap = FrameSamples * time.Second / SampleRate
+			}
+			n := int(gap*SampleRate/time.Second) * Channels
 			if cap(pcm) < n {
 				pcm = make([]float32, n)
 			}
