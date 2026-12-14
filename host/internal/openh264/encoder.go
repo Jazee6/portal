@@ -154,6 +154,10 @@ func (e *Encoder) Encode(y, u, v []byte, strideY, strideUV int, ms int64) (Frame
 	if e.enc == 0 {
 		return Frame{}, errors.New("openh264: encoder closed")
 	}
+	// 行距小于宽度（包括负数）时下面的长度检查不能保证编码器只读切片内的内存。
+	if strideY < e.w || strideUV < e.w/2 {
+		return Frame{}, fmt.Errorf("openh264: stride %d/%d too small for width %d", strideY, strideUV, e.w)
+	}
 	if len(y) < strideY*(e.h-1)+e.w || len(u) < strideUV*(e.h/2-1)+e.w/2 || len(v) < strideUV*(e.h/2-1)+e.w/2 {
 		return Frame{}, errors.New("openh264: plane too small")
 	}
@@ -180,11 +184,14 @@ func (e *Encoder) Encode(y, u, v []byte, strideY, strideUV int, ms int64) (Frame
 	out := make([]byte, 0, max(e.info.FrameSizeInBytes, 0))
 	for i := range int(min(max(e.info.LayerNum, 0), maxLayersOfFrame)) {
 		l := &e.info.LayerInfo[i]
-		if l.NalCount <= 0 || l.BsBuf == 0 {
+		if l.NalCount <= 0 || l.BsBuf == 0 || l.NalLengthInByte == 0 {
 			continue
 		}
 		size := 0
 		for _, n := range unsafe.Slice((*int32)(cPtr(l.NalLengthInByte)), l.NalCount) {
+			if n < 0 {
+				return Frame{}, fmt.Errorf("openh264: EncodeFrame: NAL length %d", n)
+			}
 			size += int(n)
 		}
 		out = append(out, unsafe.Slice((*byte)(cPtr(l.BsBuf)), size)...)
@@ -195,7 +202,8 @@ func (e *Encoder) Encode(y, u, v []byte, strideY, strideUV int, ms int64) (Frame
 // ForceKeyframe 让下一帧编成 IDR。
 func (e *Encoder) ForceKeyframe() {
 	if e.enc != 0 {
-		e.call(vForceIntraFrame, 1)
+		// ForceIntraFrame(bool bIDR, int iLayerId = -1)：C++ 的默认参数要显式传，-1 表示所有层。
+		e.call(vForceIntraFrame, 1, ^uintptr(0))
 	}
 }
 

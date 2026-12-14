@@ -70,6 +70,25 @@ func nalTypes(b []byte) []byte {
 	return out
 }
 
+func TestEncodeRejectsShortStride(t *testing.T) {
+	l := loadForTest(t)
+	const w, h = 64, 64
+	e, err := l.NewEncoder(Config{Width: w, Height: h, BitRate: 500_000, FPS: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	y, u, v := frame(w, h, 0)
+	for _, s := range [][2]int{{-w, w / 2}, {w - 2, w / 2}, {w, -w / 2}, {w, w/2 - 1}} {
+		if _, err := e.Encode(y, u, v, s[0], s[1], 0); err == nil {
+			t.Errorf("stride %v accepted", s)
+		}
+	}
+	if _, err := e.Encode(y, u, v, w, w/2, 0); err != nil {
+		t.Fatalf("valid stride: %v", err)
+	}
+}
+
 func TestEncoder(t *testing.T) {
 	l := loadForTest(t)
 	const w, h, n = 1280, 720, 60
