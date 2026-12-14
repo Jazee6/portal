@@ -2,6 +2,7 @@ package rtc
 
 import (
 	"maps"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -27,6 +28,13 @@ const (
 	// 小帧（静止补清、光标附近的变化）一次发完，不多出延迟；只有大帧（关键帧、大面积变化）超出的部分排队。
 	pacerBurst    = 10 * time.Millisecond
 	pacerMinBurst = 16 * 1200
+	// pacerMinRate：带宽估计为 0 或负数时按这个算，速率为 0 时排队的包永远攒不够令牌。
+	pacerMinRate = 100_000
+	// pacerMaxDelay：排队超过按 pacing 速率这么长时间能发的字节数时，最早的包不再等、直接写出，
+	// 弱网或 ICE 中断时队列不会无限增长，也不会在恢复后再多出数秒延迟。
+	pacerMaxDelay = 250 * time.Millisecond
+	// pacerMinWait：要等令牌时至少等这么久，浮点截断算出 0 时不空转。
+	pacerMinWait = time.Millisecond
 )
 
 // burstPacer 是挂在 interceptor 链最外层的令牌桶：令牌够、前面没有排队时直接写出，否则排队、按速率写出。
@@ -35,15 +43,16 @@ type burstPacer struct {
 	interceptor.NoOp
 	factor float64
 
-	mu     sync.Mutex
-	rate   float64 // 字节/秒
-	burst  float64
-	tokens float64
-	last   time.Time
-	queue  []pacedPacket
-	timer  *time.Timer
-	closed bool
-	now    func() time.Time
+	mu         sync.Mutex
+	rate       float64 // 字节/秒
+	burst      float64
+	tokens     float64
+	last       time.Time
+	queue      []pacedPacket
+	queueBytes int // queue 中的字节数
+	timer      *time.Timer
+	closed     bool
+	now        func() time.Time
 }
 
 type pacedPacket struct {
@@ -65,7 +74,7 @@ func (p *burstPacer) SetRate(bps int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.refill(p.now())
-	p.rate = float64(bps) * p.factor / 8
+	p.rate = float64(max(bps, pacerMinRate)) * p.factor / 8
 	p.burst = max(p.rate*pacerBurst.Seconds(), pacerMinBurst)
 	p.tokens = min(p.tokens, p.burst)
 }
@@ -97,6 +106,8 @@ func (p *burstPacer) BindLocalStream(info *interceptor.StreamInfo, w interceptor
 		}
 		// 调用方会复用缓冲：排队时复制一份。
 		p.queue = append(p.queue, pacedPacket{w: w, h: h.Clone(), payload: append([]byte(nil), payload...), attr: maps.Clone(attr)})
+		p.queueBytes += n
+		p.trim()
 		p.schedule()
 		return n, nil
 	})
@@ -109,10 +120,30 @@ func (p *burstPacer) schedule() {
 	}
 	need := float64(p.queue[0].h.MarshalSize()+len(p.queue[0].payload)) - p.tokens
 	wait := time.Duration(0)
-	if need > 0 && p.rate > 0 {
-		wait = time.Duration(need / p.rate * float64(time.Second))
+	if need > 0 {
+		wait = max(time.Duration(math.Ceil(need/p.rate*float64(time.Second))), pacerMinWait)
 	}
 	p.timer = time.AfterFunc(wait, p.drain)
+}
+
+// trim 在排队字节超过 pacerMaxDelay 对应的量时直接写出最早的包（令牌透支到 0）；调用方持有 mu。
+func (p *burstPacer) trim() {
+	limit := int(max(p.rate*pacerMaxDelay.Seconds(), 4*p.burst))
+	for p.queueBytes > limit && len(p.queue) > 0 {
+		p.pop()
+		p.tokens = min(p.tokens, 0)
+	}
+}
+
+// pop 写出队首的包；调用方持有 mu。
+func (p *burstPacer) pop() {
+	q := p.queue[0]
+	n := q.h.MarshalSize() + len(q.payload)
+	p.tokens -= float64(n)
+	p.queueBytes -= n
+	p.queue[0] = pacedPacket{}
+	p.queue = p.queue[1:]
+	_, _ = q.w.Write(&q.h, q.payload, q.attr)
 }
 
 func (p *burstPacer) drain() {
@@ -130,10 +161,7 @@ func (p *burstPacer) drain() {
 		if p.tokens < n && p.tokens < p.burst {
 			break
 		}
-		p.tokens -= n
-		p.queue[0] = pacedPacket{}
-		p.queue = p.queue[1:]
-		_, _ = q.w.Write(&q.h, q.payload, q.attr)
+		p.pop()
 	}
 	p.schedule()
 }
@@ -154,7 +182,7 @@ func (p *burstPacer) Close() error {
 		p.timer.Stop()
 		p.timer = nil
 	}
-	p.queue = nil
+	p.queue, p.queueBytes = nil, 0
 	return nil
 }
 

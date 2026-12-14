@@ -84,6 +84,36 @@ func TestBurstPacer(t *testing.T) {
 }
 
 // 打开实验开关后，大帧经 pacer 摊开，Controller 收到的序号连续。
+// 带宽估计为 0 时不空转（速率有下限），排队不超过 pacerMaxDelay 对应的量。
+func TestBurstPacerZeroRateAndQueueLimit(t *testing.T) {
+	p := newBurstPacer(1, 0)
+	defer func() { _ = p.Close() }()
+	if p.rate <= 0 {
+		t.Fatalf("rate = %v", p.rate)
+	}
+	rec := &recordWriter{}
+	w := p.BindLocalStream(&interceptor.StreamInfo{}, rec)
+	payload := make([]byte, 1200-12)
+	for i := range 1000 {
+		_, _ = w.Write(&rtp.Header{Version: 2, SequenceNumber: uint16(i)}, payload, nil)
+	}
+	limit := int(max(p.rate*pacerMaxDelay.Seconds(), 4*p.burst))
+	p.mu.Lock()
+	queued := p.queueBytes
+	p.mu.Unlock()
+	if queued > limit {
+		t.Fatalf("排队 %d 字节，上限 %d", queued, limit)
+	}
+	// 顺序不变。
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	for i, s := range rec.seqs {
+		if s != uint16(i) {
+			t.Fatalf("第 %d 个写出的是 %d", i, s)
+		}
+	}
+}
+
 func TestPacingEndToEnd(t *testing.T) {
 	defer func(f float64) { pacingFactor = f }(pacingFactor)
 	pacingFactor = 1
