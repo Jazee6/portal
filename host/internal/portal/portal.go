@@ -81,6 +81,8 @@ type Portal struct {
 	cmds       []func()
 	cmdReady   chan struct{}
 	cmdStopped bool
+	// outbox 是发往 Beacon 的帧，由 sendLoop 按顺序发送：Beacon 卡住时不占住事件循环。
+	outbox chan outFrame
 
 	keys        [][]byte // keys[0] 为当前 portalKey，其余为 Rotation 之前的
 	keyGen      uint64   // keys[0] 的代数，每次 Rotation 加一；keys[i] 的代数为 keyGen - i
@@ -138,6 +140,7 @@ func New(cfg Config) *Portal {
 	p := &Portal{
 		cfg:         cfg,
 		cmdReady:    make(chan struct{}, 1),
+		outbox:      make(chan outFrame, outboxSize),
 		updates:     make(chan Update, 64),
 		keys:        [][]byte{crypto.NewPortalKey()},
 		controllers: map[string]*controller{},
@@ -214,6 +217,7 @@ func (p *Portal) Run(ctx context.Context) error {
 	p.ctx = runCtx
 	defer close(p.updates)
 	defer p.stopCmds()
+	go p.sendLoop(runCtx)
 	p.startInput(runCtx)
 	p.startClipboard(runCtx)
 	p.publish(nil)
@@ -270,8 +274,34 @@ func (p *Portal) after(d time.Duration, f func()) {
 	time.AfterFunc(d, func() { p.post(f) })
 }
 
+// outboxSize 是排队等待发往 Beacon 的帧数上限。超出时丢弃新帧，与离线时 Send 丢帧一样（信令与控制都有超时重试）。
+const outboxSize = 256
+
+type outFrame struct {
+	f      *portalv1.HostFrame
+	result chan<- error // 非 nil 时回报发送结果
+}
+
+// send 把帧排进发送队列，不阻塞。
 func (p *Portal) send(f *portalv1.HostFrame) {
-	_ = p.cfg.Beacon.Send(p.ctx, f)
+	select {
+	case p.outbox <- outFrame{f: f}:
+	default:
+	}
+}
+
+func (p *Portal) sendLoop(ctx context.Context) {
+	for {
+		select {
+		case o := <-p.outbox:
+			err := p.cfg.Beacon.Send(ctx, o.f)
+			if o.result != nil {
+				o.result <- err
+			}
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // closeWait 是关闭 Portal 时等待 Beacon 确认的时间。
@@ -280,12 +310,22 @@ const closeWait = 2 * time.Second
 // shutdown 通知 Beacon 关闭 Portal，并等待 Beacon 断开连接（确认 Close 已送达）。
 func (p *Portal) shutdown() {
 	// 先通知 Beacon，让 Controller 收到 PORTAL_CLOSED，而不是先看到 P2P 断开再去续连。
-	err := p.cfg.Beacon.Send(p.ctx, &portalv1.HostFrame{Frame: &portalv1.HostFrame_Close{Close: &portalv1.Close{}}})
+	// Close 排在已排队的帧（如 Kick）之后发送。
+	timeout := time.After(closeWait)
+	result := make(chan error, 1)
+	err := errors.New("beacon: close not sent")
+	select {
+	case p.outbox <- outFrame{f: &portalv1.HostFrame{Frame: &portalv1.HostFrame_Close{Close: &portalv1.Close{}}}, result: result}:
+		select {
+		case err = <-result:
+		case <-timeout:
+		}
+	case <-timeout:
+	}
 	p.closeAll()
 	if err != nil {
 		return
 	}
-	timeout := time.After(closeWait)
 	for {
 		select {
 		case e, ok := <-p.cfg.Beacon.Events():

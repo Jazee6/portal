@@ -701,3 +701,38 @@ func TestPostKeepsOrder(t *testing.T) {
 		}
 	}
 }
+
+// stalledBeacon 的 Send 在 gate 关闭之前一直阻塞（半开的 TCP 连接）。
+type stalledBeacon struct {
+	*hub
+	gate chan struct{}
+}
+
+func (b *stalledBeacon) Send(ctx context.Context, f *portalv1.HostFrame) error {
+	if _, ok := f.GetFrame().(*portalv1.HostFrame_Envelope); ok {
+		select {
+		case <-b.gate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return b.hub.Send(ctx, f)
+}
+
+// TestStalledBeaconDoesNotBlockLoop：Beacon 写卡住时事件循环照常运行。
+func TestStalledBeaconDoesNotBlockLoop(t *testing.T) {
+	gate := make(chan struct{})
+	t.Cleanup(func() { close(gate) })
+	h := start(t, func(c *Config) { c.Beacon = &stalledBeacon{hub: c.Beacon.(*hub), gate: gate} })
+	env := &portalv1.HostFrame{Frame: &portalv1.HostFrame_Envelope{Envelope: &portalv1.Envelope{To: "c0123456789ab"}}}
+	for range 3 {
+		h.p.post(func() { h.p.send(env) })
+	}
+	done := make(chan struct{})
+	h.p.post(func() { close(done) })
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Beacon 写卡住了事件循环")
+	}
+}
