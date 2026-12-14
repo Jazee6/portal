@@ -356,6 +356,7 @@ func (s *winStream) setErr(err error) {
 // capture 是采集线程上的全部状态。
 type capture struct {
 	dev, ctx, dup             com
+	mt                        com // ID3D10Multithread（见 lockDevice），可能为 0
 	vdev, vctx, venum, vp     com
 	inView, outView           com
 	copyTex, nv12Tex, staging com
@@ -657,7 +658,7 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), curs
 	if err != nil {
 		return err
 	}
-	protectDevice(c.dev)
+	c.mt = protectDevice(c.dev)
 	dup1, err := c.duplicate(output, true)
 	if err != nil {
 		return err
@@ -831,7 +832,7 @@ func (c *capture) teardown() {
 	c.teardownZeroCopy()
 	c.hdr.release()
 	c.teardownGPU()
-	releaseAll(&c.dup, &c.ctx, &c.dev)
+	releaseAll(&c.dup, &c.mt, &c.ctx, &c.dev)
 }
 
 // acquire 等待新画面或光标变化（最多 wait），返回画面是否有变化；光标变化只推送，不出帧。错误表示需要重建（如 DXGI_ERROR_ACCESS_LOST）。
