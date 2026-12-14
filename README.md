@@ -47,6 +47,14 @@ curl -fsSL https://portal.vuiki.com/run | sh -s -- --no-desktop
 - Full 等级的人拥有你当前系统用户的全部权限。
 - 你需要信任提供网页的源站（官方或你自部署的 Beacon），详见 [ADR-0003](docs/adr/0003-fragment-key-approval-trust-model.md)。网页可以按下面的方法核对。
 
+## 自部署 Beacon
+
+不想依赖官方实例时，可以把 Beacon（网页、信令和 TURN 凭证签发）部署到自己的 Cloudflare 账号：
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Jazee6/portal)
+
+需要先在 Cloudflare 控制台创建一个 Realtime TURN Key。详细步骤和命令行部署见 [beacon/README.md](beacon/README.md#自部署)。
+
 ## 核对网页
 
 网页构建是可复现的：同一个提交在任何机器上构建，产物都逐字节一致。构建时会写出 `SHA256SUMS`（逐文件的 SHA-256，按路径排序）和 `build.json`（构建所用的提交，以及 `SHA256SUMS` 本身的 SHA-256）。Beacon 在 `/version.json` 的 `webCommit`、`webBuildSha256` 中公布这两项；每个 Host Release 也附有同一提交的 `web-build.json` 和 `web-SHA256SUMS`。

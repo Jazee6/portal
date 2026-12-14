@@ -16,7 +16,16 @@ export default function setup() {
   mkdirSync(assets, { recursive: true });
   execFileSync(
     "wrangler",
-    ["deploy", "--dry-run", "--outdir", BUILD_DIR, "--assets", assets],
+    [
+      "deploy",
+      "--dry-run",
+      "-c",
+      "../wrangler.jsonc",
+      "--outdir",
+      BUILD_DIR,
+      "--assets",
+      assets,
+    ],
     {
       cwd,
       stdio: "pipe",

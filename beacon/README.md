@@ -19,34 +19,53 @@ Beacon 不保存任何持久的业务数据：每个 Portal 一个 `PortalDO`，
 
 ## 自部署
 
-需要一个 Cloudflare 账号（Workers 免费版即可使用 Durable Objects 的 SQLite 存储）。
+需要一个 Cloudflare 账号（Workers 免费版即可使用 Durable Objects 的 SQLite 存储），先在控制台 **Realtime → TURN** 创建一个 TURN Key，记下 Key ID 和 API Token。
 
-1. 在 Cloudflare 控制台 **Realtime → TURN** 创建一个 TURN Key，记下 Key ID 和 API Token。
-2. 配置 secret：
+### 用 Deploy to Cloudflare 按钮
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Jazee6/portal)
+
+按钮会把整个仓库复制到你的 GitHub 账号，创建 Worker 和 Durable Object，并连接 Workers Builds：之后推送到这个仓库就会自动部署。设置页上：
+
+- 填写 `TURN_KEY_ID`、`TURN_KEY_API_TOKEN`；
+- 构建命令 `bun run build`、部署命令 `bun run deploy` 来自根目录的 `package.json`，保持不变。
+
+部署完成后，Host 版本固定在复制时的 `vars.HOST_VERSION`。要跟进新版本，从上游同步这个仓库（GitHub 的 **Sync fork**，或合并上游的 main），推送后自动重新部署。
+
+### 用命令行
+
+1. 配置 secret（在仓库根目录）：
 
    ```sh
-   cd beacon
+   bun install
    bunx wrangler secret put TURN_KEY_ID
    bunx wrangler secret put TURN_KEY_API_TOKEN
    ```
 
    `wrangler.jsonc` 的 `secrets.required` 列出了这两项，缺少时 `wrangler deploy` 会直接失败。（本地开发未配置时只给出警告，Beacon 只下发 STUN。）
 
-3. 按需修改 `wrangler.jsonc`：
-   - `name`：Worker 名称；
-   - `ratelimits`：按 IP 的限流参数。`namespace_id` 在同一账号内须唯一，有冲突时改成其他整数；
-   - `vars.HOST_GRACE_SECONDS`：Host 断线后保留 Portal 的秒数（默认 60）；
-   - `vars.HOST_VERSION`：`/run`、`/run.ps1` 下载的 Host 版本（如 `0.1.0`）。不是有效版本号时脚本提示后退出；
-   - `vars.RELEASE_URL`：Host 二进制所在的 GitHub Releases（默认官方仓库），用自己的 fork 发布时改掉。
-4. 构建网页并部署：
+2. 构建网页并部署：
 
    ```sh
-   bun install
-   bun run --filter @portal/beacon deploy
+   bun run build
+   bun run deploy
    ```
 
-5. （可选）TURN 软配额，默认关闭，见下一节。
-6. 用自部署实例的 `/run`（`curl -fsSL https://<你的域名>/run | sh`）启动的 Host 会自动连接该实例；已安装的 Host 用 `--beacon https://<你的域名>` 或环境变量 `PORTAL_BEACON` 指定。
+   `deploy` 部署的是 Vite 生成的 `web/dist/portal_beacon/wrangler.json`（包含网页资源），所以要先 `build`。
+
+### 配置
+
+两种方式共用根目录的 `wrangler.jsonc`，按需修改：
+
+- `name`：Worker 名称；
+- `ratelimits`：按 IP 的限流参数。`namespace_id` 在同一账号内须唯一，有冲突时改成其他整数；
+- `vars.HOST_GRACE_SECONDS`：Host 断线后保留 Portal 的秒数（默认 60）；
+- `vars.HOST_VERSION`：`/run`、`/run.ps1` 下载的 Host 版本（如 `0.1.0`）。不是有效版本号时脚本提示后退出；
+- `vars.RELEASE_URL`：Host 二进制所在的 GitHub Releases（默认官方仓库），用自己的 fork 发布时改掉。
+
+TURN 软配额默认关闭，见下一节。
+
+用自部署实例的 `/run`（`curl -fsSL https://<你的域名>/run | sh`）启动的 Host 会自动连接该实例；已安装的 Host 用 `--beacon https://<你的域名>` 或环境变量 `PORTAL_BEACON` 指定。
 
 ## TURN 软配额（可选）
 
@@ -73,5 +92,5 @@ TURN 凭证的有效期是 `vars.TURN_TTL_SECONDS`（默认 24 小时）。中�
 
 ## 开发与测试
 
-- `bun run dev`（仓库根目录）：Vite 同时运行网页和 workerd 中的 Beacon。本地需要 TURN 时，把 `.dev.vars.example` 复制为 `.dev.vars` 并填写。
+- `bun run dev`（仓库根目录）：Vite 同时运行网页和 workerd 中的 Beacon。本地需要 TURN 时，把根目录的 `.dev.vars.example` 复制为 `.dev.vars` 并填写。
 - `bun run --filter @portal/beacon test`：`src/**/*.test.ts` 为纯逻辑单测；`test/**/*.test.ts` 先用 `wrangler deploy --dry-run` 打包，再用 Miniflare 在 workerd 中运行 Worker，通过真实的 WebSocket 测试 PortalDO 与 NameplateRegistry。TURN API 由 Miniflare 的 `outboundService` 模拟。

@@ -11,7 +11,9 @@
     "dev": "bun scripts/dev.ts",
     "gen": "buf generate",
     "gen:check": "buf generate && git diff --exit-code -- proto/ts host/internal/proto && test -z \"$(git status --porcelain -- proto/ts host/internal/proto)\"",
-    "build": "bun run --filter @portal/web build && go -C host build ./...",
+    "build": "bun run --filter @portal/web build",
+    "build:host": "go -C host build ./...",
+    "deploy": "wrangler deploy -c web/dist/portal_beacon/wrangler.json",
     "lint": "bun run lint:proto && bun run lint:ts && bun run lint:go",
     "lint:proto": "buf lint && buf format --diff --exit-code",
     "lint:ts": "oxlint && bun run --filter '*' typecheck",
@@ -24,6 +26,17 @@
     "@bufbuild/buf": "^1.75.0",
     "@bufbuild/protoc-gen-es": "^2.17.0",
     "oxlint": "^1.95.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "wrangler": "^4.169.1"
+  },
+  "cloudflare": {
+    "bindings": {
+      "TURN_KEY_ID": {
+        "description": "Cloudflare Realtime TURN 的 Key ID：在控制台 **Realtime → TURN** 创建一个 TURN Key 后获得。"
+      },
+      "TURN_KEY_API_TOKEN": {
+        "description": "同一个 TURN Key 的 API Token（只在创建时显示一次）。"
+      }
+    }
   }
 }

@@ -9,6 +9,7 @@
         "@bufbuild/protoc-gen-es": "^2.17.0",
         "oxlint": "^1.95.0",
         "typescript": "^7.0.2",
+        "wrangler": "^4.169.1",
       },
     },
     "beacon": {

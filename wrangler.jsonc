@@ -1,7 +1,9 @@
 {
-  "$schema": "../node_modules/wrangler/config-schema.json",
+  // Beacon 的 Worker 配置。放在仓库根目录是为了 Deploy to Cloudflare 按钮：按钮复制整个仓库，
+  // 在根目录读取这份配置（Durable Object、secret 等），构建和部署命令来自根目录 package.json。
+  "$schema": "node_modules/wrangler/config-schema.json",
   "name": "portal-beacon",
-  "main": "./src/index.ts",
+  "main": "./beacon/src/index.ts",
   "compatibility_date": "2026-11-20",
   // 网页由 web/ 的 Vite 构建（@cloudflare/vite-plugin 自动设置 assets.directory）
   "assets": {

@@ -32,7 +32,7 @@ export default defineConfig({
       outdir: "./src/paraglide",
       strategy: ["localStorage", "preferredLanguage", "baseLocale"],
     }),
-    cloudflare({ configPath: "../beacon/wrangler.jsonc" }),
+    cloudflare({ configPath: "../wrangler.jsonc" }),
   ],
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },

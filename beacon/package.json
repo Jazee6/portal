@@ -3,10 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "cf-typegen": "wrangler types",
-    "typecheck": "wrangler types && tsc --noEmit",
+    "cf-typegen": "wrangler types -c ../wrangler.jsonc worker-configuration.d.ts",
+    "typecheck": "bun run cf-typegen && tsc --noEmit",
     "test": "vitest run --passWithNoTests",
-    "deploy": "cd ../web && bun run build && wrangler deploy"
+    "deploy": "cd .. && bun run build && bun run deploy"
   },
   "dependencies": {
     "@bufbuild/protobuf": "^2.17.0",
