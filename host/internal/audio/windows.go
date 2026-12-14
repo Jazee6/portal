@@ -206,6 +206,9 @@ func (d *device) close() {
 	d.client.release()
 }
 
+// syscallN 与 vcall 一样标 uintptrescapes：调用方当场转成 uintptr 的指针在调用期间有效。
+//
+//go:uintptrescapes
 func syscallN(p *windows.LazyProc, args ...uintptr) uintptr {
 	r, _, _ := p.Call(args...)
 	return r

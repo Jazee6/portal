@@ -140,6 +140,9 @@ func (l *Lib) NewEncoder(c Config) (*Encoder, error) {
 }
 
 // call 调用 vtable 中的第 i 个函数，第一个参数是编码器本身。
+// uintptrescapes 让调用方当场转成 uintptr 的指针所指对象留在堆上，调用期间不随栈搬移。
+//
+//go:uintptrescapes
 func (e *Encoder) call(i int, args ...uintptr) int32 {
 	fn := *(*uintptr)(cPtr(e.vtbl + uintptr(i)*unsafe.Sizeof(uintptr(0))))
 	r, _, _ := purego.SyscallN(fn, append([]uintptr{e.enc}, args...)...)
