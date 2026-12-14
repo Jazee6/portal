@@ -2,6 +2,7 @@ package portal
 
 import (
 	"context"
+	"math"
 	"sync/atomic"
 	"time"
 
@@ -176,7 +177,7 @@ func (p *Portal) pointerHandler(c *controller) func([]byte) {
 			switch {
 			case m.GetRel() != nil:
 				c.rel.catchUp(in, m.GetRel())
-			case display != "":
+			case display != "" && finite(m.GetX(), m.GetY()):
 				in.Move(display, float64(m.GetX()), float64(m.GetY()))
 			}
 		})
@@ -208,18 +209,40 @@ func inject(in desktop.Input, display string, rel *relMotion, ev *portalv1.Input
 		case e.Button.GetRel() != nil:
 			rel.catchUp(in, e.Button.GetRel())
 			in.ButtonHere(b, e.Button.GetDown())
-		default:
+		case finite(e.Button.GetX(), e.Button.GetY()):
 			in.Button(display, float64(e.Button.GetX()), float64(e.Button.GetY()), b, e.Button.GetDown())
 		}
 	case *portalv1.InputEvent_Wheel:
 		w := e.Wheel
+		dx, dy := wheelDelta(w.GetDx()), wheelDelta(w.GetDy())
 		switch {
 		case display == "":
 		case w.GetRel() != nil:
 			rel.catchUp(in, w.GetRel())
-			in.WheelHere(float64(w.GetDx()), float64(w.GetDy()))
-		default:
-			in.Wheel(display, float64(w.GetX()), float64(w.GetY()), float64(w.GetDx()), float64(w.GetDy()))
+			in.WheelHere(dx, dy)
+		case finite(w.GetX(), w.GetY()):
+			in.Wheel(display, float64(w.GetX()), float64(w.GetY()), dx, dy)
 		}
 	}
+}
+
+// maxWheel 是一条滚轮事件的最大位移（像素）。
+const maxWheel = 10_000
+
+// wheelDelta 把滚轮位移限制在 ±maxWheel：NaN、±Inf 当作 0。平台层把小数部分留到下一次，一个 NaN 会让之后的滚轮全部失效。
+func wheelDelta(v float32) float64 {
+	if !finite(v) {
+		return 0
+	}
+	return math.Max(-maxWheel, math.Min(maxWheel, float64(v)))
+}
+
+// finite 报告 vs 都不是 NaN 或 ±Inf。
+func finite(vs ...float32) bool {
+	for _, v := range vs {
+		if f := float64(v); math.IsNaN(f) || math.IsInf(f, 0) {
+			return false
+		}
+	}
+	return true
 }

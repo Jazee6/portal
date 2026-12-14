@@ -312,3 +312,15 @@ func TestInputPermission(t *testing.T) {
 	}
 	h.wait("TUI 显示已授权", func(v View) bool { return v.Input == InputReady })
 }
+
+func TestWheelDeltaSanitized(t *testing.T) {
+	nan, inf := float32(math.NaN()), float32(math.Inf(1))
+	for in, want := range map[float32]float64{3.5: 3.5, nan: 0, inf: 0, -inf: 0, 1e9: maxWheel, -1e9: -maxWheel} {
+		if got := wheelDelta(in); got != want {
+			t.Errorf("wheelDelta(%v) = %v", in, got)
+		}
+	}
+	if finite(1, nan) || !finite(1, 2) {
+		t.Error("finite")
+	}
+}

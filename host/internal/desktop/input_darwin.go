@@ -337,6 +337,10 @@ func (m *macInput) WheelHere(dx, dy float64) { m.wheelAt(m.here(), dx, dy) }
 func (m *macInput) wheelAt(pt cgPoint, dx, dy float64) {
 	m.restX += dx
 	m.restY += dy
+	if math.IsNaN(m.restX+m.restY) || math.IsInf(m.restX+m.restY, 0) {
+		m.restX, m.restY = 0, 0 // 不让一个非法值让之后的滚轮全部失效（调用方已过滤，这里兜底）
+		return
+	}
 	wx, wy := math.Trunc(m.restX), math.Trunc(m.restY)
 	m.restX -= wx
 	m.restY -= wy

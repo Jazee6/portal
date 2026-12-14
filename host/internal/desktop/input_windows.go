@@ -282,6 +282,10 @@ func (w *winInput) WheelHere(dx, dy float64) {
 	// 网页向下为正，Windows 的 WHEEL 向上为正；HWHEEL 向右为正。
 	w.restX += dx * wheelDelta / wheelPixels
 	w.restY -= dy * wheelDelta / wheelPixels
+	if math.IsNaN(w.restX+w.restY) || math.IsInf(w.restX+w.restY, 0) {
+		w.restX, w.restY = 0, 0 // 不让一个非法值让之后的滚轮全部失效（调用方已过滤，这里兜底）
+		return
+	}
 	wx, wy := math.Trunc(w.restX), math.Trunc(w.restY)
 	w.restX -= wx
 	w.restY -= wy

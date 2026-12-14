@@ -64,3 +64,18 @@ func TestClipboardRoundTrip(t *testing.T) {
 		t.Fatalf("只写文本后读回 %+v", got)
 	}
 }
+
+// 非法 UTF-8 不能先清空本机剪贴板再失败（不碰剪贴板就返回错误）。
+func TestMacClipboardRejectsInvalidUTF8(t *testing.T) {
+	cb, err := NewClipboard()
+	if err != nil {
+		t.Skip(err)
+	}
+	before := cb.ChangeCount()
+	if _, err := cb.Write(Clip{Text: "a\xffb"}); err == nil {
+		t.Fatal("应拒绝非法 UTF-8")
+	}
+	if cb.ChangeCount() != before {
+		t.Fatal("剪贴板被改动了")
+	}
+}
