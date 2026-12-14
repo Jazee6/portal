@@ -169,6 +169,76 @@ func (p *Portal) view() View {
 	return v
 }
 
+// maxPendingNotices 是等待界面读取的 Notice 上限，超出时丢弃新的 Notice（View 仍更新）。
+const maxPendingNotices = 256
+
+// publish 记下最新的 View 与 n（可为 nil），由 forward 交给界面。不阻塞：界面读得慢时只保留最新的 View，Notice 按顺序保留。
 func (p *Portal) publish(n *Notice) {
-	p.updates <- Update{View: p.view(), Notice: n}
+	v := p.view()
+	p.pubMu.Lock()
+	p.pubView = &v
+	if n != nil && len(p.pubNotices) < maxPendingNotices {
+		p.pubNotices = append(p.pubNotices, n)
+	}
+	p.pubMu.Unlock()
+	select {
+	case p.pubReady <- struct{}{}:
+	default:
+	}
 }
+
+// takeUpdates 取出待发送的更新：每个 Notice 一条（带最新的 View），没有 Notice 时只发 View。
+func (p *Portal) takeUpdates() []Update {
+	p.pubMu.Lock()
+	defer p.pubMu.Unlock()
+	v, ns := p.pubView, p.pubNotices
+	p.pubView, p.pubNotices = nil, nil
+	if v == nil {
+		return nil
+	}
+	if len(ns) == 0 {
+		return []Update{{View: *v}}
+	}
+	us := make([]Update, len(ns))
+	for i, n := range ns {
+		us[i] = Update{View: *v, Notice: n}
+	}
+	return us
+}
+
+// forward 把更新交给 Updates 的读取方。stop 关闭后送出剩下的更新再返回；abort 关闭时立即返回（读取方已不读）。
+func (p *Portal) forward(stop, abort <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	for {
+		stopping := false
+		select {
+		case <-p.pubReady:
+		case <-stop:
+			stopping = true
+		}
+		for _, u := range p.takeUpdates() {
+			select {
+			case p.updates <- u:
+			case <-abort:
+				return
+			}
+		}
+		if stopping {
+			return
+		}
+	}
+}
+
+// stopForward 结束 forward 并关闭 Updates：最多等 updatesFlush 让读取方取走最后的更新。
+func (p *Portal) stopForward(stop, abort chan struct{}, done <-chan struct{}) {
+	close(stop)
+	select {
+	case <-done:
+	case <-time.After(updatesFlush):
+		close(abort)
+		<-done
+	}
+	close(p.updates)
+}
+
+const updatesFlush = time.Second

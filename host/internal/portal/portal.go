@@ -83,6 +83,11 @@ type Portal struct {
 	cmdStopped bool
 	// outbox 是发往 Beacon 的帧，由 sendLoop 按顺序发送：Beacon 卡住时不占住事件循环。
 	outbox chan outFrame
+	// pubView、pubNotices 是还没交给界面的更新（见 publish）。
+	pubMu      sync.Mutex
+	pubView    *View
+	pubNotices []*Notice
+	pubReady   chan struct{}
 
 	keys        [][]byte // keys[0] 为当前 portalKey，其余为 Rotation 之前的
 	keyGen      uint64   // keys[0] 的代数，每次 Rotation 加一；keys[i] 的代数为 keyGen - i
@@ -141,6 +146,7 @@ func New(cfg Config) *Portal {
 		cfg:         cfg,
 		cmdReady:    make(chan struct{}, 1),
 		outbox:      make(chan outFrame, outboxSize),
+		pubReady:    make(chan struct{}, 1),
 		updates:     make(chan Update, 64),
 		keys:        [][]byte{crypto.NewPortalKey()},
 		controllers: map[string]*controller{},
@@ -215,7 +221,9 @@ func (p *Portal) Run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	p.ctx = runCtx
-	defer close(p.updates)
+	stop, abort, forwarded := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go p.forward(stop, abort, forwarded)
+	defer p.stopForward(stop, abort, forwarded)
 	defer p.stopCmds()
 	go p.sendLoop(runCtx)
 	p.startInput(runCtx)

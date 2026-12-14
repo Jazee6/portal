@@ -736,3 +736,47 @@ func TestStalledBeaconDoesNotBlockLoop(t *testing.T) {
 		t.Fatal("Beacon 写卡住了事件循环")
 	}
 }
+
+// TestUnreadUpdatesDoNotBlockLoop：界面不读 Updates 时事件循环照常运行，Run 也能结束。
+func TestUnreadUpdatesDoNotBlockLoop(t *testing.T) {
+	hb := newHub(t)
+	p := New(Config{
+		Beacon:       hb,
+		PortalID:     testPortalID,
+		Link:         func(id, f string) string { return "https://beacon.test/p/" + id + "#" + f },
+		HostVersion:  "test",
+		Capabilities: []portalv1.Capability{portalv1.Capability_CAPABILITY_FILES},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- p.Run(ctx) }()
+	hb.events <- beacon.Online{}
+	for range 500 {
+		p.post(func() { p.publish(&Notice{Kind: NoticeOpenH264}) })
+	}
+	ok := make(chan struct{})
+	p.post(func() { close(ok) })
+	select {
+	case <-ok:
+	case <-time.After(3 * time.Second):
+		t.Fatal("没人读 Updates 时事件循环卡住了")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("Run 结束时应返回原因")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run 没有结束")
+	}
+	n := 0
+	for u := range p.Updates() {
+		if u.Notice != nil {
+			n++
+		}
+	}
+	if n == 0 || n > maxPendingNotices+64 {
+		t.Fatalf("收到 %d 条 Notice", n)
+	}
+}
