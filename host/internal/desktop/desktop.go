@@ -826,7 +826,8 @@ func (h *Hub) retarget(id string, st *stream) {
 	if h.lead != nil && st.viewers[h.lead] != nil {
 		est = h.estimates[h.lead]
 	}
-	st.rate.follow(now, est)
+	_, _, curLimit := encodeSize(h.encodeQuality(st), h.settings.HighBitRate, st.width, st.height)
+	st.rate.follow(now, est, curLimit)
 	if wait := st.rate.probe(now); wait > 0 && !st.rate.probeTimer {
 		// 画面静止时没有新的估计回调，到时间再检查一次。
 		st.rate.probeTimer = true

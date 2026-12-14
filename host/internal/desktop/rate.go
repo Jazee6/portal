@@ -1,6 +1,9 @@
 package desktop
 
-import "time"
+import (
+	"cmp"
+	"time"
+)
 
 // 码率控制：编码码率跟随 Driver 的带宽估计（GCC），档位只给分辨率和码率上限；帧率随码率降低。
 // 自动档在估计持续偏低时降到流畅的分辨率，持续够用时再升回清晰。
@@ -121,16 +124,26 @@ func (r *rateState) sent(now time.Time, n int) int {
 	return r.sentRate
 }
 
-// follow 按新的估计 est（0 表示没有）更新 target。
-func (r *rateState) follow(now time.Time, est int) {
+// follow 按新的估计 est（0 表示没有）更新 target。limit 是当前档位的码率上限。
+func (r *rateState) follow(now time.Time, est, limit int) {
 	if est <= 0 {
 		r.target, r.est, r.probing = 0, 0, false
 		return
 	}
 	// GCC 检测到拥塞（延迟增长或丢包）时把估计降到收到速率的 0.85 倍左右。
 	dropping := r.est > 0 && est < r.est*95/100
-	r.est = est
+	if r.probing && !dropping {
+		// probing 时与期间的峰值比：估计一点点往下掉（每次不到 5%）也要能认出来，不能一直按上限灌。
+		r.est = max(r.est, est)
+	} else {
+		r.est = est
+	}
 	t := max(int(float64(est)*rateHeadroom), minBitRate)
+	if r.probing && limit > 0 && t >= limit {
+		// 估计已经够档位上限：带宽确实恢复了，回到正常跟随。
+		r.target, r.probing = t, false
+		return
+	}
 	if r.target > 0 && r.bitRate > 0 {
 		sent := r.sent(now, 0)
 		switch {
@@ -147,8 +160,9 @@ func (r *rateState) follow(now time.Time, est int) {
 			t = min(t, max(r.target, sent*3/2))
 		}
 	}
-	// 没有估计时用的是档位码率（r.bitRate），第一次估计就低于它也算降。
-	if t < r.target || (r.target == 0 && t < r.bitRate) {
+	// 没有估计时用的是档位码率（r.bitRate；Stream 还没打开时是档位上限），第一次估计就低于它也算降，
+	// 否则之后静止时 probe 不会把码率放回去。
+	if t < r.target || (r.target == 0 && t < cmp.Or(r.bitRate, limit)) {
 		r.dropAt, r.probing = now, false
 	}
 	r.target = t

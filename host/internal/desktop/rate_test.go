@@ -454,3 +454,39 @@ func TestHubHighQualitySettings(t *testing.T) {
 		t.Fatal("不降分辨率时自动档切换了分辨率")
 	}
 }
+
+// probing 时估计逐步下跌（每次不到 5%）也要退出 probing 跟着降，不能一直按上限发。
+func TestRateProbingGradualDecline(t *testing.T) {
+	now := time.Now()
+	r := rateState{target: MaxBitRate, probing: true, bitRate: 10_000_000, est: 4_000_000, sentRate: 10_000_000, sentSince: now}
+	est := 4_000_000
+	for range 20 {
+		est = est * 97 / 100
+		r.follow(now, est, 10_000_000)
+		if !r.probing {
+			break
+		}
+	}
+	if r.probing || r.target >= MaxBitRate {
+		t.Fatalf("估计跌到 %d 仍在 probing，target=%d", est, r.target)
+	}
+}
+
+// probing 时估计达到档位上限：带宽已恢复，退出 probing。
+func TestRateProbingReachesLimit(t *testing.T) {
+	now := time.Now()
+	r := rateState{target: MaxBitRate, probing: true, bitRate: 10_000_000, est: 1_000_000, sentRate: 10_000_000, sentSince: now}
+	r.follow(now, 12_000_000, 10_000_000)
+	if r.probing || r.target != 10_800_000 {
+		t.Fatalf("probing=%v target=%d", r.probing, r.target)
+	}
+}
+
+// Stream 打开之前就收到偏低的估计：也要记下降码率的时间，之后静止时 probe 才会放回上限。
+func TestRateFirstEstimateBeforeOpen(t *testing.T) {
+	var r rateState
+	r.follow(time.Now(), 1_000_000, 10_000_000)
+	if r.dropAt.IsZero() {
+		t.Fatal("没有记下降码率的时间")
+	}
+}
