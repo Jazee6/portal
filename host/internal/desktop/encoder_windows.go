@@ -239,6 +239,8 @@ type mfEncoder struct {
 	errRun    int
 	failed    bool
 	gpuFailed bool
+	// dead：异步 MFT 已停止工作（GetEvent 出错或报告了致命的 MEError），不会再有输出，要重建。
+	dead bool
 	// 诊断计数。
 	inputs, outputs int
 	lastErr         error
@@ -858,6 +860,27 @@ func (e *mfEncoder) errLocked(err error) {
 	}
 }
 
+// fatalLocked 记下让编码器无法继续的错误：零拷贝时直接改走系统内存，AV1 / H265 直接让 Hub 改编码，其他情况由采集重建。
+func (e *mfEncoder) fatalLocked(err error) {
+	e.lastErr = err
+	e.dead = true
+	if e.gpu {
+		e.gpuFailed = true
+		return
+	}
+	if (e.kind == CodecAV1 || e.kind == CodecH265) && e.fail != nil && !e.failed {
+		e.failed = true
+		go e.fail(err)
+	}
+}
+
+// Dead 报告编码器是否已经停止工作（见 mfEncoder.dead）。
+func (e *mfEncoder) Dead() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.dead
+}
+
 func emptySample(size uint32) (com, error) {
 	var buf, s com
 	r, _, _ := procMFCreateMemoryBuffer.Call(uintptr(size), uintptr(unsafe.Pointer(&buf)))
@@ -973,11 +996,21 @@ func (e *mfEncoder) eventLoop() {
 	defer comThread()()
 	for {
 		var ev com
-		if check("GetEvent", vcall(e.events, 3, 0, uintptr(unsafe.Pointer(&ev)))) != nil {
+		if err := check("GetEvent", vcall(e.events, 3, 0, uintptr(unsafe.Pointer(&ev)))); err != nil {
+			// 不是 Close 引起的（如驱动重置、设备移除）：编码器不会再出帧，马上让采集重建，不要一直停在最后一帧。
+			e.mu.Lock()
+			if !e.closed {
+				e.fatalLocked(err)
+			}
+			e.mu.Unlock()
 			return
 		}
 		var typ uint32
 		vcall(ev, 33, uintptr(unsafe.Pointer(&typ)))
+		var status uint32
+		if typ == meError {
+			vcall(ev, 35, uintptr(unsafe.Pointer(&status))) // IMFMediaEvent::GetStatus
+		}
 		ev.release()
 		e.mu.Lock()
 		if e.closed {
@@ -986,7 +1019,12 @@ func (e *mfEncoder) eventLoop() {
 		}
 		switch typ {
 		case meError:
-			e.errLocked(errors.New("desktop: encoder reported MEError"))
+			// MEError 带着失败的 HRESULT 时流已经终止，通常只发这一次。
+			if int32(status) < 0 {
+				e.fatalLocked(&hrError{"MEError", status})
+			} else {
+				e.errLocked(errors.New("desktop: encoder reported MEError"))
+			}
 		case meTransformNeedInput:
 			e.need++
 			e.feedLocked()

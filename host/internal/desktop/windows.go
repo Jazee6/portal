@@ -502,6 +502,16 @@ func (s *winStream) run(ready chan<- error) {
 			s.mu.Unlock()
 			var zcErr error
 			switch {
+			case !c.zeroCopy && c.enc.Dead():
+				// 编码器停止工作：按原来的方式重建（AV1 / H265 时 Hub 也会改编码）。
+				s.setErr(fmt.Errorf("desktop: encoder stopped, rebuilding: %v", c.enc.lastError()))
+				busySince = time.Time{}
+				if !s.rebuild(c) {
+					return
+				}
+				key = true
+				rate, encFPS = c.enc.bitRate, c.fps
+				s.refine.setRate(rate, encFPS)
 			case !c.zeroCopy:
 			case c.enc.GPUFailed():
 				zcErr = fmt.Errorf("desktop: zero-copy encoding failed, using system memory: %v", c.enc.lastError())
