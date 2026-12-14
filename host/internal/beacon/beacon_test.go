@@ -20,6 +20,7 @@ type fakeBeacon struct {
 	t      *testing.T
 	mu     sync.Mutex
 	gone   bool // 之后的 WS 升级返回 404
+	flaky  bool // 之后的连接升级后立刻断开
 	conns  chan *websocket.Conn
 	frames chan *portalv1.HostFrame
 }
@@ -32,7 +33,7 @@ func newFake(t *testing.T) (*fakeBeacon, *Client) {
 	})
 	mux.HandleFunc("GET /api/portals/{id}/ws", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		gone := f.gone
+		gone, flaky := f.gone, f.flaky
 		f.mu.Unlock()
 		if r.Header.Get("Authorization") != "Bearer tok" || r.URL.Query().Get("role") != "host" {
 			http.Error(w, "", http.StatusUnauthorized)
@@ -44,6 +45,10 @@ func newFake(t *testing.T) (*fakeBeacon, *Client) {
 		}
 		c, err := websocket.Accept(w, r, nil)
 		if err != nil {
+			return
+		}
+		if flaky {
+			_ = c.CloseNow()
 			return
 		}
 		f.send(c, &portalv1.BeaconFrame{Frame: &portalv1.BeaconFrame_ControllerRoster{ControllerRoster: &portalv1.ControllerRoster{}}})
@@ -210,5 +215,36 @@ func TestNewRejectsBadURL(t *testing.T) {
 	}
 	if got := c.PortalURL("abc", "key"); got != "https://portal.vuiki.com/p/abc#key" {
 		t.Errorf("PortalURL = %s", got)
+	}
+}
+
+// 升级后立刻被断开的连接不重置退避：GiveUpAfter 照样生效。
+func TestFlakyConnectionGivesUp(t *testing.T) {
+	f, s := connect(t)
+	f.mu.Lock()
+	f.flaky = true
+	f.mu.Unlock()
+	_ = (<-f.conns).CloseNow()
+	deadline := time.After(10 * time.Second)
+	online := 0
+	for {
+		select {
+		case e, ok := <-s.Events():
+			if !ok {
+				t.Fatal("没有收到 Closed")
+			}
+			switch e.(type) {
+			case Online:
+				online++
+			case Closed:
+				// GiveUpAfter 2 秒内按 0.5、1、2 秒退避，最多重连几次。
+				if online > 5 {
+					t.Fatalf("重连了 %d 次，没有退避", online)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatalf("重连了 %d 次仍未放弃", online)
+		}
 	}
 }

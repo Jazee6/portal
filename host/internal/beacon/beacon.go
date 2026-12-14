@@ -146,6 +146,9 @@ type Session struct {
 	conn *websocket.Conn
 }
 
+// stableConn 是连接存活多久才重置重连退避与 GiveUpAfter 计时。
+const stableConn = 10 * time.Second
+
 // maxFrameBytes 是 Host 接受的最大帧。Beacon 限制入站帧为 64 KiB，但转发时会重新编码
 // （外加一层 BeaconFrame、覆盖 from），所以这里留出余量，避免 Controller 借此让 Host 断线。
 const maxFrameBytes = 128 << 10
@@ -201,11 +204,16 @@ func (s *Session) run(ctx context.Context) {
 	for {
 		conn, err := s.dial(ctx)
 		if err == nil {
-			lostAt, backoff = time.Time{}, 500*time.Millisecond
 			s.setConn(conn)
 			s.emit(ctx, Online{})
-			reason, err := s.serve(ctx, conn)
+			connected := time.Now()
+			var reason portalv1.DisconnectReason
+			reason, err = s.serve(ctx, conn)
 			s.setConn(nil)
+			// 连上后存活够久才算恢复：升级后立刻被断开时继续退避，并照样计入 GiveUpAfter。
+			if time.Since(connected) >= stableConn {
+				lostAt, backoff = time.Time{}, 500*time.Millisecond
+			}
 			_ = conn.CloseNow()
 			if reason != portalv1.DisconnectReason_DISCONNECT_REASON_UNSPECIFIED {
 				s.emit(ctx, Closed{Reason: reason})
