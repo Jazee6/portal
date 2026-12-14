@@ -201,3 +201,16 @@ func TestRefinerWake(t *testing.T) {
 		t.Fatal("没有按时唤醒")
 	}
 }
+
+// 画面持续变化、编码器超出码率时排空欠债有上限：静止后补清不会被推迟几十秒。
+func TestRefinerDrainCapped(t *testing.T) {
+	r := newRefiner("1", 1_000_000, 60, false, nil)
+	now := time.Now()
+	for i := range 600 {
+		r.output(now.Add(time.Duration(i)*time.Second/60), 1_000_000/8/60*2) // 两倍码率
+	}
+	end := now.Add(10 * time.Second)
+	if r.drain.After(end.Add(refineMaxDrain)) {
+		t.Fatalf("排空时间推迟到 %v 之后", r.drain.Sub(end))
+	}
+}

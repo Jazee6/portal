@@ -18,6 +18,8 @@ var (
 	refineWait = 100 * time.Millisecond
 	// refineBackoff 是补清帧被编码器丢掉（码率预算还没恢复）后，到下一次尝试的间隔。
 	refineBackoff = 100 * time.Millisecond
+	// refineMaxDrain 是排空时间最多比现在晚多少（见 output）。
+	refineMaxDrain = 2 * time.Second
 	// refineOff 关闭静止补清（PORTAL_REFINE=0，对比用）。
 	refineOff = os.Getenv("PORTAL_REFINE") == "0"
 )
@@ -157,7 +159,13 @@ func (r *refiner) output(now time.Time, n int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.bitRate > 0 {
-		r.drain = later(r.drain, now).Add(time.Duration(int64(n) * 8 * int64(time.Second) / int64(r.bitRate)))
+		// 封顶：画面持续变化、编码器长期超出码率时欠债会越积越多，静止后补清与辅助码流要等上几十秒。
+		// 真正发不出去的部分由发送端的排队与拥塞控制处理，这里只需要不在刚发完大帧时立刻补清。
+		d := later(r.drain, now).Add(time.Duration(int64(n) * 8 * int64(time.Second) / int64(r.bitRate)))
+		if limit := now.Add(refineMaxDrain); d.After(limit) {
+			d = limit
+		}
+		r.drain = d
 	}
 	if !r.active || !r.waiting {
 		return
