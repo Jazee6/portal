@@ -346,6 +346,21 @@ type macStream struct {
 	output   objc.ID
 	// cursor 轮询光标并推送；为 nil 时光标由 showsCursor 画进画面。
 	cursor *cursorWatch
+
+	// fail 是 StreamConfig.Fail：VideoToolbox 运行中出错时调用一次（HEVC 时 Hub 据此回落到 H.264）。
+	fail     func(error)
+	failOnce sync.Once
+	stopping atomic.Bool
+	// keyPTS 是在途的强制关键帧的 PTS（-1 表示没有）：编码失败或被丢掉时重新请求，不让新观看者一直等。
+	keyPTS atomic.Int64
+}
+
+// failed 报告运行中的编码错误。异步调用 fail：可能在持有 mu 时调用，而 Hub 持有自己的锁时也会调用 Stream 的方法。
+func (s *macStream) failed(err error) {
+	if s.fail == nil || s.stopping.Load() {
+		return
+	}
+	s.failOnce.Do(func() { go s.fail(err) })
 }
 
 // Open 编码 H.264，或 HDR 时编码 HEVC Main10：macOS 没有 AV1 编码器，macSource 不实现 AV1Source，cfg.Codec 不会是 CodecAV1。
@@ -374,6 +389,8 @@ func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 	s := &macStream{out: out, start: time.Now(), forceKey: true, cursor: watchCursor(id, cfg.Cursor),
 		fpsCap: refreshCap(cmp.Or(cfg.FPS, maxFPS), refreshRate(id)), lowDelay: cfg.Buffer == BufferOneFrame, hdr: hdr}
 	s.wantFPS.Store(int32(s.fpsCap))
+	s.fail = cfg.Fail
+	s.keyPTS.Store(-1)
 	s.refine = newRefiner(displayID, rate, s.fpsCap, s.lowDelay, s.refineTick)
 	streamsMu.Lock()
 	refconSeq++
@@ -520,7 +537,13 @@ func (s *macStream) createEncoder(w, h, bitRate int) error {
 			vtSessionSetProperty(session, vtKeys["kVTCompressionPropertyKey_DataRateLimits"], dataRateLimits(bitRate, s.fpsCap))
 			s.limitFPS = s.fpsCap
 		}
-		vtCompressionSessionPrepare(session)
+		// 硬件编码器常在这一步才真正分配：失败时打开失败（H.264 改用 OpenH264，HEVC 不当作支持 HDR）。
+		if st := vtCompressionSessionPrepare(session); st != 0 {
+			vtCompressionSessionInvalidate(session)
+			cfRelease(session)
+			err = fmt.Errorf("desktop: VTCompressionSessionPrepareToEncodeFrames: %d", st)
+			return
+		}
 		s.session = session
 		s.rate = bitRate
 	})
@@ -711,11 +734,24 @@ func (s *macStream) encodeLocked(pb uintptr, captured time.Time, refine bool) {
 		s.refine.changed(now)
 	}
 	var props uintptr
-	if s.forceKey {
+	forced := s.forceKey
+	if forced {
 		s.forceKey = false
+		s.keyPTS.Store(int64(d))
 		props = uintptr(class("NSDictionary").Send(sel("dictionaryWithObject:forKey:"), objc.ID(kCFBooleanTrue), objc.ID(vtKeys["kVTEncodeFrameOptionKey_ForceKeyFrame"])))
 	}
-	vtCompressionSessionEncodeFrame(s.session, pb, pts, cmTime{}, props, uintptr(d), nil)
+	if st := vtCompressionSessionEncodeFrame(s.session, pb, pts, cmTime{}, props, uintptr(d), nil); st != 0 {
+		// 没有交出去：不会有回调。撤销记账，关键帧请求留到下一帧。
+		s.tmu.Lock()
+		delete(s.submitted, d)
+		s.tmu.Unlock()
+		if forced {
+			s.forceKey = true
+			s.keyPTS.CompareAndSwap(int64(d), -1)
+		}
+		s.refine.output(now, 0)
+		s.failed(fmt.Errorf("desktop: VTCompressionSessionEncodeFrame: %d", st))
+	}
 }
 
 // createSoft 改用 OpenH264：编码尺寸与帧率按软件编码的上限截断，返回截断后的尺寸（采集按它输出）。
@@ -813,13 +849,24 @@ func onEncodedFrame(refcon, frameRefcon uintptr, status int32, info uint32, sb u
 	if s == nil {
 		return
 	}
+	pts := time.Duration(frameRefcon)
 	if status != 0 || sb == 0 {
+		s.tmu.Lock()
+		delete(s.submitted, pts)
+		s.tmu.Unlock()
 		if info&vtEncodeInfoFrameDropped != 0 && s.refine != nil {
 			s.refine.output(time.Now(), 0)
 		}
+		// 丢掉或编坏的是强制关键帧：重新请求（不能在这里拿 mu，编码回调可能就在 EncodeFrame 里同步调用）。
+		if s.keyPTS.CompareAndSwap(int64(pts), -1) {
+			go s.Keyframe()
+		}
+		if status != 0 {
+			s.failed(fmt.Errorf("desktop: VideoToolbox encode: %d", status))
+		}
 		return
 	}
-	pts := time.Duration(frameRefcon)
+	s.keyPTS.CompareAndSwap(int64(pts), -1)
 	s.tmu.Lock()
 	sub, ok := s.submitted[pts]
 	delete(s.submitted, pts)
@@ -941,6 +988,7 @@ func (s *macStream) Close() {
 	}
 	s.closed = true
 	s.mu.Unlock()
+	s.stopping.Store(true)
 	if s.refine != nil {
 		s.refine.close()
 	}
