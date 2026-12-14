@@ -353,7 +353,12 @@ type macStream struct {
 	stopping atomic.Bool
 	// keyPTS 是在途的强制关键帧的 PTS（-1 表示没有）：编码失败或被丢掉时重新请求，不让新观看者一直等。
 	keyPTS atomic.Int64
+	// keyRetry 是上次重新请求关键帧的时刻（UnixNano）：码率很紧时编码器可能一再丢掉大的关键帧，限制重试频率，不让每帧都强制关键帧。
+	keyRetry atomic.Int64
 }
+
+// keyRetryGap 是重新请求丢失的关键帧的最小间隔。
+const keyRetryGap = 500 * time.Millisecond
 
 // failed 报告运行中的编码错误。异步调用 fail：可能在持有 mu 时调用，而 Hub 持有自己的锁时也会调用 Stream 的方法。
 func (s *macStream) failed(err error) {
@@ -859,7 +864,9 @@ func onEncodedFrame(refcon, frameRefcon uintptr, status int32, info uint32, sb u
 		}
 		// 丢掉或编坏的是强制关键帧：重新请求（不能在这里拿 mu，编码回调可能就在 EncodeFrame 里同步调用）。
 		if s.keyPTS.CompareAndSwap(int64(pts), -1) {
-			go s.Keyframe()
+			if now, last := time.Now().UnixNano(), s.keyRetry.Load(); now-last >= int64(keyRetryGap) && s.keyRetry.CompareAndSwap(last, now) {
+				go s.Keyframe()
+			}
 		}
 		if status != 0 {
 			s.failed(fmt.Errorf("desktop: VideoToolbox encode: %d", status))
