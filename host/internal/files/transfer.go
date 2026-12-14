@@ -120,7 +120,12 @@ func (s *Service) uploadOpen(c *Conn, req *portalv1.UploadOpen) (*portalv1.Uploa
 	if n >= maxUploads {
 		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_RATE_LIMITED, "too many uploads")
 	}
-	part, f, err := s.createPart(target)
+	// 编辑保存可能是私密文件：0600，完成时恢复原来的权限；新上传按 0644 创建，用户的 umask 照常生效。
+	perm := fs.FileMode(0o644)
+	if req.GetExpected() != nil {
+		perm = 0o600
+	}
+	part, f, err := s.createPart(target, perm)
 	if err != nil {
 		return nil, err
 	}
@@ -134,8 +139,7 @@ func (s *Service) uploadOpen(c *Conn, req *portalv1.UploadOpen) (*portalv1.Uploa
 
 // createPart 新建上传的临时文件 <目标>.portal-part。只新建、不打开已有的文件（O_EXCL 也不跟随符号链接）：
 // 已有同名文件（上次异常退出留下的、用户自己的，或指向别处的链接）时不动它，改用 <目标>.<随机>.portal-part。
-// 权限 0600：编辑私密文件时内容不对其他用户可见，完成时再设权限。
-func (s *Service) createPart(target loc) (loc, *os.File, error) {
+func (s *Service) createPart(target loc, perm fs.FileMode) (loc, *os.File, error) {
 	for i := range 4 {
 		name := target.virtual + PartSuffix
 		if i > 0 {
@@ -145,7 +149,7 @@ func (s *Service) createPart(target loc) (loc, *os.File, error) {
 		if err != nil {
 			return loc{}, nil, err
 		}
-		f, err := part.b.OpenFile(part.name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		f, err := part.b.OpenFile(part.name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 		if errors.Is(err, fs.ErrExist) {
 			continue
 		}
@@ -369,7 +373,7 @@ func (u *upload) finish(fsys *FS, sum []byte) (*portalv1.FileEntry, error) {
 	switch {
 	case err != nil:
 	case u.expected != nil:
-		// 编辑保存：上传期间目标被改过则不覆盖；保留原来的权限位（.portal-part 按 0600 创建）。
+		// 编辑保存：上传期间目标被改过则不覆盖；保留原来的权限位（这时 .portal-part 按 0600 创建）。
 		var mode fs.FileMode
 		mode, err = checkVersion(u.target, u.expected)
 		if err == nil && !fsys.windows {
@@ -377,9 +381,6 @@ func (u *upload) finish(fsys *FS, sum []byte) (*portalv1.FileEntry, error) {
 		}
 	default:
 		err = checkTarget(u.target, u.overwrite)
-		if err == nil && !fsys.windows {
-			err = u.f.Chmod(0o644)
-		}
 	}
 	if cerr := u.f.Close(); err == nil {
 		err = cerr
