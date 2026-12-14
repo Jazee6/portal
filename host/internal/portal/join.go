@@ -86,10 +86,14 @@ func (j *joinState) consume(p *Portal, n string) (string, bool) {
 }
 
 func (j *joinState) onResolved(p *Portal, n string) {
-	if !j.active() || n != j.nameplate {
+	if !j.active() || n == "" || n != j.nameplate {
 		return // 已由 JoinRequest 消耗，或已过期
 	}
-	pw, _ := j.consume(p, n)
+	// 直接取当前的码，不经 consume：Beacon 会复用刚释放的编号，pending 里可能还留着同一编号的旧密码。
+	// 新的解析代表当前这组码，旧的等待随之作废。
+	pw := j.password
+	j.nameplate, j.password = "", ""
+	j.allocate(p)
 	if j.pending == nil {
 		j.pending = map[string]string{}
 	}

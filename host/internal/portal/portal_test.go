@@ -3,6 +3,7 @@ package portal
 import (
 	"bytes"
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -778,5 +779,26 @@ func TestUnreadUpdatesDoNotBlockLoop(t *testing.T) {
 	}
 	if n == 0 || n > maxPendingNotices+64 {
 		t.Fatalf("收到 %d 条 Notice", n)
+	}
+}
+
+// TestJoinCodeReusedNameplate：Beacon 复用了仍在 pending 里的编号，再次解析时要换码，并按新密码接受 Join。
+func TestJoinCodeReusedNameplate(t *testing.T) {
+	h := start(t, nil)
+	n1, p1 := h.joinCode()
+	resolved := func(n string) {
+		h.hub.events <- &portalv1.BeaconFrame{Frame: &portalv1.BeaconFrame_NameplateResolved{NameplateResolved: &portalv1.NameplateResolved{Nameplate: n}}}
+	}
+	resolved(n1)
+	h.wait("换新码", func(v View) bool { return v.Join == JoinActive && v.JoinCode != "" && v.JoinCode != n1+"-"+p1 })
+	// Beacon 把刚释放的编号再分给这个 Host。
+	h.hub.events <- &portalv1.BeaconFrame{Frame: &portalv1.BeaconFrame_NameplateAllocated{NameplateAllocated: &portalv1.NameplateAllocated{Nameplate: n1}}}
+	v := h.wait("复用编号", func(v View) bool { return strings.HasPrefix(v.JoinCode, n1+"-") })
+	p3 := strings.TrimPrefix(v.JoinCode, n1+"-")
+	resolved(n1)
+	h.wait("再次换码", func(v View) bool { return v.JoinCode != "" && !strings.HasPrefix(v.JoinCode, n1+"-") })
+	key, failed := h.hub.connect().join(testPortalID, n1, p3)
+	if failed != nil || key == nil {
+		t.Fatalf("Join：%v", failed)
 	}
 }
