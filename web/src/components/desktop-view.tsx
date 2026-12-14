@@ -173,6 +173,13 @@ export function DesktopView() {
   const inputOn = useSyncExternalStore(input.subscribe, input.getEnabled);
   const coarse = useCoarsePointer();
   const [touchMode, setTouchMode] = useState(loadTouchMode);
+  const [ime, setIme] = useState(loadIme);
+  const changeIme = (next: ImeMode) => {
+    setIme(next);
+    try {
+      localStorage.setItem(IME_KEY, next);
+    } catch {}
+  };
   const [mods] = useState(() => new StickyMods());
   const textRef = useRef<HTMLTextAreaElement>(null);
   const [focused, setKeyboardOpen] = useState(false);
@@ -368,6 +375,8 @@ export function DesktopView() {
               textRef={textRef}
               coarse={coarse}
               hostOs={state.phase === "admitted" ? state.hostOs : ""}
+              ime={ime}
+              onIme={changeIme}
             />
           )}
           {snap.audioHost && (
@@ -468,6 +477,7 @@ export function DesktopView() {
             textRef={textRef}
             inputOn={inputOn}
             mode={touchMode}
+            ime={ime}
             mods={mods}
             keyboardOpen={keyboardOpen}
             onKeyboard={setKeyboardOpen}
@@ -677,6 +687,18 @@ function useCoarsePointer(): boolean {
   );
 }
 
+// 物理键盘的输入法：host 时按键原样转发，由 Host 的输入法组合；local 时由本机输入法组合，结果作为文字发送。
+// 触屏总是用本机的（只读会收起软键盘）。
+type ImeMode = "host" | "local";
+const IME_KEY = "portal.ime";
+function loadIme(): ImeMode {
+  try {
+    return localStorage.getItem(IME_KEY) === "local" ? "local" : "host";
+  } catch {
+    return "host";
+  }
+}
+
 const TOUCH_MODE_KEY = "portal.touchMode";
 function loadTouchMode(): TouchMode {
   try {
@@ -752,6 +774,7 @@ function Surface({
   textRef,
   inputOn,
   mode,
+  ime,
   mods,
   keyboardOpen,
   onKeyboard,
@@ -762,6 +785,7 @@ function Surface({
   textRef: RefObject<HTMLTextAreaElement | null>;
   inputOn: boolean;
   mode: TouchMode;
+  ime: ImeMode;
   mods: StickyMods;
   keyboardOpen: boolean;
   onKeyboard: (open: boolean) => void;
@@ -772,9 +796,15 @@ function Surface({
   const clip = useSyncExternalStore(clipboard.subscribe, clipboard.getSnapshot);
   const coarse = useCoarsePointer();
   const modState = useSyncExternalStore(mods.subscribe, mods.getSnapshot);
-  // 物理键盘上有粘滞修饰键（如“Win + 下一个按键”）时，textarea 设为只读，本地输入法不接管下一次按键；
+  // 物理键盘用 Host 的输入法，或者有粘滞修饰键（如“Win + 下一个按键”）时，textarea 设为只读，本地输入法不接管按键；
   // 触屏上不这样做，只读会收起软键盘。
-  const imeOff = !coarse && Object.values(modState).some((s) => s !== "off");
+  const imeOff =
+    !coarse &&
+    (ime === "host" || Object.values(modState).some((s) => s !== "off"));
+  const imeOffRef = useRef(imeOff);
+  useEffect(() => {
+    imeOffRef.current = imeOff;
+  }, [imeOff]);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const cursorRef = useRef<HTMLDivElement>(null);
   // 按下粘贴快捷键后，先把本地剪贴板发给 Host，Host 写入后再转发按键；期间的按键依次排队。
@@ -1084,6 +1114,8 @@ function Surface({
     if (!h) return;
     held.current = null;
     clearTimeout(h.timer);
+    // 粘贴时临时取消的只读（见 onKeyDown）改回来。
+    if (textRef.current) textRef.current.readOnly = imeOffRef.current;
     for (const f of h.keys) f();
   };
 
@@ -1286,6 +1318,8 @@ function Surface({
     }
     if (clip.available && !held.current && isPasteShortcut(e, mac)) {
       // 不阻止默认行为，textarea 才会收到 paste 事件；paste 没有到达时照常转发。
+      // 只读的 textarea 在有的浏览器里不触发 paste：粘贴期间临时改成可编辑（按下 V 时输入法已经不会接管）。
+      e.currentTarget.readOnly = false;
       held.current = {
         keys: [() => input.key(code, true, repeat)],
         timer: window.setTimeout(releaseHeld, 300),
@@ -1650,16 +1684,22 @@ function ShortcutControls({
   textRef,
   coarse,
   hostOs,
+  ime,
+  onIme,
 }: {
   mods: StickyMods;
   textRef: RefObject<HTMLTextAreaElement | null>;
   coarse: boolean;
   hostOs: string;
+  ime: ImeMode;
+  onIme: (ime: ImeMode) => void;
 }) {
   const { client } = usePortal();
   const input = desktopInput(client);
   const modState = useSyncExternalStore(mods.subscribe, mods.getSnapshot);
-  if (!hostOs || hostOs === "darwin") return null;
+  // Windows 的快捷键只在 Host 不是 macOS 时有；输入法的选择只在物理键盘上有。
+  const shortcuts = !!hostOs && hostOs !== "darwin";
+  if (!shortcuts && coarse) return null;
   const winHeld = modState.meta !== "off";
   const send = (keys: string[]) => {
     for (const k of keys) input.key(k, true);
@@ -1667,7 +1707,9 @@ function ShortcutControls({
   };
   const label = winHeld
     ? m.desktop_shortcut_win_waiting()
-    : m.desktop_shortcuts();
+    : shortcuts
+      ? m.desktop_shortcuts()
+      : m.desktop_keyboard();
   return (
     <DropdownMenu>
       <Tooltip>
@@ -1684,7 +1726,7 @@ function ShortcutControls({
             />
           }
         >
-          <CommandIcon />
+          {shortcuts ? <CommandIcon /> : <KeyboardIcon />}
         </TooltipTrigger>
         <TooltipContent>{label}</TooltipContent>
       </Tooltip>
@@ -1694,18 +1736,41 @@ function ShortcutControls({
         className="w-64"
         finalFocus={coarse ? undefined : textRef}
       >
-        {SHORTCUTS.filter((s) => !s.os || s.os === hostOs).map((s) => (
-          <DropdownMenuItem key={s.hint} onClick={() => send(s.keys)}>
-            {s.label()}
-            <DropdownMenuShortcut>{s.hint}</DropdownMenuShortcut>
-          </DropdownMenuItem>
-        ))}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => mods.tap("meta")}>
-          {winHeld
-            ? m.desktop_shortcut_win_cancel()
-            : m.desktop_shortcut_win_next()}
-        </DropdownMenuItem>
+        {shortcuts && (
+          <>
+            {SHORTCUTS.filter((s) => !s.os || s.os === hostOs).map((s) => (
+              <DropdownMenuItem key={s.hint} onClick={() => send(s.keys)}>
+                {s.label()}
+                <DropdownMenuShortcut>{s.hint}</DropdownMenuShortcut>
+              </DropdownMenuItem>
+            ))}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => mods.tap("meta")}>
+              {winHeld
+                ? m.desktop_shortcut_win_cancel()
+                : m.desktop_shortcut_win_next()}
+            </DropdownMenuItem>
+          </>
+        )}
+        {!coarse && (
+          <>
+            {shortcuts && <DropdownMenuSeparator />}
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>{m.desktop_ime()}</DropdownMenuLabel>
+              <DropdownMenuRadioGroup
+                value={ime}
+                onValueChange={(v) => onIme(v as ImeMode)}
+              >
+                <DropdownMenuRadioItem value="host">
+                  {m.desktop_ime_host()}
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="local">
+                  {m.desktop_ime_local()}
+                </DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </DropdownMenuGroup>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
