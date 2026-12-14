@@ -417,6 +417,8 @@ func (s *winStream) run(ready chan<- error) {
 	var lastEmit time.Time
 	// busySince 是纹理池开始全部被占用的时刻，零表示没有。
 	var busySince time.Time
+	// emitErrs 是连续出帧失败（不含纹理池占满）的次数。
+	emitErrs := 0
 	pending, key := false, true
 	rate, encFPS := c.enc.bitRate, c.fps
 	s.refine.setRate(rate, encFPS)
@@ -490,9 +492,12 @@ func (s *winStream) run(ready chan<- error) {
 					busySince = lastEmit
 				}
 			case err != nil:
+				// 转换或提交失败：保留这一帧与关键帧请求，下一轮再试；连续失败时重建（见 unhealthy）。
 				s.diag.LastErr = err.Error()
-				pending, key, busySince = false, false, time.Time{}
+				emitErrs++
+				busySince = time.Time{}
 			default:
+				emitErrs = 0
 				pending, key, busySince = false, false, time.Time{}
 				s.refine.changed(lastEmit)
 				s.diag.Emitted++
@@ -502,41 +507,44 @@ func (s *winStream) run(ready chan<- error) {
 				s.diag.Total.add(lastEmit.Sub(t0))
 			}
 			s.mu.Unlock()
-			var zcErr error
-			switch {
-			case !c.zeroCopy && c.enc.Dead():
-				// 编码器停止工作：按原来的方式重建（AV1 / H265 时 Hub 也会改编码）。
-				s.setErr(fmt.Errorf("desktop: encoder stopped, rebuilding: %v", c.enc.lastError()))
-				busySince = time.Time{}
-				if !s.rebuild(c) {
-					return
-				}
-				key = true
-				rate, encFPS = c.enc.bitRate, c.fps
-				s.refine.setRate(rate, encFPS)
-			case !c.zeroCopy:
-			case c.enc.GPUFailed():
-				zcErr = fmt.Errorf("desktop: zero-copy encoding failed, using system memory: %v", c.enc.lastError())
-			case !busySince.IsZero() && time.Since(busySince) > zeroCopyStuck:
-				// 编码器一直拿着所有纹理（排队太深，或者不释放样本）：画面会一直停住。
-				zcErr = fmt.Errorf("desktop: zero-copy textures held by the encoder for %v, using system memory", zeroCopyStuck)
-			}
-			if zcErr != nil {
-				// 改走系统内存重建。
-				s.noZeroCopy.Store(true)
-				s.setErr(zcErr)
-				busySince = time.Time{}
-				if !s.rebuild(c) {
-					return
-				}
-				key = true
-				rate, encFPS = c.enc.bitRate, c.fps
-				s.refine.setRate(rate, encFPS)
-			}
 		} else if !pending && !key && c.haveImage {
 			s.refineStep(c, frameGap)
 		}
+		// 静止补清时也要检查：那时只有补清帧在编码。
+		if why := s.unhealthy(c, busySince, emitErrs); why != nil {
+			if c.zeroCopy {
+				s.noZeroCopy.Store(true) // 改走系统内存
+			}
+			s.setErr(why)
+			busySince, emitErrs = time.Time{}, 0
+			if !s.rebuild(c) {
+				return
+			}
+			key = true
+			rate, encFPS = c.enc.bitRate, c.fps
+			s.refine.setRate(rate, encFPS)
+		}
 	}
+}
+
+// emitFailAfter 是连续出帧失败多少次后重建采集。
+const emitFailAfter = 3
+
+// unhealthy 返回需要重建采集的原因（nil 表示不需要）：零拷贝编码持续出错或纹理一直被占用、出帧连续失败、编码器停止工作。
+// 零拷贝时由调用方改走系统内存。
+func (s *winStream) unhealthy(c *capture, busySince time.Time, emitErrs int) error {
+	switch {
+	case c.zeroCopy && c.enc.GPUFailed():
+		return fmt.Errorf("desktop: zero-copy encoding failed, using system memory: %v", c.enc.lastError())
+	case c.zeroCopy && !busySince.IsZero() && time.Since(busySince) > zeroCopyStuck:
+		// 编码器一直拿着所有纹理（排队太深，或者不释放样本）：画面会一直停住。
+		return fmt.Errorf("desktop: zero-copy textures held by the encoder for %v, using system memory", zeroCopyStuck)
+	case emitErrs >= emitFailAfter:
+		return fmt.Errorf("desktop: %d frames in a row failed, rebuilding", emitErrs)
+	case !c.zeroCopy && c.enc.Dead():
+		return fmt.Errorf("desktop: encoder stopped, rebuilding: %v", c.enc.lastError())
+	}
+	return nil
 }
 
 // refinePoll 是等补清帧输出时的轮询间隔。
@@ -911,9 +919,11 @@ func (c *capture) emit(key bool, captured time.Time) (time.Duration, error) {
 	var conv time.Duration
 	if c.dirty {
 		t0 := time.Now()
-		if err := c.convert(); err == nil {
-			c.dirty = false
+		if err := c.convert(); err != nil {
+			// 不拿上一帧（或打开后还全零的缓冲，即绿屏）去编码。
+			return time.Since(t0), err
 		}
+		c.dirty = false
 		conv = time.Since(t0)
 	}
 	if snapshotHook != nil {
