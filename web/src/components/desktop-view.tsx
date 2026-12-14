@@ -1404,8 +1404,10 @@ function Surface({
                 resetText(e.currentTarget);
             }}
             onFocus={() => onKeyboard(true)}
-            onBlur={() => {
+            onBlur={(e) => {
               onKeyboard(false);
+              // 粘贴时临时取消的只读（见 onKeyDown）改回来。
+              e.currentTarget.readOnly = imeOffRef.current;
               // 工具条随键盘收起，看不到的粘滞修饰键不能继续生效。
               mods.clear();
               if (held.current) {
