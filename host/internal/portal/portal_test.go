@@ -513,6 +513,50 @@ func TestJoinCodePausesAfterFailures(t *testing.T) {
 	}
 }
 
+// 拿着 Rotation 之前的链接猜 Join Code：猜错后用旧 portalKey 发 Hello，不能抵消这次失败。
+func TestJoinFailureNotClearedByOldKeyHello(t *testing.T) {
+	h := start(t, func(c *Config) { c.JoinTimeout = time.Minute })
+	oldLink := h.link()
+	h.p.Rotate()
+	h.wait("新链接", func(v View) bool { return v.Link != oldLink })
+	nameplate, password := h.joinCode()
+	wrong := "000000"
+	if password == wrong {
+		wrong = "111111"
+	}
+	c := h.hub.connect()
+	if key, _ := c.join(testPortalID, nameplate, wrong); key != nil {
+		t.Fatal("密码错误不应解开 JoinGrant")
+	}
+	if r := c.hello(linkKey(t, oldLink), "Mallory", nil); r.GetReject().GetCode() != portalv1.ErrorCode_ERROR_CODE_LINK_ROTATED {
+		t.Fatalf("旧链接：%v", r)
+	}
+	h.wait("计为失败", func(v View) bool { return v.JoinFailures == 1 })
+}
+
+// 同时开多条连接猜：还没有结果的尝试也占失败名额。
+func TestJoinConcurrentGuessesLimited(t *testing.T) {
+	h := start(t, func(c *Config) { c.JoinTimeout = time.Minute })
+	for range MaxJoinFailures {
+		nameplate, password := h.joinCode()
+		wrong := "000000"
+		if password == wrong {
+			wrong = "111111"
+		}
+		if _, failed := h.hub.connect().join(testPortalID, nameplate, wrong); failed != nil {
+			t.Fatalf("名额内：%v", failed)
+		}
+	}
+	nameplate, password := h.joinCode()
+	if _, failed := h.hub.connect().join(testPortalID, nameplate, password); failed.GetCode() != portalv1.ErrorCode_ERROR_CODE_RATE_LIMITED {
+		t.Fatalf("超出名额：%v", failed)
+	}
+	// 被拒的请求不消耗 Join Code。
+	if v := h.wait("Join Code", func(v View) bool { return v.Join == JoinActive }); v.JoinCode != nameplate+"-"+password {
+		t.Fatalf("Join Code 变成了 %s", v.JoinCode)
+	}
+}
+
 func TestJoinSuccessResetsFailures(t *testing.T) {
 	h := start(t, func(c *Config) { c.JoinTimeout = 100 * time.Millisecond })
 	nameplate, _ := h.joinCode()

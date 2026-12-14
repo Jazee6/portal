@@ -77,6 +77,7 @@ type Portal struct {
 	updates chan Update
 
 	keys        [][]byte // keys[0] 为当前 portalKey，其余为 Rotation 之前的
+	keyGen      uint64   // keys[0] 的代数，每次 Rotation 加一；keys[i] 的代数为 keyGen - i
 	controllers map[string]*controller
 	order       []string // 进入顺序
 	resume      map[string]resumeEntry
@@ -465,6 +466,7 @@ func (p *Portal) Decide(id string, access portalv1.AccessLevel) {
 
 func (p *Portal) rotate() {
 	p.keys = append([][]byte{crypto.NewPortalKey()}, p.keys...)
+	p.keyGen++
 	p.join.onRotate(p)
 	p.publish(&Notice{Kind: NoticeRotated})
 }

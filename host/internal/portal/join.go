@@ -26,8 +26,8 @@ type joinState struct {
 	nameplate, password string
 	// 已被解析、等待 JoinRequest 的编号 → 密码。
 	pending map[string]string
-	// 已完成 CPace、等待有效 Hello 的 controllerId。
-	awaiting map[string]bool
+	// 已完成 CPace、等待有效 Hello 的 controllerId → 签发 JoinGrant 时 portalKey 的代数（Portal.keyGen）。
+	awaiting map[string]uint64
 	failures int
 }
 
@@ -106,7 +106,7 @@ func (j *joinState) onRequest(p *Portal, c *controller, req *portalv1.JoinReques
 	fail := func(code portalv1.ErrorCode) {
 		p.sendJoin(c.id, &portalv1.JoinMessage{Message: &portalv1.JoinMessage_Failed{Failed: &portalv1.JoinFailed{Code: code}}})
 	}
-	if c.phase != phaseHello || c.session != nil || j.awaiting[c.id] {
+	if _, ok := j.awaiting[c.id]; ok || c.phase != phaseHello || c.session != nil {
 		return
 	}
 	switch {
@@ -115,6 +115,10 @@ func (j *joinState) onRequest(p *Portal, c *controller, req *portalv1.JoinReques
 		return
 	case j.paused:
 		fail(portalv1.ErrorCode_ERROR_CODE_JOIN_CODE_PAUSED)
+		return
+	case j.failures+len(j.awaiting) >= MaxJoinFailures:
+		// 还没有结果的尝试也占失败名额：否则同时开多条连接，在 JoinTimeout 内能猜远超 MaxJoinFailures 次。
+		fail(portalv1.ErrorCode_ERROR_CODE_RATE_LIMITED)
 		return
 	}
 	pw, ok := j.consume(p, req.GetNameplate())
@@ -135,12 +139,12 @@ func (j *joinState) onRequest(p *Portal, c *controller, req *portalv1.JoinReques
 		SealedGrant: crypto.Seal(crypto.JoinKey(isk), grant, crypto.JoinGrantAAD(c.id)),
 	}}})
 	if j.awaiting == nil {
-		j.awaiting = map[string]bool{}
+		j.awaiting = map[string]uint64{}
 	}
-	j.awaiting[c.id] = true
+	j.awaiting[c.id] = p.keyGen
 	id := c.id
 	p.after(p.cfg.JoinTimeout, func() {
-		if !j.awaiting[id] {
+		if _, ok := j.awaiting[id]; !ok {
 			return
 		}
 		delete(j.awaiting, id)
@@ -154,13 +158,20 @@ func (j *joinState) onRequest(p *Portal, c *controller, req *portalv1.JoinReques
 	p.publish(&Notice{Kind: NoticeJoinCode})
 }
 
-// onHello：Join 之后收到了该 Controller 的有效 Hello。用当前 portalKey 解开才算成功。
-func (j *joinState) onHello(p *Portal, id string, currentKey bool) {
-	if !j.awaiting[id] {
+// onHello：Join 之后收到了该 Controller 的有效 Hello，gen 是解开它的 portalKey 的代数。用当前 portalKey 解开才算成功；
+// 用比 JoinGrant 里更旧的 portalKey 解开说明对方没解开 JoinGrant（拿着泄露的旧链接来抵消猜错），计为失败。
+// JoinGrant 之后 Host 又做了 Rotation 时不算成功也不算失败。
+func (j *joinState) onHello(p *Portal, id string, gen uint64) {
+	grant, ok := j.awaiting[id]
+	if !ok {
 		return
 	}
 	delete(j.awaiting, id)
-	if currentKey {
+	switch {
+	case gen < grant:
+		j.failure(p)
+		return
+	case gen == p.keyGen:
 		j.failures = 0
 	}
 	p.publish(nil)
@@ -168,7 +179,7 @@ func (j *joinState) onHello(p *Portal, id string, currentKey bool) {
 
 // onControllerGone：等待 Hello 期间离开计为一次失败。
 func (j *joinState) onControllerGone(p *Portal, id string) {
-	if j.awaiting[id] {
+	if _, ok := j.awaiting[id]; ok {
 		delete(j.awaiting, id)
 		j.failure(p)
 	}

@@ -136,7 +136,7 @@ func (p *Portal) onHello(c *controller, payload []byte) {
 		return
 	}
 	p.seenHello[string(hello.GetPublicKey())] = true
-	p.join.onHello(p, c.id, keyIdx == 0)
+	p.join.onHello(p, c.id, p.keyGen-uint64(keyIdx))
 
 	if hello.GetProtocol().GetMajor() != Protocol.GetMajor() {
 		p.rejectHello(c, key, portalv1.ErrorCode_ERROR_CODE_PROTOCOL_INCOMPATIBLE)
