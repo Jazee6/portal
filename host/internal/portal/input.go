@@ -129,7 +129,7 @@ func (p *Portal) openInputChannel(c *controller, dc *webrtc.DataChannel, in *cha
 				return
 			}
 			if pointer {
-				in.set(p.pointerHandler(c))
+				in.set(p.pointerHandler(c), nil)
 				return
 			}
 			// 通道关闭（让出输入权、断线）时释放按键，防止卡键。
@@ -139,7 +139,7 @@ func (p *Portal) openInputChannel(c *controller, dc *webrtc.DataChannel, in *cha
 				if proto.Unmarshal(b, ev) == nil {
 					p.injectFrom(c, func(in desktop.Input, display string) { inject(in, display, &c.rel, ev) })
 				}
-			})
+			}, nil)
 		})
 	})
 }

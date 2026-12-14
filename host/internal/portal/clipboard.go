@@ -119,7 +119,7 @@ func (p *Portal) openClipboardChannel(c *controller, dc *webrtc.DataChannel, in 
 				case done:
 					p.post(func() { p.writeClip(c, s, id, clip) })
 				}
-			})
+			}, nil)
 			// 先读一次当前内容作为初始推送。
 			p.clipJob(func(cb desktop.Clipboard) {
 				p.pollClip(cb)

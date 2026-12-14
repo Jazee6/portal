@@ -5,6 +5,8 @@ package portal
 import (
 	"bytes"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -273,5 +275,40 @@ func TestShellEndsWithPortal(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
+	}
+}
+
+// TestShellEarlyInputDoesNotBlockLoop：接入前缓存的输入超过伪终端缓冲、前台进程又不读时，回放不能卡住事件循环。
+func TestShellEarlyInputDoesNotBlockLoop(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "sleeper")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nstty raw -echo\nexec sleep 100\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h := startShell(t, func(c *Config) { c.Shell = script })
+	a := h.connected("Alice")
+	id := createShell(t, a, 80, 24).GetId()
+
+	// 占住事件循环，让通道的接入排在后面，输入先进缓存。
+	release := make(chan struct{})
+	h.p.post(func() { <-release })
+	time.Sleep(300 * time.Millisecond) // 等 stty 生效
+	sh := a.openShell(id)
+	chunk := strings.Repeat("x", 16<<10)
+	for range 16 {
+		sh.send(chunk)
+	}
+	time.Sleep(200 * time.Millisecond)
+	close(release)
+
+	// 接入在事件循环上排在后面（OnOpen 再投递一次）：持续确认循环一直能响应。
+	for range 10 {
+		done := make(chan struct{})
+		h.p.post(func() { close(done) })
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("回放早到输入卡住了事件循环")
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }

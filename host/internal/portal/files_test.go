@@ -195,8 +195,9 @@ func TestChannelInputOverflow(t *testing.T) {
 		t.Fatalf("溢出时应关闭通道一次，实际 %d 次", closed)
 	}
 	var got []byte
-	in.set(func(b []byte) { got = append(got, b[0]) })
+	done := in.set(func(b []byte) { got = append(got, b[0]) }, nil)
 	in.push([]byte{0xff})
+	<-done
 	if len(got) != maxEarlyInput/len(chunk) {
 		t.Fatalf("回放 %d 条", len(got))
 	}

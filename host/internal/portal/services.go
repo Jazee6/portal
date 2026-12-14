@@ -171,6 +171,8 @@ type channelInput struct {
 	pending  [][]byte
 	size     int
 	overflow bool
+	// replaying：set 正在另一个 goroutine 上回放，期间到达的消息继续缓存，排在回放之后。
+	replaying bool
 	// onOverflow 关闭通道。
 	onOverflow func()
 }
@@ -200,14 +202,49 @@ func (in *channelInput) push(b []byte) {
 	in.size += len(b)
 }
 
-func (in *channelInput) set(h func([]byte)) {
+// set 接上 handler，并按顺序交给它已缓存的消息；回放完成后调用 after（可为 nil）。
+// 有缓存时在新 goroutine 上回放：handler 可能阻塞（Shell 写伪终端、fs 排队、写盘），不能占住事件循环。
+// 返回的通道在回放完成、after 返回后关闭。
+func (in *channelInput) set(h func([]byte), after func()) <-chan struct{} {
+	done := make(chan struct{})
 	in.mu.Lock()
-	defer in.mu.Unlock()
-	for _, b := range in.pending {
-		h(b)
+	if len(in.pending) == 0 {
+		in.install(h)
+		in.mu.Unlock()
+		if after != nil {
+			after()
+		}
+		close(done)
+		return done
 	}
-	in.pending, in.size = nil, 0
-	// 溢出之后的消息已经丢失，不再交给 handler，避免数据错位。
+	in.replaying = true
+	in.mu.Unlock()
+	go func() {
+		defer close(done)
+		for {
+			in.mu.Lock()
+			batch := in.pending
+			in.pending, in.size = nil, 0
+			if len(batch) == 0 {
+				in.replaying = false
+				in.install(h)
+				in.mu.Unlock()
+				break
+			}
+			in.mu.Unlock()
+			for _, b := range batch {
+				h(b)
+			}
+		}
+		if after != nil {
+			after()
+		}
+	}()
+	return done
+}
+
+// install 在 mu 下设置 handler。溢出之后的消息已经丢失，不再交给 handler，避免数据错位。
+func (in *channelInput) install(h func([]byte)) {
 	if !in.overflow {
 		in.handler = h
 	}
@@ -277,10 +314,12 @@ func (p *Portal) openFilesChannel(c *controller, dc *webrtc.DataChannel, in *cha
 				handler, closeFn = f.Write, f.Close
 			}
 			dc.OnClose(closeFn)
-			in.set(handler)
-			if s := dc.ReadyState(); s == webrtc.DataChannelStateClosing || s == webrtc.DataChannelStateClosed {
-				closeFn()
-			}
+			// 已缓存的上传数据先写完再关闭，续传才能从写入的位置继续。
+			in.set(handler, func() {
+				if s := dc.ReadyState(); s == webrtc.DataChannelStateClosing || s == webrtc.DataChannelStateClosed {
+					closeFn()
+				}
+			})
 		})
 	})
 }
@@ -306,10 +345,11 @@ func (p *Portal) openShellChannel(c *controller, dc *webrtc.DataChannel, in *cha
 				return
 			}
 			dc.OnClose(att.Close)
-			in.set(att.Write)
-			if s := dc.ReadyState(); s == webrtc.DataChannelStateClosing || s == webrtc.DataChannelStateClosed {
-				att.Close()
-			}
+			in.set(att.Write, func() {
+				if s := dc.ReadyState(); s == webrtc.DataChannelStateClosing || s == webrtc.DataChannelStateClosed {
+					att.Close()
+				}
+			})
 		})
 	})
 }

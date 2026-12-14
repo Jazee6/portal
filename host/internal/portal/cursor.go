@@ -181,7 +181,7 @@ func (p *Portal) resetCursorShapes() {
 
 // openCursorChannel 在通道打开后开始给 c 发送光标。View 与 Full 都可以打开。
 func (p *Portal) openCursorChannel(c *controller, dc *webrtc.DataChannel, in *channelInput) {
-	in.set(func([]byte) {}) // 这条通道只由 Host 发送
+	in.set(func([]byte) {}, nil) // 这条通道只由 Host 发送
 	dc.OnOpen(func() {
 		p.post(func() {
 			if p.controllers[c.id] != c || !p.desktopEnabled() {
