@@ -342,6 +342,13 @@ func (p *Peer) SetICEServers(servers []webrtc.ICEServer, restart bool) error {
 	if !restart {
 		return nil
 	}
+	return p.RestartICE()
+}
+
+// RestartICE 做一次 ICE restart：重新收集候选并发出新的 offer（如经中继连上后试着换成直连）。
+// 上一轮协商还没完成（不在 stable）时等 answer 回来后再做。
+// 注意 Pion 会先清掉选中的候选对，新的路径选好之前不能发送。
+func (p *Peer) RestartICE() error {
 	if p.pc.SignalingState() != webrtc.SignalingStateStable {
 		p.mu.Lock()
 		p.restartPending = true

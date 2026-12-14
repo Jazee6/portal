@@ -63,6 +63,9 @@ type controller struct {
 	audioMuted bool
 	// bandwidth 是这个 Controller 最近的带宽估计（bit/s），0 表示还没有。
 	bandwidth int
+	// upgrade 是安排好的“经中继连上后试着换成直连”的 ICE restart（见 relay.go），upgrades 是这个连接已经试过的次数。
+	upgrade  *time.Timer
+	upgrades int
 	// cursor 是 Controller 打开的 cursor 通道，没有时为 nil。
 	cursor *cursorConn
 	// rel 是相对鼠标已注入的累计位移，只在注入 goroutine 上读写（见 input.go）。
@@ -331,6 +334,7 @@ func (p *Portal) startPeer(c *controller) {
 					return
 				}
 				c.state, c.route = s, r
+				p.scheduleUpgrade(c)
 				if s == rtc.Closed {
 					p.remove(c.id)
 					p.publish(&Notice{Kind: NoticeLeft, Controller: c.view()})
@@ -382,6 +386,7 @@ func (p *Portal) startPeer(c *controller) {
 	}
 	c.peer = peer
 	c.webcodecs, c.audioMuted, c.bandwidth = false, false, 0
+	c.upgrades = 0
 }
 
 func (p *Portal) onSignal(c *controller, payload []byte) {
