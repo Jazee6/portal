@@ -35,7 +35,7 @@ func TestVTLatencyProbe(t *testing.T) {
 	}
 	w, h := 2560, 1600
 	if v := os.Getenv("PORTAL_VT_LATENCY_SIZE"); v != "" {
-		fmt.Sscanf(v, "%dx%d", &w, &h)
+		_, _ = fmt.Sscanf(v, "%dx%d", &w, &h)
 	}
 	const nImg = 8
 	// 采集给的是 IOSurface 支持的缓冲：PORTAL_VT_LATENCY_IOSURFACE=1 时照样建。
