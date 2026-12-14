@@ -63,10 +63,13 @@ type Hub struct {
 	listeners []Writer
 	writers   atomic.Pointer[[]Writer]
 	capture   Capture
-	idle      *time.Timer
-	ceiling   int
-	est       int
-	status    Status
+	// opening：正在后台打开采集（src.Open 可能要几秒，不能占着调用方，见 open）。
+	opening bool
+	closed  bool
+	idle    *time.Timer
+	ceiling int
+	est     int
+	status  Status
 
 	// enc 以下只在采集回调与 setRate 中使用，由 encMu 保护。
 	encMu    sync.Mutex
@@ -123,7 +126,7 @@ func (h *Hub) SetListening(w Writer, on bool) {
 		h.open()
 		return
 	}
-	if h.capture != nil && h.idle == nil {
+	if (h.capture != nil || h.opening) && h.idle == nil {
 		h.idle = time.AfterFunc(idleClose, h.closeIdle)
 	}
 }
@@ -142,17 +145,22 @@ func (h *Hub) Listening(w Writer) bool {
 
 func (h *Hub) closeIdle() {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if len(h.listeners) > 0 || h.idle == nil {
+		h.mu.Unlock()
 		return
 	}
 	h.idle = nil
-	h.stop()
+	c := h.stop()
+	h.mu.Unlock()
+	if c != nil {
+		c.Close()
+	}
 }
 
-// open 在没有采集时打开采集；调用方持有 h.mu。
+// open 在没有采集时开始打开采集；调用方持有 h.mu。src.Open 在后台 goroutine 上执行
+// （macOS 上要列出可共享内容、启动 SCStream，锁屏时可能等到超时），完成时如果已经没有收听者就直接关掉。
 func (h *Hub) open() {
-	if h.capture != nil {
+	if h.capture != nil || h.opening || h.closed {
 		return
 	}
 	enc, err := newEncoder(h.currentRate())
@@ -165,27 +173,62 @@ func (h *Hub) open() {
 	gen := h.gen
 	h.enc, h.rate, h.started, h.n = enc, h.currentRate(), false, 0
 	h.encMu.Unlock()
-	c, err := h.src.Open(func(pcm []float32, at time.Time) { h.onPCM(gen, pcm, at) })
-	if err != nil {
+	h.opening = true
+	go h.opened(gen, h.src.Open)
+}
+
+func (h *Hub) opened(gen int, open func(func([]float32, time.Time)) (Capture, error)) {
+	c, err := open(func(pcm []float32, at time.Time) { h.onPCM(gen, pcm, at) })
+	h.mu.Lock()
+	h.opening = false
+	h.encMu.Lock()
+	current := gen == h.gen
+	h.encMu.Unlock()
+	switch {
+	case err != nil:
+		if current {
+			h.encMu.Lock()
+			h.gen++
+			h.enc = nil
+			h.encMu.Unlock()
+		}
 		h.setStatus(Status{Err: err})
+		h.mu.Unlock()
+		return
+	case !current || h.closed || len(h.listeners) == 0:
+		// 打开期间收听者都走了（或 Hub 已关闭）：不保留。
+		if current {
+			h.encMu.Lock()
+			h.gen++
+			h.enc = nil
+			h.encMu.Unlock()
+		}
+		if h.idle != nil {
+			h.idle.Stop()
+			h.idle = nil
+		}
+		h.mu.Unlock()
+		c.Close()
 		return
 	}
 	h.capture = c
 	h.setStatus(Status{Active: true})
+	h.mu.Unlock()
 }
 
-// stop 关闭采集；调用方持有 h.mu。
-func (h *Hub) stop() {
-	if h.capture == nil {
-		return
+// stop 停止编码并取下采集，由调用方在释放 h.mu 之后关闭（Close 可能要几秒）；调用方持有 h.mu。
+func (h *Hub) stop() Capture {
+	c := h.capture
+	if c == nil {
+		return nil
 	}
-	h.capture.Close()
 	h.capture = nil
 	h.encMu.Lock()
 	h.gen++
 	h.enc = nil
 	h.encMu.Unlock()
 	h.setStatus(Status{})
+	return c
 }
 
 func (h *Hub) setStatus(s Status) {
@@ -203,17 +246,21 @@ func (h *Hub) Status() Status {
 	return h.status
 }
 
-// Close 关闭采集，之后不再打开。
+// Close 关闭采集，之后不再打开。正在后台打开的采集在打开完成后关闭。
 func (h *Hub) Close() {
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.closed = true
 	h.listeners = nil
 	h.writers.Store(nil)
 	if h.idle != nil {
 		h.idle.Stop()
 		h.idle = nil
 	}
-	h.stop()
+	c := h.stop()
+	h.mu.Unlock()
+	if c != nil {
+		c.Close()
+	}
 }
 
 // SetCeiling 修改码率上限（bit/s）。

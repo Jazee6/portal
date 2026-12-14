@@ -15,9 +15,14 @@ type fakeSource struct {
 	opens  int
 	closes int
 	err    error
+	// block 非空时 Open 等它关闭才返回（模拟锁屏时 SCK 卡住）。
+	block chan struct{}
 }
 
 func (s *fakeSource) Open(out func([]float32, time.Time)) (Capture, error) {
+	if s.block != nil {
+		<-s.block
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.err != nil {
@@ -36,6 +41,26 @@ func (c fakeCapture) Close() {
 	c.s.closes++
 	c.s.out = nil
 }
+
+func (s *fakeSource) counts() (opens, closes int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.opens, s.closes
+}
+
+// waitStatus 等 Hub 的状态满足 ok（采集在后台打开）。
+func waitStatus(t *testing.T, h *Hub, ok func(Status) bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !ok(h.Status()) {
+		if time.Now().After(deadline) {
+			t.Fatalf("状态一直是 %+v", h.Status())
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func active(s Status) bool { return s.Active }
 
 func (s *fakeSource) push(pcm []float32, at time.Time) {
 	s.mu.Lock()
@@ -90,8 +115,9 @@ func TestHubEncodesFrames(t *testing.T) {
 	defer h.Close()
 	w := &fakeWriter{}
 	h.SetListening(w, true)
-	if src.opens != 1 || !h.Status().Active {
-		t.Fatalf("有收听者时应打开采集（opens %d）", src.opens)
+	waitStatus(t, h, active)
+	if opens, _ := src.counts(); opens != 1 {
+		t.Fatalf("有收听者时应打开采集（opens %d）", opens)
 	}
 	base := uint64(SampleRate) // 1 秒处开始
 	for i := range 10 {
@@ -118,6 +144,7 @@ func TestHubResyncsAfterGap(t *testing.T) {
 	defer h.Close()
 	w := &fakeWriter{}
 	h.SetListening(w, true)
+	waitStatus(t, h, active)
 	src.push(tone(1440), at(h, 0))       // 1.5 帧
 	src.push(tone(960), at(h, 1440+480)) // 晚 10 ms，属于抖动：接着当前帧
 	src.push(tone(960), at(h, 48000))    // 停了约 1 秒
@@ -140,6 +167,7 @@ func TestHubDTX(t *testing.T) {
 	defer h.Close()
 	w := &fakeWriter{}
 	h.SetListening(w, true)
+	waitStatus(t, h, active)
 	silence := make([]float32, FrameSamples*Channels)
 	for i := range 50 {
 		src.push(silence, at(h, uint64(i*FrameSamples)))
@@ -162,12 +190,13 @@ func TestHubIdleClose(t *testing.T) {
 	defer h.Close()
 	a, b := &fakeWriter{}, &fakeWriter{}
 	h.SetListening(a, true)
+	waitStatus(t, h, active)
 	h.SetListening(b, true)
 	h.SetListening(a, false)
 	h.SetListening(b, false)
 	h.SetListening(a, true)
-	if src.opens != 1 || src.closes != 0 {
-		t.Fatalf("opens %d closes %d", src.opens, src.closes)
+	if opens, closes := src.counts(); opens != 1 || closes != 0 {
+		t.Fatalf("opens %d closes %d", opens, closes)
 	}
 	h.SetListening(a, false)
 	h.mu.Lock()
@@ -177,8 +206,8 @@ func TestHubIdleClose(t *testing.T) {
 		t.Fatal("应安排延迟关闭")
 	}
 	h.closeIdle()
-	if src.closes != 1 || h.Status().Active || h.Rate() != 0 {
-		t.Fatalf("应已关闭（closes %d）", src.closes)
+	if _, closes := src.counts(); closes != 1 || h.Status().Active || h.Rate() != 0 {
+		t.Fatalf("应已关闭（closes %d）", closes)
 	}
 	src.push(tone(960), at(h, 0))
 	if len(a.got()) != 0 {
@@ -194,14 +223,53 @@ func TestHubOpenError(t *testing.T) {
 	defer h.Close()
 	w := &fakeWriter{}
 	h.SetListening(w, true)
-	if len(got) != 1 || got[0].Err == nil {
-		t.Fatalf("应报告错误：%v", got)
+	waitStatus(t, h, func(s Status) bool { return s.Err != nil })
+	h.mu.Lock()
+	n := len(got)
+	h.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("应报告一次错误：%v", got)
 	}
+	src.mu.Lock()
 	src.err = nil
+	src.mu.Unlock()
 	h.SetListening(w, false)
 	h.SetListening(w, true)
-	if !h.Status().Active {
-		t.Fatal("重试后应打开")
+	waitStatus(t, h, active)
+}
+
+// 打开采集很慢（锁屏时 SCK 要等到超时）：SetListening 和其他方法不等它；打开期间收听者都走了，打开完成后直接关掉。
+func TestHubSlowOpen(t *testing.T) {
+	src := &fakeSource{block: make(chan struct{})}
+	h := NewHub(src, nil)
+	defer h.Close()
+	w := &fakeWriter{}
+	done := make(chan struct{})
+	go func() {
+		h.SetListening(w, true)
+		_ = h.Status()
+		_ = h.Rate()
+		h.SetListening(w, false)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("SetListening 等了正在打开的采集")
+	}
+	close(src.block)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if opens, closes := src.counts(); opens == 1 && closes == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("打开完成后应直接关掉")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if h.Status().Active {
+		t.Error("没有收听者时不应是转发中")
 	}
 }
 
