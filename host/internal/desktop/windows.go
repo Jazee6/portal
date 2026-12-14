@@ -188,6 +188,7 @@ func NewSource() (Source, error) {
 
 // eachOutput 遍历所有显示器输出；fn 返回 true 时停止，并把 adapter 与 output 的引用交给 fn 的调用方（不释放）。
 func eachOutput(fn func(adapter, output com, d *dxgiOutputDesc) bool) error {
+	defer comThread()()
 	var factory com
 	r, _, _ := procCreateDXGIFactory1.Call(uintptr(unsafe.Pointer(&iidIDXGIFactory1)), uintptr(unsafe.Pointer(&factory)))
 	if err := check("CreateDXGIFactory1", r); err != nil {

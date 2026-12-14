@@ -26,6 +26,8 @@ var (
 	procSetProcessDpiAwarenessContext = modUser32.NewProc("SetProcessDpiAwarenessContext")
 	procSetProcessDPIAware            = modUser32.NewProc("SetProcessDPIAware")
 	procCoInitializeEx                = modOle32.NewProc("CoInitializeEx")
+	procCoUninitialize                = modOle32.NewProc("CoUninitialize")
+	procCoIncrementMTAUsage           = modOle32.NewProc("CoIncrementMTAUsage")
 	procCoTaskMemFree                 = modOle32.NewProc("CoTaskMemFree")
 	procCreateDXGIFactory1            = modDXGI.NewProc("CreateDXGIFactory1")
 	procD3D11CreateDevice             = modD3D11.NewProc("D3D11CreateDevice")
@@ -39,6 +41,7 @@ var (
 // HRESULT
 const (
 	sOK                       = 0
+	sFalse                    = 1
 	eNotImpl                  = 0x80004001
 	eAccessDenied             = 0x80070005
 	dxgiErrorNotFound         = 0x887A0002
@@ -167,12 +170,29 @@ func dpiAware() {
 	})
 }
 
-// comThread 锁定当前系统线程并进入 MTA，返回解锁函数。D3D / MF 对象只在这样的线程上使用。
+var mtaOnce sync.Once
+
+// comThread 锁定当前系统线程并进入 MTA，返回离开的函数（配对 CoUninitialize 并解锁线程）。D3D / MF 对象只在这样的线程上使用。
+// Go 会复用系统线程，不配对的话每次调用都在这个线程上多留一层初始化。进程里一直保留一份 MTA 引用
+// （CoIncrementMTAUsage），最后一个线程离开时 MTA 也不会被拆掉，已创建的对象在别的线程上照常可用。
 func comThread() func() {
+	mtaOnce.Do(func() {
+		if procCoIncrementMTAUsage.Find() == nil {
+			var cookie uintptr
+			_, _, _ = procCoIncrementMTAUsage.Call(uintptr(unsafe.Pointer(&cookie)))
+		}
+	})
 	runtime.LockOSThread()
 	const coinitMultithreaded = 0
-	_, _, _ = procCoInitializeEx.Call(0, coinitMultithreaded)
-	return runtime.UnlockOSThread
+	r, _, _ := procCoInitializeEx.Call(0, coinitMultithreaded)
+	if r != sOK && r != sFalse {
+		// RPC_E_CHANGED_MODE：这个线程已经是 STA（不该出现在 Go 的线程上），不能配对 CoUninitialize。
+		return runtime.UnlockOSThread
+	}
+	return func() {
+		_, _, _ = procCoUninitialize.Call()
+		runtime.UnlockOSThread()
+	}
 }
 
 // loadMF 加载 Media Foundation。Windows N / KN 版本没有 mfplat.dll。
