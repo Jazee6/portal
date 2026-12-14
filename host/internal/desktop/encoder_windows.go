@@ -254,6 +254,9 @@ type mfEncoder struct {
 // errNoEncoder 表示没有能用的编码器。
 var errNoEncoder = errors.New("desktop: no usable encoder")
 
+// errNoD3DManager 表示编码器不接受 DXGI 设备管理器（不能走零拷贝）。
+var errNoD3DManager = errors.New("desktop: encoder rejected the DXGI device manager")
+
 // newEncoder 依次尝试各个编码器，返回第一个能按要求配置的。prefer 非空时只用名字包含它的编码器（诊断用）。
 // fail 在 AV1 编码器运行中持续出错时调用一次（H.264 不调用），可以为 nil。mgr 非 0 时让硬件编码器绑定这个 DXGI 设备管理器，
 // 先找接受它的编码器，都不接受时再按系统内存输入打开（见 mfEncoder.gpu）。
@@ -295,9 +298,8 @@ func pickEncoder(codec Codec, w, h int, rc rateConfig, prefer string, out func(S
 			continue
 		}
 		e, err := openEncoder(info, codec, w, h, rc, out, fail, mgr)
-		if err == nil && mgr != 0 && !e.gpu {
-			*notes = append(*notes, fmt.Sprintf("%s: %s", info.Name, e.gpuNote))
-			e.Close()
+		if errors.Is(err, errNoD3DManager) {
+			*notes = append(*notes, fmt.Sprintf("%s: %v", info.Name, err))
 			continue
 		}
 		if err != nil {
@@ -391,6 +393,10 @@ func openEncoder(info encoderInfo, codec Codec, w, h int, rc rateConfig, out fun
 		out: out, start: time.Now(), done: make(chan struct{})}
 	defer func() {
 		if err != nil {
+			if e.mft != 0 {
+				// 只 Release 不会结束硬件编码会话（NVENC 等同时可开的会话有限），要先 ShutdownObject。
+				vcall(info.act, 34)
+			}
 			e.release()
 		}
 	}()
@@ -409,11 +415,11 @@ func openEncoder(info encoderInfo, codec Codec, w, h int, rc rateConfig, out fun
 	}
 	if mgr != 0 {
 		// 设备管理器必须和编码器在同一块显卡上：属于别的显卡的 MFT 在这里就拒绝（见 roadmap 的零拷贝实测）。
-		if err := check("SET_D3D_MANAGER", vcall(e.mft, mftProcessMessage, mftMessageSetD3DManager, uintptr(mgr))); err != nil {
-			e.gpuNote = err.Error()
-		} else {
-			e.gpu = true
+		// 零拷贝必须绑定：不接受时直接放弃这个编码器，不必再配置、启动事件循环。
+		if err = check("SET_D3D_MANAGER", vcall(e.mft, mftProcessMessage, mftMessageSetD3DManager, uintptr(mgr))); err != nil {
+			return e, fmt.Errorf("%w: %v", errNoD3DManager, err)
 		}
+		e.gpu = true
 	}
 	e.codec, _ = e.mft.query(&iidICodecAPI)
 	e.setCodec(&codecRateControlMode, vtUI4, rateControlCBR)
