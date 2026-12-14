@@ -34,6 +34,11 @@ func (p *Portal) scheduleUpgrade(c *controller) {
 			if c.peer != peer || c.state != rtc.Connected || c.route != rtc.RouteTURN {
 				return
 			}
+			if !p.online || !c.wsOnline {
+				// 新的 offer 要经 Beacon 送达：信令断着时 restart 只会打断正在用的中继，等下一轮再试（不计次数）。
+				p.scheduleUpgrade(c)
+				return
+			}
 			c.upgrades++
 			if err := peer.RestartICE(); err != nil {
 				p.publish(&Notice{Kind: NoticeError, Err: err, Controller: c.view()})

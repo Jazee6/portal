@@ -85,3 +85,40 @@ func TestRelayUpgrade(t *testing.T) {
 		}
 	})
 }
+
+// 信令断着时不做 ICE restart（新的 offer 送不到，只会打断正在用的中继），不计次数，恢复后再做。
+func TestRelayUpgradeWaitsForSignaling(t *testing.T) {
+	defer func(d []time.Duration) { upgradeAfter = d }(upgradeAfter)
+	upgradeAfter = []time.Duration{50 * time.Millisecond}
+	h := start(t, nil)
+	s := h.connected("Alice")
+	h.onLoop(func() {
+		c := h.p.controllers[s.id]
+		c.route = rtc.RouteTURN
+		c.wsOnline = false
+		h.p.scheduleUpgrade(c)
+	})
+	time.Sleep(300 * time.Millisecond)
+	h.onLoop(func() {
+		c := h.p.controllers[s.id]
+		if c.upgrades != 0 {
+			t.Errorf("信令离线时做了 restart（upgrades = %d）", c.upgrades)
+		}
+		if c.upgrade == nil {
+			t.Error("应继续安排下一次")
+		}
+		c.wsOnline = true
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		done := false
+		h.onLoop(func() { done = h.p.controllers[s.id].upgrades == 1 })
+		if done {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("信令恢复后没有做 restart")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
