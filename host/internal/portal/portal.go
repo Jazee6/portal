@@ -304,8 +304,7 @@ func (p *Portal) onFrame(f *portalv1.BeaconFrame) {
 	case *portalv1.BeaconFrame_Envelope:
 		p.onEnvelope(v.Envelope)
 	case *portalv1.BeaconFrame_IceServers:
-		p.ice = v.IceServers
-		p.startPeers()
+		p.onIceServers(v.IceServers)
 	case *portalv1.BeaconFrame_NameplateAllocated:
 		p.join.onAllocated(p, v.NameplateAllocated.GetNameplate())
 	case *portalv1.BeaconFrame_NameplateResolved:

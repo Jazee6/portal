@@ -20,6 +20,7 @@ import {
   HelloSchema,
   JoinGrantSchema,
   JoinMessageSchema,
+  SdpType,
   SignalMessageSchema,
 } from "@portal/proto/signal";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -554,10 +555,25 @@ class FakePeer {
   onconnectionstatechange: (() => void) | null = null;
   connectionState = "new";
   created: FakeChannel[] = [];
+  configs: RTCConfiguration[] = [];
+  remoteDescription: RTCSessionDescriptionInit | null = null;
+  localDescription: RTCSessionDescriptionInit | null = null;
   constructor() {
     peers.push(this);
   }
-  setConfiguration() {}
+  setConfiguration(c: RTCConfiguration) {
+    this.configs.push(c);
+  }
+  async setRemoteDescription(d: RTCSessionDescriptionInit) {
+    this.remoteDescription = d;
+  }
+  async createAnswer() {
+    return { type: "answer", sdp: `answer to ${this.remoteDescription?.sdp}` };
+  }
+  async setLocalDescription(d: RTCSessionDescriptionInit) {
+    this.localDescription = d;
+  }
+  async addIceCandidate() {}
   close() {}
   async getStats() {
     return new Map();
@@ -621,6 +637,38 @@ describe("P2P 连通超时", () => {
   test("control 通道已打开：不会超时", async () => {
     const { client } = await connectControl({ connectTimeoutMs: 100 });
     await new Promise((r) => setTimeout(r, 300));
+    expect(client.getState()).toMatchObject({
+      phase: "admitted",
+      rtc: "connected",
+    });
+  });
+});
+
+describe("TURN 凭证续期", () => {
+  test("换上新的 ICE 服务器，应答 Host 的 restart offer，连接不中断", async () => {
+    const { client, peer } = await connectControl();
+    sockets[0]!.deliver({
+      case: "iceServers",
+      value: {
+        servers: [
+          { urls: ["turn:turn.example.com"], username: "u2", credential: "c" },
+        ],
+        expiresAtUnixMs: 2n,
+      },
+    });
+    await vi.waitFor(() =>
+      expect(peer.configs.at(-1)?.iceServers).toEqual([
+        { urls: ["turn:turn.example.com"], username: "u2", credential: "c" },
+      ]),
+    );
+    await sockets[0]!.signal({
+      case: "description",
+      value: { type: SdpType.OFFER, sdp: "restart" },
+    });
+    await vi.waitFor(() =>
+      expect(peer.localDescription?.sdp).toBe("answer to restart"),
+    );
+    expect(peers).toHaveLength(1);
     expect(client.getState()).toMatchObject({
       phase: "admitted",
       rtc: "connected",

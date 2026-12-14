@@ -23,7 +23,8 @@ import {
   issueIceServers,
   revokeTurnCredentials,
   stunOnly,
-  TURN_TTL_SECONDS,
+  turnConfigured,
+  turnTtlSeconds,
   turnUsernames,
 } from "./turn";
 
@@ -35,8 +36,8 @@ export const MAX_JOINS_PER_MINUTE = 30;
 export const MAX_FRAME_BYTES = 64 * 1024;
 /** Host 在线时 Alarm 的巡检间隔，兜底处理未触发 close 事件的断线（例如 DO 重启）。 */
 const WATCHDOG_MS = 10 * 60 * 1000;
-/** Host 的 TURN 凭证剩余有效期低于该值时重新签发。 */
-const HOST_ICE_REFRESH_MS = 60 * 60 * 1000;
+/** TURN 凭证剩余有效期低于该值（且不超过 TTL 的一半）时续期。 */
+const TURN_RENEW_BEFORE_MS = 60 * 60 * 1000;
 /** 记录的 TURN username 上限（用于超额时吊销），超出时丢掉最早的。 */
 const MAX_TURN_USERS = 500;
 
@@ -51,6 +52,8 @@ type ControllerAttachment = {
   city: string;
   admitted: boolean;
   joinedAt: number;
+  /** 发给它的 TURN 凭证的过期时间，没有 TURN 凭证时不设。 */
+  iceExpiresAt?: number;
 };
 type Attachment = HostAttachment | ControllerAttachment;
 
@@ -316,6 +319,7 @@ export class PortalDO extends DurableObject<Env> {
     const now = Date.now();
     if (await this.hostSocket()) {
       await this.checkTurnQuota();
+      if (await this.renewalDue()) await this.renewTurn();
       await this.ctx.storage.setAlarm(Date.now() + this.watchdogMs);
       return;
     }
@@ -411,23 +415,24 @@ export class PortalDO extends DurableObject<Env> {
       await this.sendToHost({ case: "iceServers", value: stunOnly() });
       return;
     }
+    // Host 的凭证临近过期：连同其他人一起续期，新来的 Controller 也在其中。
+    if (await this.renewalDue()) return this.renewTurn(controllerId);
     const [controllerIce, hostIce] = await Promise.all([
       issueIceServers(this.env, portalId),
       this.hostIceServers(portalId),
     ]);
-    await this.recordTurnUsers(controllerIce);
-    sendFrame(target.ws, { case: "iceServers", value: controllerIce });
+    await this.sendControllerIce(target, controllerIce);
     await this.sendToHost({ case: "iceServers", value: hostIce });
   }
 
-  /** Host 的 TURN 凭证在多个 Controller 之间复用，临近过期时重新签发。 */
+  /** Host 的 TURN 凭证在多个 Controller 之间复用；没有缓存时签发。 */
   private async hostIceServers(portalId: string): Promise<IceServers> {
     const cached = await this.get("hostIce");
-    if (cached) {
-      const ice = fromBinary(IceServersSchema, cached);
-      if (ice.expiresAtUnixMs > BigInt(Date.now() + HOST_ICE_REFRESH_MS))
-        return ice;
-    }
+    if (cached) return fromBinary(IceServersSchema, cached);
+    return this.issueHostIce(portalId);
+  }
+
+  private async issueHostIce(portalId: string): Promise<IceServers> {
     const ice = await issueIceServers(this.env, portalId);
     if (ice.expiresAtUnixMs > 0n) {
       await this.ctx.storage.put("hostIce", toBinary(IceServersSchema, ice));
@@ -436,12 +441,87 @@ export class PortalDO extends DurableObject<Env> {
     return ice;
   }
 
+  private async sendControllerIce(
+    c: { ws: WebSocket; att: ControllerAttachment },
+    ice: IceServers,
+  ): Promise<void> {
+    await this.recordTurnUsers(ice);
+    const expires = Number(ice.expiresAtUnixMs);
+    c.ws.serializeAttachment({
+      ...c.att,
+      admitted: true,
+      iceExpiresAt: expires > 0 ? expires : undefined,
+    } satisfies ControllerAttachment);
+    sendFrame(c.ws, { case: "iceServers", value: ice });
+  }
+
+  // ===== TURN 凭证续期 =====
+
+  /** 剩余有效期低于该值时续期：默认 1 小时，TTL 很短时取一半。 */
+  private get renewBeforeMs(): number {
+    return Math.min(
+      TURN_RENEW_BEFORE_MS,
+      (turnTtlSeconds(this.env) * 1000) / 2,
+    );
+  }
+
+  /** Host 或任一已接纳 Controller 的 TURN 凭证临近过期。 */
+  private async renewalDue(): Promise<boolean> {
+    if (!turnConfigured(this.env) || (await this.get("turnQuotaExceeded")))
+      return false;
+    const admitted = this.controllers().filter((c) => c.att.admitted);
+    if (admitted.length === 0) return false;
+    const deadline = Date.now() + this.renewBeforeMs;
+    const cached = await this.get("hostIce");
+    if (cached) {
+      const exp = fromBinary(IceServersSchema, cached).expiresAtUnixMs;
+      if (exp > 0n && exp < BigInt(deadline)) return true;
+    }
+    return admitted.some(
+      (c) => c.att.iceExpiresAt !== undefined && c.att.iceExpiresAt < deadline,
+    );
+  }
+
+  /**
+   * 给 Host 和所有已接纳的 Controller 换新凭证。Host 收到新凭证后对走中继的连接做 ICE restart，
+   * 所以一起换：每个 TTL 周期只中断一次，Host 的 restart offer 到达时 Controller 也已经换好配置。
+   * newcomer 是正在接纳的 Controller，签发失败也要给它下发（只有 STUN）。
+   */
+  private async renewTurn(newcomer?: string): Promise<void> {
+    const portalId = (await this.get("portalId"))!;
+    const admitted = this.controllers().filter((c) => c.att.admitted);
+    const [hostIce, ...controllerIce] = await Promise.all([
+      this.issueHostIce(portalId),
+      ...admitted.map(() => issueIceServers(this.env, portalId)),
+    ]);
+    // 先发给 Controller：Host 的 restart offer 经 Beacon 转发，同一条 WebSocket 上排在新配置之后。
+    for (const [i, c] of admitted.entries()) {
+      const ice = controllerIce[i]!;
+      if (ice.expiresAtUnixMs > 0n || c.att.id === newcomer)
+        await this.sendControllerIce(c, ice);
+    }
+    if (hostIce.expiresAtUnixMs > 0n) {
+      await this.sendToHost({ case: "iceServers", value: hostIce });
+    } else if (newcomer) {
+      // 签发失败：沿用旧凭证（过期时间不变，Host 不会 restart），等下次巡检重试。
+      const cached = await this.get("hostIce");
+      await this.sendToHost({
+        case: "iceServers",
+        value: cached ? fromBinary(IceServersSchema, cached) : hostIce,
+      });
+    }
+  }
+
   // ===== TURN 软配额 =====
 
-  /** 启用配额时按查询间隔巡检（不长于 WATCHDOG_MS）。 */
+  /** 巡检间隔：不长于 WATCHDOG_MS、配额查询间隔和续期提前量的一半。 */
   private get watchdogMs(): number {
     const cfg = quotaConfig(this.env);
-    return cfg ? Math.min(WATCHDOG_MS, cfg.intervalMs) : WATCHDOG_MS;
+    return Math.min(
+      WATCHDOG_MS,
+      cfg?.intervalMs ?? Infinity,
+      this.renewBeforeMs / 2,
+    );
   }
 
   private quotaFrame() {
@@ -467,7 +547,8 @@ export class PortalDO extends DurableObject<Env> {
       const portalId = (await this.get("portalId"))!;
       // 配额上线之前创建的 Portal 没有 createdAt：凭证 TTL 之前的流量不可能属于它。
       const since =
-        (await this.get("createdAt")) ?? Date.now() - TURN_TTL_SECONDS * 1000;
+        (await this.get("createdAt")) ??
+        Date.now() - turnTtlSeconds(this.env) * 1000;
       const used = await turnEgressBytes(cfg, portalId, since);
       if (used === null || used < cfg.bytes) return;
       console.log("TURN quota exceeded", portalId, used);

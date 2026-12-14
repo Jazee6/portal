@@ -6,8 +6,19 @@ const STUN: IceServer = create(IceServerSchema, {
   urls: ["stun:stun.cloudflare.com:3478"],
 });
 
-// 凭证 TTL。TURN 分配的 refresh 用同一份凭证，所以要长于最长的 Portal（见 architecture.md §5.5）。
-export const TURN_TTL_SECONDS = 24 * 60 * 60;
+// 凭证 TTL 的默认值。TURN 分配的 refresh 用同一份凭证，Portal 存续超过 TTL 时要换凭证并做 ICE restart
+// （见 architecture.md §5.5）。可用 var TURN_TTL_SECONDS 覆盖。
+const DEFAULT_TTL_SECONDS = 24 * 60 * 60;
+
+export function turnTtlSeconds(env: Env): number {
+  const s = Number((env as { TURN_TTL_SECONDS?: string }).TURN_TTL_SECONDS);
+  return Number.isFinite(s) && s > 0 ? s : DEFAULT_TTL_SECONDS;
+}
+
+/** 是否配置了 TURN 密钥。 */
+export function turnConfigured(env: Env): boolean {
+  return Boolean(env.TURN_KEY_ID && env.TURN_KEY_API_TOKEN);
+}
 
 const TURN_API = "https://rtc.live.cloudflare.com/v1/turn/keys";
 
@@ -35,8 +46,9 @@ export async function issueIceServers(
   env: Env,
   portalId: string,
 ): Promise<IceServers> {
-  if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return stunOnly();
+  if (!turnConfigured(env)) return stunOnly();
 
+  const ttl = turnTtlSeconds(env);
   const issuedAt = Date.now();
   let body: TurnResponse;
   try {
@@ -49,7 +61,7 @@ export async function issueIceServers(
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          ttl: TURN_TTL_SECONDS,
+          ttl,
           customIdentifier: portalId,
         }),
       },
@@ -75,7 +87,7 @@ export async function issueIceServers(
   if (servers.length === 0) return stunOnly();
   return create(IceServersSchema, {
     servers,
-    expiresAtUnixMs: BigInt(issuedAt + TURN_TTL_SECONDS * 1000),
+    expiresAtUnixMs: BigInt(issuedAt + ttl * 1000),
   });
 }
 

@@ -67,6 +67,10 @@ bunx wrangler secret put TURN_QUOTA_API_TOKEN   # 具有 Account → Account Ana
 
 `TURN_QUOTA_API_TOKEN` 是 Cloudflare 的 API 令牌，与 TURN Key 的 `TURN_KEY_API_TOKEN` 不是一回事。
 
+## TURN 凭证续期
+
+TURN 凭证的有效期是 `vars.TURN_TTL_SECONDS`（默认 24 小时）。中继分配的 refresh 用的是同一份凭证，所以 Portal 存续超过 TTL 时，Beacon 会在 Host 或任一已接纳 Controller 的凭证剩余不到 1 小时时，给所有人一起换新凭证；Host 收到后对经 TURN 中继的连接做 ICE restart，画面会短暂卡顿。超出配额后不再续期。
+
 ## 开发与测试
 
 - `bun run dev`（仓库根目录）：Vite 同时运行网页和 workerd 中的 Beacon。本地需要 TURN 时，把 `.dev.vars.example` 复制为 `.dev.vars` 并填写。

@@ -54,6 +54,8 @@
     "HOST_GRACE_SECONDS": "60",
     // TURN 软配额的查询间隔（秒）。配额本身默认关闭，启用方法见 beacon/README.md。
     "TURN_QUOTA_CHECK_SECONDS": "300",
+    // TURN 凭证的 TTL（秒）。Portal 存续超过它时 Beacon 换凭证，Host 对走中继的连接做 ICE restart。
+    "TURN_TTL_SECONDS": "86400",
   },
   // Cloudflare Realtime TURN 的密钥。部署时必须配置；本地开发未配置时只下发 STUN。
   "secrets": {

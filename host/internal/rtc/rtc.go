@@ -313,6 +313,35 @@ func (p *Peer) route() Route {
 	return RouteDirect
 }
 
+// SetICEServers 换用新的 ICE 服务器（Beacon 续期后的 TURN 凭证）。restart 为 true 时做一次 ICE restart：
+// 重新收集候选并发出新的 offer，经 TURN 中继的连接靠它换到新凭证的分配上。
+// 上一轮协商还没完成（不在 stable）时只换配置，不 restart。
+func (p *Peer) SetICEServers(servers []webrtc.ICEServer, restart bool) error {
+	cfg := p.pc.GetConfiguration()
+	cfg.ICEServers = servers
+	if err := p.pc.SetConfiguration(cfg); err != nil {
+		return err
+	}
+	if !restart || p.pc.SignalingState() != webrtc.SignalingStateStable {
+		return nil
+	}
+	offer, err := p.pc.CreateOffer(&webrtc.OfferOptions{ICERestart: true})
+	if err != nil {
+		return err
+	}
+	// 新一轮的远端候选要等 answer 设好之后再加，否则 ufrag 对不上。
+	p.mu.Lock()
+	p.remoteSet = false
+	p.mu.Unlock()
+	if err := p.pc.SetLocalDescription(offer); err != nil {
+		return err
+	}
+	p.h.Signal(&portalv1.SignalMessage{Message: &portalv1.SignalMessage_Description{Description: &portalv1.SessionDescription{
+		Type: portalv1.SdpType_SDP_TYPE_OFFER, Sdp: offer.SDP,
+	}}})
+	return nil
+}
+
 // MaxMessageSize 返回对端可接收的最大消息字节数，未知时返回 0。
 func (p *Peer) MaxMessageSize() int {
 	sctp := p.pc.SCTP()
@@ -331,7 +360,8 @@ func (p *Peer) HandleSignal(m *portalv1.SignalMessage) error {
 		}
 		answer := webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: v.Description.GetSdp()}
 		// 浏览器协商不出 H.264 时视频段被拒绝；移除视频轨，否则整个连接（含 control）都建不起来。
-		if p.video != nil && videoRejected(answer) {
+		// 用 p.track 判断：视频轨移除之后 p.video 还在，ICE restart 的 answer 不能再移除一次。
+		if p.track != nil && videoRejected(answer) {
 			if err := p.pc.RemoveTrack(p.video); err != nil {
 				return err
 			}

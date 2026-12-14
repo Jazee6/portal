@@ -268,6 +268,33 @@ func (p *Portal) iceValid() bool {
 	return exp == 0 || time.UnixMilli(exp).After(time.Now().Add(time.Minute))
 }
 
+// onIceServers 处理 Beacon 下发的 ICE 服务器。Beacon 每次接纳都会重发 Host 的凭证，过期时间变了才是续期：
+// 已有的连接都换上新配置，其中经 TURN 中继的做 ICE restart，否则旧凭证过期后中继分配无法续期。
+func (p *Portal) onIceServers(ice *portalv1.IceServers) {
+	old := p.ice
+	p.ice = ice
+	if iceRenewed(old, ice) {
+		servers := rtc.ICEServers(ice)
+		for _, id := range p.order {
+			c := p.controllers[id]
+			if c.peer == nil {
+				continue
+			}
+			restart := c.state == rtc.Connected && c.route == rtc.RouteTURN
+			if err := c.peer.SetICEServers(servers, restart); err != nil {
+				p.publish(&Notice{Kind: NoticeError, Err: err, Controller: c.view()})
+			}
+		}
+	}
+	p.startPeers()
+}
+
+// iceRenewed 判断是否换了新的 TURN 凭证。只有 STUN（未配置 TURN 或超出配额）时不算。
+func iceRenewed(old, ice *portalv1.IceServers) bool {
+	exp := ice.GetExpiresAtUnixMs()
+	return old != nil && exp > 0 && exp != old.GetExpiresAtUnixMs()
+}
+
 // startPeers 为已接纳但还没有 PeerConnection 的 Controller 建立连接。
 func (p *Portal) startPeers() {
 	for _, id := range p.order {

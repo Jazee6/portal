@@ -12,6 +12,7 @@ import (
 	"portal.vuiki.com/host/internal/beacon"
 	"portal.vuiki.com/host/internal/crypto"
 	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
+	"portal.vuiki.com/host/internal/rtc"
 )
 
 const testPortalID = "0123456789"
@@ -400,6 +401,46 @@ func TestTurnQuotaExceeded(t *testing.T) {
 	f := &portalv1.BeaconFrame{Frame: &portalv1.BeaconFrame_TurnQuotaExceeded{TurnQuotaExceeded: &portalv1.TurnQuotaExceeded{QuotaBytes: 1 << 31}}}
 	h.hub.events <- f
 	h.wait("配额提示", func(v View) bool { return v.TurnQuotaExceeded })
+}
+
+func TestIceRenewed(t *testing.T) {
+	ice := func(exp int64) *portalv1.IceServers { return &portalv1.IceServers{ExpiresAtUnixMs: exp} }
+	for _, c := range []struct {
+		name     string
+		old, ice *portalv1.IceServers
+		want     bool
+	}{
+		{"第一次收到", nil, ice(100), false},
+		{"接纳时重发同一份", ice(100), ice(100), false},
+		{"续期", ice(100), ice(200), true},
+		{"超额后只有 STUN", ice(100), ice(0), false},
+	} {
+		if got := iceRenewed(c.old, c.ice); got != c.want {
+			t.Errorf("%s：得到 %v", c.name, got)
+		}
+	}
+}
+
+// 续期时直连的 Controller 只换配置，不做 ICE restart（不发新的 offer）。
+func TestIceRenewalSkipsDirectPeers(t *testing.T) {
+	h := start(t, nil)
+	s := h.connected("Alice")
+	h.wait("直连", func(v View) bool {
+		return len(v.Controllers) == 1 && v.Controllers[0].Route == rtc.RouteDirect
+	})
+	exp := time.Now().Add(time.Hour).UnixMilli()
+	h.hub.events <- &portalv1.BeaconFrame{Frame: &portalv1.BeaconFrame_IceServers{IceServers: &portalv1.IceServers{ExpiresAtUnixMs: exp}}}
+	deadline := time.After(500 * time.Millisecond)
+	for {
+		select {
+		case f := <-s.inbox:
+			if f.GetEnvelope() != nil && s.decrypt(f).GetDescription() != nil {
+				t.Fatal("直连不应 restart")
+			}
+		case <-deadline:
+			return
+		}
+	}
 }
 
 func TestJoinCodePausesAfterFailures(t *testing.T) {
