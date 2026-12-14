@@ -865,8 +865,18 @@ export class PortalClient {
         for (const c of pending) await pc.addIceCandidate(c);
         const answer = await pc.createAnswer();
         // 不加 stereo=1 时 Chrome 和 Safari 按单声道解码 System Audio（见 protocol.md §7 音频）。
-        if (answer.sdp) answer.sdp = enableOpusStereo(answer.sdp);
-        await pc.setLocalDescription(answer);
+        // 改过的 answer 被拒绝时用原样的，只是声音变成单声道，不能让连接失败。
+        const sdp = answer.sdp ?? "";
+        const stereo = enableOpusStereo(sdp);
+        if (stereo === sdp) {
+          await pc.setLocalDescription(answer);
+        } else {
+          try {
+            await pc.setLocalDescription({ type: "answer", sdp: stereo });
+          } catch {
+            await pc.setLocalDescription(answer);
+          }
+        }
         await this.sendSignal({
           case: "description",
           value: { type: SdpType.ANSWER, sdp: pc.localDescription?.sdp ?? "" },
