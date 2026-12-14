@@ -52,6 +52,10 @@ _Avoid_: PIN, 口令, Pairing Code
 Portal 对外开放的一类能力：Desktop、Shell 或 Files，可在启动时整体禁用。
 _Avoid_: Feature, Module
 
+**System Audio**:
+Host 上所有应用混合后的声音，属于 Desktop，转发给正在观看 Desktop 的 Controller；Host 可以单独禁用它。
+_Avoid_: Sound, 声音, Audio Capability
+
 **Shell Session**:
 Host 上的一个终端会话，归 Portal 所有，Controller 断开后继续存在，Full 等级的 Controller 均可接入。
 _Avoid_: Terminal, Tab, PTY
