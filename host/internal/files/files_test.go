@@ -415,6 +415,47 @@ func newService(t *testing.T) (*Service, string) {
 	return s, dir
 }
 
+func TestUploadKeepsExistingPartFile(t *testing.T) {
+	s, dir := newService(t)
+	c := newClient(t, s)
+	// 已有同名 .portal-part：一个是用户自己的文件，一个是指向别处的链接。都不能被截断或写入。
+	mine := filepath.Join(dir, "a.txt"+PartSuffix)
+	if err := os.WriteFile(mine, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(dir, "victim")
+	if err := os.WriteFile(victim, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("victim", filepath.Join(dir, "b.txt"+PartSuffix)); err != nil {
+		t.Skip("symlink:", err)
+	}
+	data := []byte("uploaded")
+	for _, name := range []string{"a.txt", "b.txt"} {
+		o := c.do(uploadOpen("/"+name, uint64(len(data)), false, "")).GetUploadOpened()
+		f, err := s.AttachFile("ctrl", o.GetTransferId(), newSink(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Write(data)
+		if e := c.do(commit(o.GetTransferId(), data)).GetEntry(); e.GetSize() != uint64(len(data)) {
+			t.Fatalf("%s commit：%v", name, e)
+		}
+		if b, _ := os.ReadFile(filepath.Join(dir, name)); !bytes.Equal(b, data) {
+			t.Fatalf("%s 内容：%q", name, b)
+		}
+	}
+	if b, _ := os.ReadFile(mine); string(b) != "keep" {
+		t.Fatalf("已有的 .portal-part 被改动：%q", b)
+	}
+	if fi, _ := os.Stat(victim); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("链接目标的权限被改动：%v", fi.Mode().Perm())
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "secret" {
+		t.Fatalf("链接目标被写入：%q", b)
+	}
+}
+
 func TestUpload(t *testing.T) {
 	s, dir := newService(t)
 	c := newClient(t, s)

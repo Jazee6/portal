@@ -85,10 +85,6 @@ func (s *Service) uploadOpen(c *Conn, req *portalv1.UploadOpen) (*portalv1.Uploa
 	if err := dir.b.MkdirAll(dir.name, 0o755); err != nil {
 		return nil, err
 	}
-	part, err := s.fs.resolve(target.virtual + PartSuffix)
-	if err != nil {
-		return nil, err
-	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -111,6 +107,7 @@ func (s *Service) uploadOpen(c *Conn, req *portalv1.UploadOpen) (*portalv1.Uploa
 		if !active {
 			u.state = stateDone
 			_ = u.f.Close()
+			_ = u.part.b.Remove(u.part.name)
 			u.broadcast()
 		}
 		u.mu.Unlock()
@@ -123,7 +120,7 @@ func (s *Service) uploadOpen(c *Conn, req *portalv1.UploadOpen) (*portalv1.Uploa
 	if n >= maxUploads {
 		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_RATE_LIMITED, "too many uploads")
 	}
-	f, err := part.b.OpenFile(part.name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	part, f, err := s.createPart(target)
 	if err != nil {
 		return nil, err
 	}
@@ -133,6 +130,31 @@ func (s *Service) uploadOpen(c *Conn, req *portalv1.UploadOpen) (*portalv1.Uploa
 	}
 	s.transfers[u.id] = u
 	return &portalv1.UploadOpened{TransferId: u.id}, nil
+}
+
+// createPart 新建上传的临时文件 <目标>.portal-part。只新建、不打开已有的文件（O_EXCL 也不跟随符号链接）：
+// 已有同名文件（上次异常退出留下的、用户自己的，或指向别处的链接）时不动它，改用 <目标>.<随机>.portal-part。
+// 权限 0600：编辑私密文件时内容不对其他用户可见，完成时再设权限。
+func (s *Service) createPart(target loc) (loc, *os.File, error) {
+	for i := range 4 {
+		name := target.virtual + PartSuffix
+		if i > 0 {
+			name = target.virtual + "." + newID()[:8] + PartSuffix
+		}
+		part, err := s.fs.resolve(name)
+		if err != nil {
+			return loc{}, nil, err
+		}
+		f, err := part.b.OpenFile(part.name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return loc{}, nil, err
+		}
+		return part, f, nil
+	}
+	return loc{}, nil, errorf(portalv1.ErrorCode_ERROR_CODE_ALREADY_EXISTS, "%s%s", target.virtual, PartSuffix)
 }
 
 // checkVersion 检查编辑保存的目标仍是 want 这个版本的普通文件，返回它的权限位。
@@ -347,7 +369,7 @@ func (u *upload) finish(fsys *FS, sum []byte) (*portalv1.FileEntry, error) {
 	switch {
 	case err != nil:
 	case u.expected != nil:
-		// 编辑保存：上传期间目标被改过则不覆盖；保留原来的权限位（.portal-part 按 0644 创建）。
+		// 编辑保存：上传期间目标被改过则不覆盖；保留原来的权限位（.portal-part 按 0600 创建）。
 		var mode fs.FileMode
 		mode, err = checkVersion(u.target, u.expected)
 		if err == nil && !fsys.windows {
@@ -355,6 +377,9 @@ func (u *upload) finish(fsys *FS, sum []byte) (*portalv1.FileEntry, error) {
 		}
 	default:
 		err = checkTarget(u.target, u.overwrite)
+		if err == nil && !fsys.windows {
+			err = u.f.Chmod(0o644)
+		}
 	}
 	if cerr := u.f.Close(); err == nil {
 		err = cerr
