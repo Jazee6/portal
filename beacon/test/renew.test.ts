@@ -57,6 +57,34 @@ describe("TURN 凭证续期", () => {
     expect(host.pending()).not.toContain("iceServers");
   });
 
+  it("续期与接纳同时发生时只签发一轮", async () => {
+    const portal = await createPortal(b.mf);
+    const host = await connectHost(b.mf, portal);
+    const a = await join(b.mf, portal.portalId);
+    host.send({ case: "admit", value: { controllerId: a.controllerId } });
+    await a.c.next("iceServers");
+    const first = (await host.next("iceServers")).expiresAtUnixMs;
+
+    // 剩余 2 秒时到期续期，这时接纳第二个人。
+    await sleep(2100);
+    const c2 = await join(b.mf, portal.portalId);
+    host.send({ case: "admit", value: { controllerId: c2.controllerId } });
+    await c2.c.next("iceServers", 5000);
+    const seen = new Set<bigint>();
+    const until = Date.now() + 1500;
+    for (;;) {
+      const left = until - Date.now();
+      if (left <= 0) break;
+      try {
+        seen.add((await host.next("iceServers", left)).expiresAtUnixMs);
+      } catch {
+        break;
+      }
+    }
+    seen.delete(first);
+    expect(seen.size).toBe(1);
+  });
+
   it("没有已接纳的 Controller 时不续期", async () => {
     const portal = await createPortal(b.mf);
     const host = await connectHost(b.mf, portal);

@@ -187,6 +187,8 @@ type Peer struct {
 	remoteSet  bool
 	candidates []webrtc.ICECandidateInit
 	closed     bool
+	// restartPending：要求 restart 时还在协商中，等 answer 回来后补做。
+	restartPending bool
 }
 
 // ICEServers 把 Beacon 下发的服务器转换为 Pion 的配置；ice 为 nil（没有收到）时用默认 STUN。
@@ -315,16 +317,26 @@ func (p *Peer) route() Route {
 
 // SetICEServers 换用新的 ICE 服务器（Beacon 续期后的 TURN 凭证）。restart 为 true 时做一次 ICE restart：
 // 重新收集候选并发出新的 offer，经 TURN 中继的连接靠它换到新凭证的分配上。
-// 上一轮协商还没完成（不在 stable）时只换配置，不 restart。
+// 上一轮协商还没完成（不在 stable）时先换配置，等 answer 回来后再 restart。
 func (p *Peer) SetICEServers(servers []webrtc.ICEServer, restart bool) error {
 	cfg := p.pc.GetConfiguration()
 	cfg.ICEServers = servers
 	if err := p.pc.SetConfiguration(cfg); err != nil {
 		return err
 	}
-	if !restart || p.pc.SignalingState() != webrtc.SignalingStateStable {
+	if !restart {
 		return nil
 	}
+	if p.pc.SignalingState() != webrtc.SignalingStateStable {
+		p.mu.Lock()
+		p.restartPending = true
+		p.mu.Unlock()
+		return nil
+	}
+	return p.restartICE()
+}
+
+func (p *Peer) restartICE() error {
 	offer, err := p.pc.CreateOffer(&webrtc.OfferOptions{ICERestart: true})
 	if err != nil {
 		return err
@@ -380,9 +392,14 @@ func (p *Peer) HandleSignal(m *portalv1.SignalMessage) error {
 		p.remoteSet = true
 		pending := p.candidates
 		p.candidates = nil
+		restart := p.restartPending
+		p.restartPending = false
 		p.mu.Unlock()
 		for _, c := range pending {
 			_ = p.pc.AddICECandidate(c)
+		}
+		if restart {
+			return p.restartICE()
 		}
 		return nil
 	case *portalv1.SignalMessage_IceCandidate:

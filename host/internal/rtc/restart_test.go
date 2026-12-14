@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/pion/webrtc/v4"
+
+	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
 )
 
 func iceUfrag(sdp string) string {
@@ -64,6 +66,57 @@ func TestSetICEServersRestart(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("restart 之后 control 通道收不到消息")
+	}
+}
+
+// 协商还没完成时要求 restart：等 answer 回来后补发 restart offer。
+func TestSetICEServersRestartPending(t *testing.T) {
+	hostSE, ctrlSE := vnetPair(t)
+	ctrl := browser(t, ctrlSE, nil)
+	offers := make(chan string, 4)
+	peer, err := NewPeer(nil, nil, Options{settings: hostSE}, Handlers{
+		State: func(State, Route) {},
+		Signal: func(m *portalv1.SignalMessage) {
+			if d := m.GetDescription(); d != nil {
+				offers <- d.GetSdp()
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(peer.Close)
+	first := <-offers
+	if err := peer.SetICEServers(nil, true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-offers:
+		t.Fatal("协商中不该立刻 restart")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := ctrl.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: first}); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := ctrl.CreateAnswer(nil)
+	if err == nil {
+		err = ctrl.SetLocalDescription(answer)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.HandleSignal(&portalv1.SignalMessage{Message: &portalv1.SignalMessage_Description{Description: &portalv1.SessionDescription{
+		Type: portalv1.SdpType_SDP_TYPE_ANSWER, Sdp: answer.SDP,
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case second := <-offers:
+		if iceUfrag(second) == iceUfrag(first) {
+			t.Fatal("补发的 offer 应换新的 ufrag")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("answer 之后没有补发 restart offer")
 	}
 }
 

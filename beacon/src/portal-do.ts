@@ -90,6 +90,10 @@ type Stored = {
  * WebSocket attachment 中，休眠后依然有效。
  */
 export class PortalDO extends DurableObject<Env> {
+  /** 进行中的续期和 Host 凭证签发：TURN API 是外部请求，等待期间会处理别的事件，合并成一次。 */
+  private renewing: Promise<void> | null = null;
+  private hostIssuing: Promise<IceServers> | null = null;
+
   private get graceMs(): number {
     return Number(this.env.HOST_GRACE_SECONDS) * 1000;
   }
@@ -318,9 +322,12 @@ export class PortalDO extends DurableObject<Env> {
     }
     const now = Date.now();
     if (await this.hostSocket()) {
-      await this.checkTurnQuota();
-      if (await this.renewalDue()) await this.renewTurn();
-      await this.ctx.storage.setAlarm(Date.now() + this.watchdogMs);
+      try {
+        await this.checkTurnQuota();
+        if (await this.renewalDue()) await this.renewTurn();
+      } finally {
+        await this.ctx.storage.setAlarm(Date.now() + this.watchdogMs);
+      }
       return;
     }
     const lostAt = await this.get("hostLostAt");
@@ -415,13 +422,18 @@ export class PortalDO extends DurableObject<Env> {
       await this.sendToHost({ case: "iceServers", value: stunOnly() });
       return;
     }
+    // 正在续期：等它结束，它可能已经包含了这个 Controller。
+    if (this.renewing) await this.renewing;
+    if (this.controller(controllerId)?.att.iceExpiresAt !== undefined) return;
     // Host 的凭证临近过期：连同其他人一起续期，新来的 Controller 也在其中。
     if (await this.renewalDue()) return this.renewTurn(controllerId);
     const [controllerIce, hostIce] = await Promise.all([
       issueIceServers(this.env, portalId),
       this.hostIceServers(portalId),
     ]);
-    await this.sendControllerIce(target, controllerIce);
+    const c = this.controller(controllerId);
+    if (!c) return;
+    await this.sendControllerIce(c, controllerIce);
     await this.sendToHost({ case: "iceServers", value: hostIce });
   }
 
@@ -432,13 +444,18 @@ export class PortalDO extends DurableObject<Env> {
     return this.issueHostIce(portalId);
   }
 
-  private async issueHostIce(portalId: string): Promise<IceServers> {
-    const ice = await issueIceServers(this.env, portalId);
-    if (ice.expiresAtUnixMs > 0n) {
-      await this.ctx.storage.put("hostIce", toBinary(IceServersSchema, ice));
-      await this.recordTurnUsers(ice);
-    }
-    return ice;
+  private issueHostIce(portalId: string): Promise<IceServers> {
+    this.hostIssuing ??= (async () => {
+      const ice = await issueIceServers(this.env, portalId);
+      if (ice.expiresAtUnixMs > 0n) {
+        await this.ctx.storage.put("hostIce", toBinary(IceServersSchema, ice));
+        await this.recordTurnUsers(ice);
+      }
+      return ice;
+    })().finally(() => {
+      this.hostIssuing = null;
+    });
+    return this.hostIssuing;
   }
 
   private async sendControllerIce(
@@ -487,17 +504,28 @@ export class PortalDO extends DurableObject<Env> {
    * 所以一起换：每个 TTL 周期只中断一次，Host 的 restart offer 到达时 Controller 也已经换好配置。
    * newcomer 是正在接纳的 Controller，签发失败也要给它下发（只有 STUN）。
    */
-  private async renewTurn(newcomer?: string): Promise<void> {
+  private renewTurn(newcomer?: string): Promise<void> {
+    this.renewing ??= this.doRenewTurn(newcomer).finally(() => {
+      this.renewing = null;
+    });
+    return this.renewing;
+  }
+
+  private async doRenewTurn(newcomer?: string): Promise<void> {
     const portalId = (await this.get("portalId"))!;
-    const admitted = this.controllers().filter((c) => c.att.admitted);
+    const ids = this.controllers()
+      .filter((c) => c.att.admitted)
+      .map((c) => c.att.id);
     const [hostIce, ...controllerIce] = await Promise.all([
       this.issueHostIce(portalId),
-      ...admitted.map(() => issueIceServers(this.env, portalId)),
+      ...ids.map(() => issueIceServers(this.env, portalId)),
     ]);
     // 先发给 Controller：Host 的 restart offer 经 Beacon 转发，同一条 WebSocket 上排在新配置之后。
-    for (const [i, c] of admitted.entries()) {
+    // 签发期间可能有人离开，按 id 重新取连接。
+    for (const [i, id] of ids.entries()) {
+      const c = this.controller(id);
       const ice = controllerIce[i]!;
-      if (ice.expiresAtUnixMs > 0n || c.att.id === newcomer)
+      if (c && (ice.expiresAtUnixMs > 0n || id === newcomer))
         await this.sendControllerIce(c, ice);
     }
     if (hostIce.expiresAtUnixMs > 0n) {
