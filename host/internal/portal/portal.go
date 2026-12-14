@@ -182,6 +182,7 @@ func New(cfg Config) *Portal {
 		})
 		if cfg.Input != nil {
 			p.input.queue = make(chan func(desktop.Input), inputQueueSize)
+			p.input.urgentReady = make(chan struct{}, 1)
 		}
 		if cfg.Audio != nil {
 			p.audio = audio.NewHub(cfg.Audio, p.onAudioStatus)
@@ -317,6 +318,8 @@ const closeWait = 2 * time.Second
 
 // shutdown 通知 Beacon 关闭 Portal，并等待 Beacon 断开连接（确认 Close 已送达）。
 func (p *Portal) shutdown() {
+	// 先释放按键：下面等 Beacon 最多要几秒。
+	p.releaseInput()
 	// 先通知 Beacon，让 Controller 收到 PORTAL_CLOSED，而不是先看到 P2P 断开再去续连。
 	// Close 排在已排队的帧（如 Kick）之后发送。
 	timeout := time.After(closeWait)

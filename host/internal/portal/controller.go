@@ -3,6 +3,7 @@ package portal
 import (
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -70,6 +71,8 @@ type controller struct {
 	cursor *cursorConn
 	// rel 是相对鼠标已注入的累计位移，只在注入 goroutine 上读写（见 input.go）。
 	rel relMotion
+	// relGen 是 pointer 通道的代数：每打开一条加一，相对位移的累计值按代数从 0 开始（见 relMotion.use）。
+	relGen atomic.Uint32
 }
 
 // maxDisplayName 是显示名的最大字符数。

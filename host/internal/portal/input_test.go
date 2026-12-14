@@ -324,3 +324,37 @@ func TestWheelDeltaSanitized(t *testing.T) {
 		t.Error("finite")
 	}
 }
+
+// 注入队列满时释放按键也不会丢，并且排在已排队的输入之前执行。
+func TestUrgentInputNotDropped(t *testing.T) {
+	f := &fakeInput{}
+	p := &Portal{cfg: Config{Input: f}}
+	p.input.queue = make(chan func(desktop.Input), 1)
+	p.input.urgentReady = make(chan struct{}, 1)
+	p.enqueueInput(func(in desktop.Input) { in.Text("a") })
+	p.enqueueInput(func(in desktop.Input) { in.Text("dropped") }) // 队列满
+	p.enqueueUrgent(func(in desktop.Input) { in.ReleaseAll() })
+	<-p.input.urgentReady
+	p.runUrgent()
+	(<-p.input.queue)(f)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.ops) != 2 || f.ops[0] != "release" {
+		t.Fatalf("ops = %v", f.ops)
+	}
+}
+
+// 重新打开 pointer 通道后相对位移从 0 开始；旧通道还排着的相对位移不再注入。
+func TestRelMotionGenerations(t *testing.T) {
+	var r relMotion
+	if !r.use(1) {
+		t.Fatal("新代数")
+	}
+	r.seq, r.x = 10, 100
+	if !r.use(2) || r.seq != 0 || r.x != 0 {
+		t.Fatalf("新通道没有从 0 开始：%+v", r)
+	}
+	if r.use(1) {
+		t.Fatal("旧通道的相对位移应丢弃")
+	}
+}
