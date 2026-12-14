@@ -24,7 +24,9 @@ const (
 	mftEnumFlagHardware      = 0x04
 	mftEnumFlagSortAndFilter = 0x40
 
+	mftMessageCommandFlush         = 0x00000000
 	mftMessageNotifyBeginStreaming = 0x10000000
+	mftMessageNotifyEndStreaming   = 0x10000001
 	mftMessageNotifyStartOfStream  = 0x10000003
 	mftOutputStreamProvidesSamples = 0x100
 	mftOutputStreamCanProvide      = 0x200
@@ -776,8 +778,15 @@ func (e *mfEncoder) outputLocked() bool {
 		s.release()
 		return false
 	case int32(r) < 0:
+		if db.Sample != s {
+			db.Sample.release()
+		}
 		s.release()
 		e.errLocked(&hrError{"ProcessOutput", uint32(r)})
+		return false
+	}
+	// 自带样本的编码器可以返回成功但不给样本（MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE，如码控丢帧）。
+	if db.Sample == 0 {
 		return false
 	}
 	data := sampleBytes(db.Sample)
