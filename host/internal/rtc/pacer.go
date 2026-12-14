@@ -4,6 +4,7 @@ import (
 	"maps"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -77,7 +78,11 @@ func (p *burstPacer) refill(now time.Time) {
 }
 
 // BindLocalStream 实现 interceptor.Interceptor。
-func (p *burstPacer) BindLocalStream(_ *interceptor.StreamInfo, w interceptor.RTPWriter) interceptor.RTPWriter {
+// 音频不经过 pacing：包小、码率低，排在大帧后面只会多出延迟。
+func (p *burstPacer) BindLocalStream(info *interceptor.StreamInfo, w interceptor.RTPWriter) interceptor.RTPWriter {
+	if strings.HasPrefix(strings.ToLower(info.MimeType), "audio/") {
+		return w
+	}
 	return interceptor.RTPWriterFunc(func(h *rtp.Header, payload []byte, attr interceptor.Attributes) (int, error) {
 		n := h.MarshalSize() + len(payload)
 		p.mu.Lock()

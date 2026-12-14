@@ -64,9 +64,18 @@ func TestBurstPacer(t *testing.T) {
 			t.Fatalf("第 %d 个写出的是 %d", i, s)
 		}
 	}
-	// 令牌用完后再来的包排队。
+	// 令牌用完后再来的包排队；音频不排队。
 	for i := range 40 {
 		_, _ = w.Write(&rtp.Header{Version: 2, SequenceNumber: uint16(200 + i)}, payload, nil)
+	}
+	if p.queued() == 0 {
+		t.Fatal("令牌用完后应排队")
+	}
+	audio := &recordWriter{}
+	aw := p.BindLocalStream(&interceptor.StreamInfo{MimeType: "audio/opus"}, audio)
+	_, _ = aw.Write(&rtp.Header{Version: 2}, make([]byte, 100), nil)
+	if audio.count() != 1 {
+		t.Error("音频应直接写出")
 	}
 	_ = p.Close()
 	if p.queued() != 0 {
