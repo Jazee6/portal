@@ -3,6 +3,7 @@ package tui
 
 import (
 	"strings"
+	"unicode"
 
 	"portal.vuiki.com/host/internal/i18n"
 	"portal.vuiki.com/host/internal/portal"
@@ -11,16 +12,35 @@ import (
 )
 
 func name(c portal.ControllerView) string {
-	if c.Name == "" {
-		return i18n.T("unnamed")
+	if n := clean(c.Name); n != "" {
+		return n
 	}
-	return c.Name
+	return i18n.T("unnamed")
+}
+
+// clean 去掉控制字符与格式字符（ANSI / OSC 转义、换行、Bidi 覆盖）：地区来自 Beacon，错误文本可能含对方给的内容，
+// 原样输出会改写终端或伪造日志行。
+func clean(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s))
+}
+
+// errText 是错误的一行显示文本。
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return clean(err.Error())
 }
 
 func location(c portal.ControllerView) string {
 	parts := make([]string, 0, 3)
 	for _, s := range []string{c.Country, c.Region, c.City} {
-		if s != "" && !contains(parts, s) {
+		if s = clean(s); s != "" && !contains(parts, s) {
 			parts = append(parts, s)
 		}
 	}
@@ -128,20 +148,20 @@ func noticeText(n *portal.Notice, v portal.View) string {
 	case portal.NoticeDriverRequested:
 		return i18n.T("notice.driverRequested", "Name", name(c))
 	case portal.NoticeAV1Fallback:
-		return i18n.T("notice.av1Fallback", "Err", n.Err)
+		return i18n.T("notice.av1Fallback", "Err", errText(n.Err))
 	case portal.NoticeHDRFallback:
-		return i18n.T("notice.hdrFallback", "Err", n.Err)
+		return i18n.T("notice.hdrFallback", "Err", errText(n.Err))
 	case portal.NoticeOpenH264:
 		if n.Err != nil {
-			return i18n.T("notice.openH264Failed", "Err", n.Err)
+			return i18n.T("notice.openH264Failed", "Err", errText(n.Err))
 		}
 		return i18n.T("notice.openH264")
 	case portal.NoticeAudioError:
-		return i18n.T("notice.audioError", "Err", n.Err)
+		return i18n.T("notice.audioError", "Err", errText(n.Err))
 	case portal.NoticeTurnQuota:
 		return i18n.T("notice.turnQuota")
 	case portal.NoticeError:
-		return i18n.T("notice.error", "Err", n.Err)
+		return i18n.T("notice.error", "Err", errText(n.Err))
 	}
 	return ""
 }

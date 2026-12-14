@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -65,7 +66,15 @@ type model struct {
 
 	qrLink string
 	qr     string
+
+	// approvalID 是弹窗当前显示的 Approval，approvalAt 是它出现的时刻：刚换成下一个时短时间内不接受 f / v / n，
+	// 免得按给上一个（刚超时离开）的键落到下一个上。
+	approvalID string
+	approvalAt time.Time
 }
+
+// approvalGuard 是弹窗换人后忽略按键的时间。
+const approvalGuard = 500 * time.Millisecond
 
 // Run 运行全屏界面，直到用户按 Ctrl+C 或 updates 关闭。
 func Run(ctx context.Context, p *portal.Portal, opts Options) error {
@@ -90,6 +99,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case updateMsg:
 		m.view, m.ready = msg.View, true
+		m.updateQR()
+		if id := m.firstApproval(); id != m.approvalID {
+			m.approvalID, m.approvalAt = id, time.Now()
+		}
 		// Join Code 的变化直接体现在上方的字段里。
 		if msg.Notice != nil && msg.Notice.Kind != portal.NoticeJoinCode {
 			if s := noticeText(msg.Notice, m.view); s != "" {
@@ -145,6 +158,11 @@ func (m *model) onKey(k tea.KeyPressMsg) tea.Cmd {
 	// Approval 弹窗只占用 f / v / n：其他快捷键照常生效，链接泄露后被连接请求刷屏时仍能 Rotation、踢人、收回输入权。
 	if len(m.view.Approvals) > 0 {
 		id := m.view.Approvals[0].ID
+		if key == "f" || key == "v" || key == "n" {
+			if id != m.approvalID || time.Since(m.approvalAt) < approvalGuard {
+				return nil
+			}
+		}
 		switch key {
 		case "f":
 			m.p.Decide(id, portalv1.AccessLevel_ACCESS_LEVEL_FULL)
@@ -190,20 +208,28 @@ func (m *model) onKey(k tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (m *model) qrCode() string {
-	if m.qrLink != m.view.Link {
-		m.qrLink, m.qr = m.view.Link, ""
-		if q, err := qrcode.New(m.view.Link, qrcode.Low); err == nil {
-			m.qr = strings.TrimRight(q.ToSmallString(false), "\n")
-		}
+func (m *model) firstApproval() string {
+	if len(m.view.Approvals) == 0 {
+		return ""
 	}
-	return m.qr
+	return m.view.Approvals[0].ID
+}
+
+// updateQR 在链接变化时重新生成二维码（在 Update 里做：View 不改模型）。
+func (m *model) updateQR() {
+	if m.qrLink == m.view.Link {
+		return
+	}
+	m.qrLink, m.qr = m.view.Link, ""
+	if q, err := qrcode.New(m.view.Link, qrcode.Low); err == nil {
+		m.qr = strings.TrimRight(q.ToSmallString(false), "\n")
+	}
 }
 
 // label 渲染左侧标签列，宽度取所有标签中最宽者。
 func label(s string) string {
 	w := 0
-	for _, id := range []string{"label.link", "label.joinCode", "label.capabilities", "label.access", "approval.name", "approval.location", "approval.code"} {
+	for _, id := range []string{"label.link", "label.joinCode", "label.capabilities", "label.access", "label.audio", "approval.name", "approval.location", "approval.code"} {
 		w = max(w, lipgloss.Width(i18n.T(id)))
 	}
 	return dim.Render(pad(s, w+2))
@@ -224,9 +250,8 @@ func (m *model) View() tea.View {
 	line(bold.Render("Portal") + "  " + status)
 	line("")
 
-	qr := m.qrCode()
-	// 终端太矮时不显示二维码。
-	if qr != "" && (m.height == 0 || m.height >= lipgloss.Height(qr)+18) {
+	// 终端太矮或太窄时不显示二维码（折行后扫不出来）。
+	if qr := m.qr; qr != "" && (m.height == 0 || m.height >= lipgloss.Height(qr)+18) && (m.width == 0 || m.width >= lipgloss.Width(qr)) {
 		line(qr)
 	}
 	line(label(i18n.T("label.link")) + accent.Render(v.Link))
@@ -265,6 +290,9 @@ func (m *model) View() tea.View {
 		}
 		line(label(i18n.T("label.audio")) + m.audioText(v))
 	}
+	if v.TurnQuotaExceeded {
+		line(warn.Render("! " + i18n.T("notice.turnQuota")))
+	}
 	line("")
 
 	// Approval 弹窗显示在已连接列表上方，不替换它：等待 Approval 时 Host 仍能看到并处置已连接的 Controller。
@@ -285,15 +313,16 @@ func (m *model) View() tea.View {
 		if c.ID == m.selected {
 			cursor = "› "
 		}
-		row := pad(truncate(name(c), 20), 21) + pad(truncate(location(c), 24), 25) + pad(accessName(c.Access), 7) + pad(routeName(c), 8)
+		row := pad(truncate(name(c), 20), 21) + pad(truncate(location(c), 24), 25) + pad(accessName(c.Access), 7) + pad(routeName(c), routeWidth()+1)
+		// 先给整行高亮，再接带颜色的标签：标签自己的样式结尾会重置，嵌在高亮里面会让后面的高亮断掉。
+		if m.now.Sub(c.AdmittedAt) < highlightFor {
+			row = newRow.Render(row)
+		}
 		switch {
 		case c.Driver:
 			row += accent.Render(i18n.T("tag.driver"))
 		case c.DriverRequested:
 			row += warn.Render(i18n.T("tag.requesting"))
-		}
-		if m.now.Sub(c.AdmittedAt) < highlightFor {
-			row = newRow.Render(row)
 		}
 		line(cursor + row)
 	}
@@ -304,7 +333,19 @@ func (m *model) View() tea.View {
 		line("")
 	}
 	line(m.keys())
-	return tea.NewView(b.String())
+	view := tea.NewView(b.String())
+	// 备用屏幕：退出后链接（含 portalKey）、二维码与 Join Code 不留在终端的滚动记录里。
+	view.AltScreen = true
+	return view
+}
+
+// routeWidth 是连接方式一列的宽度（各语言里最宽的那个）。
+func routeWidth() int {
+	w := 0
+	for _, id := range []string{"route.connecting", "route.turn", "route.direct"} {
+		w = max(w, lipgloss.Width(i18n.T(id)))
+	}
+	return w
 }
 
 // audioText 是 System Audio 的状态：正在转发时醒目显示，让 Host 知道自己的声音正被听到。
@@ -322,7 +363,7 @@ func (m *model) audioText(v portal.View) string {
 
 func (m *model) approvalView(v portal.View) string {
 	a := v.Approvals[0]
-	left := max(0, int(a.ApprovalDeadline.Sub(m.now).Seconds()))
+	left := max(0, int(math.Ceil(a.ApprovalDeadline.Sub(m.now).Seconds())))
 	rows := []string{
 		bold.Render(i18n.T("approval.title")) + "  " + dim.Render(i18n.T("approval.remaining", "Seconds", left)),
 		"",

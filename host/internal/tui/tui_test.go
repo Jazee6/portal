@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
+
 	"portal.vuiki.com/host/internal/i18n"
 	"portal.vuiki.com/host/internal/portal"
 )
@@ -23,4 +25,24 @@ func TestApprovalKeepsControllersVisible(t *testing.T) {
 			t.Errorf("view is missing %q:\n%s", want, out)
 		}
 	}
+}
+
+// 地区与错误文本里的控制字符（ANSI / OSC 转义、换行、Bidi 覆盖）不能原样输出到终端。
+func TestCleanStripsControlCharacters(t *testing.T) {
+	got := location(portal.ControllerView{Country: "JP", City: "To\x1b]0;pwned\x07kyo\n\u202e"})
+	if strings.ContainsAny(got, "\x1b\x07\n\u202e") {
+		t.Fatalf("location = %q", got)
+	}
+}
+
+// 弹窗刚换成下一个 Approval 时不接受 f / v / n（m.p 为 nil：真的调用 Decide 会 panic）。
+func TestApprovalKeyGuard(t *testing.T) {
+	m := &model{ready: true, view: portal.View{Approvals: []portal.ControllerView{{ID: "b"}}}}
+	m.approvalID, m.approvalAt = "b", time.Now()
+	for _, k := range []string{"f", "v", "n"} {
+		m.onKey(tea.KeyPressMsg{Code: rune(k[0]), Text: k})
+	}
+	// 显示的还是上一个（Update 还没处理到）：也不接受。
+	m.approvalID, m.approvalAt = "a", time.Now().Add(-time.Second)
+	m.onKey(tea.KeyPressMsg{Code: 'f', Text: "f"})
 }

@@ -41,7 +41,7 @@
   "notice.hdrFallback": "HEVC (HDR) encoding failed; switched to SDR: {{.Err}}",
   "notice.openH264": "No H.264 encoder on this machine; Desktop uses OpenH264 software encoding (OpenH264 Video Codec provided by Cisco Systems, Inc.). Disable with --no-openh264",
   "notice.openH264Failed": "Could not load OpenH264, Desktop has no picture for now: {{.Err}}",
-  "notice.turnQuota": "This Portal has used up the Beacon's TURN relay quota. Connections that need a relay will drop; direct connections are not affected. Self-host a Beacon to remove the limit (see the README).",
+  "notice.turnQuota": "This Portal has used up the Beacon's TURN quota. Connections that go through TURN will drop; direct connections are not affected. Self-host a Beacon to remove the limit (see the README).",
   "approval.title": "Approval request",
   "approval.name": "Name",
   "approval.location": "Location",
