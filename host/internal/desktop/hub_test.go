@@ -330,6 +330,26 @@ func TestHubAV1OpenFallback(t *testing.T) {
 	}
 }
 
+// AV1 编码器打开期间观看者离开：打开失败后不按原编码反复重开。
+func TestHubAV1OpenFailsWithoutViewers(t *testing.T) {
+	src := &flakySource{av1: true, block: make(chan struct{})}
+	src.av1Fails.Store(1 << 20)
+	h := NewHub(src)
+	defer h.Close()
+	w := &countWriter{}
+	h.SetAV1(w, true)
+	if err := h.Attach("1", w); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "开始打开", func() bool { return src.entered.Load() == 1 })
+	h.Detach("1", w)
+	close(src.block)
+	time.Sleep(300 * time.Millisecond)
+	if n := src.opens.Load(); n > 2 {
+		t.Fatalf("没有观看者时打开了 %d 次", n)
+	}
+}
+
 // AV1 编码器运行中出错：关掉这一路，改用 H.264 重新打开。旧采集之后的 Fail 不再起作用。
 func TestHubAV1RuntimeFallback(t *testing.T) {
 	src := &flakySource{av1: true}

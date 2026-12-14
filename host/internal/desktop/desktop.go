@@ -289,14 +289,23 @@ func (h *Hub) open(displayID string, st *stream) {
 		if h.streams[displayID] != st || st.dead || h.closed {
 			return
 		}
-		if codec == CodecAV1 || codec == CodecH265 {
-			// AV1 / HEVC 编码器打不开：之后不再用这种编码，马上重新打开（不等退避）。
-			h.disable(codec, err)
+		if st.epoch != epoch {
+			// 打开期间画质、设置或编码变了：这次失败说明不了新的配置（不能因此停用 AV1 / HEVC），按新配置重开。
 			go h.open(displayID, st)
 			return
 		}
+		if codec == CodecAV1 || codec == CodecH265 {
+			// AV1 / HEVC 编码器打不开：之后不再用这种编码。
+			h.disable(codec, err)
+		}
 		if len(st.viewers) == 0 {
+			// 没有观看者时 recodec 不会改编码，不能马上按原编码重开（会空转）：移除，下次 Attach 重新打开。
 			delete(h.streams, displayID)
+			return
+		}
+		if codec == CodecAV1 || codec == CodecH265 {
+			// 已经改用其他编码（recodec），马上重新打开，不等退避。
+			go h.open(displayID, st)
 			return
 		}
 		st.retry = min(max(st.retry*2, openRetryMin), openRetryMax)
