@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	pty "github.com/aymanbagabas/go-pty"
@@ -29,6 +30,10 @@ const (
 	// maxPending 是每个接入者待发送字节数的上限：一次完整回放再加 1 MiB 实时输出。
 	maxPending = ScrollbackSize + 1<<20
 
+	// MaxSessions 是同时存在的 Shell Session 上限，maxAttachments 是每个会话的接入数上限（每个都占 PTY、进程或回放缓冲）。
+	MaxSessions    = 32
+	maxAttachments = 16
+
 	maxCols, maxRows = 1000, 500
 	defaultCols      = 80
 	defaultRows      = 24
@@ -36,6 +41,9 @@ const (
 
 // ErrNotFound 表示 Shell Session 不存在或已结束。
 var ErrNotFound = errors.New("shell: session not found")
+
+// ErrLimit 表示 Shell Session 或接入数已达上限。
+var ErrLimit = errors.New("shell: too many sessions or attachments")
 
 // Detect 返回默认 shell 的路径：$SHELL，其次 sh；Windows 上依次尝试 pwsh、powershell、cmd。
 func Detect() (string, bool) {
@@ -123,12 +131,18 @@ type session struct {
 	readDone chan struct{}
 	// exited 在 shell 进程退出、会话从 Manager 中移除后关闭。
 	exited chan struct{}
+	// reaped 在 cmd.Wait 回收 shell 进程之后为真：之后它的 PID 可能被别的进程复用，见 signalSession。
+	reaped atomic.Bool
+	// ending 保证 End 只启动一次 terminate。
+	ending atomic.Bool
 
 	// 以下由 Manager.mu 保护。
 	scroll  ring
 	atts    []*attachment
 	sizes   map[string]size // controllerId → 上报的尺寸
 	current size
+	// ptyClosed：PTY 已关闭（Windows 上 HPCON 已释放），不能再 Resize。
+	ptyClosed bool
 }
 
 func clampSize(cols, rows uint32) size {
@@ -170,6 +184,10 @@ func (m *Manager) Create(controllerID string, cols, rows uint32) (Info, error) {
 		m.mu.Unlock()
 		return Info{}, errors.New("shell: manager closed")
 	}
+	if len(m.sessions) >= MaxSessions {
+		m.mu.Unlock()
+		return Info{}, ErrLimit
+	}
 	m.mu.Unlock()
 
 	initial := clampSize(cols, rows)
@@ -197,11 +215,15 @@ func (m *Manager) Create(controllerID string, cols, rows uint32) (Info, error) {
 		scroll: ring{max: ScrollbackSize}, sizes: map[string]size{controllerID: initial}, current: initial,
 	}
 	m.mu.Lock()
-	if m.closed {
+	if m.closed || len(m.sessions) >= MaxSessions {
+		closed := m.closed
 		m.mu.Unlock()
-		kill(cmd)
+		kill(cmd, false)
 		_ = cmd.Wait()
 		_ = p.Close()
+		if !closed {
+			return Info{}, ErrLimit
+		}
 		return Info{}, errors.New("shell: manager closed")
 	}
 	m.sessions[s.id] = s
@@ -247,18 +269,20 @@ func (m *Manager) End(id string) error {
 	if !ok {
 		return ErrNotFound
 	}
-	go s.terminate()
+	if s.ending.CompareAndSwap(false, true) {
+		go s.terminate()
+	}
 	return nil
 }
 
 // terminate 先礼貌地挂断，等待至多 2 秒后强制结束会话内余下的进程（包括忽略 SIGHUP 的后台作业）。
 func (s *session) terminate() {
-	hangup(s.cmd)
+	hangup(s.cmd, s.reaped.Load())
 	select {
 	case <-s.exited:
 	case <-time.After(2 * time.Second):
 	}
-	kill(s.cmd)
+	kill(s.cmd, s.reaped.Load())
 }
 
 // Resize 记录 controllerID 的终端尺寸，并按所有接入者的最小值调整 PTY。
@@ -295,7 +319,7 @@ func (s *session) applySize() bool {
 		}
 		next = size{min(next.cols, sz.cols), min(next.rows, sz.rows)}
 	}
-	if !next.valid() || next == s.current {
+	if !next.valid() || next == s.current || s.ptyClosed {
 		return false
 	}
 	s.current = next
@@ -341,9 +365,13 @@ func (a *attachment) notify() {
 func (m *Manager) Attach(controllerID, id string, sink Sink) (*Attachment, error) {
 	m.mu.Lock()
 	s, ok := m.sessions[id]
-	if !ok {
+	if !ok || s.ptyClosed {
 		m.mu.Unlock()
 		return nil, ErrNotFound
+	}
+	if len(s.atts) >= maxAttachments {
+		m.mu.Unlock()
+		return nil, ErrLimit
 	}
 	a := &attachment{s: s, controllerID: controllerID, sink: sink, wake: make(chan struct{}, 1)}
 	a.enqueue(s.scroll.snapshot())
@@ -389,7 +417,7 @@ func (a *attachment) write() {
 func (at *Attachment) Write(b []byte) {
 	s := at.a.s
 	s.m.mu.Lock()
-	closed := at.a.closed
+	closed := at.a.closed || s.ptyClosed
 	s.m.mu.Unlock()
 	if closed {
 		return
@@ -479,6 +507,7 @@ func (s *session) read() {
 // wait 等待 shell 退出，排空剩余输出后移除会话。
 func (s *session) wait() {
 	err := s.cmd.Wait()
+	s.reaped.Store(true)
 	code := 0
 	if s.cmd.ProcessState != nil {
 		code = s.cmd.ProcessState.ExitCode()
@@ -486,7 +515,7 @@ func (s *session) wait() {
 		code = -1
 	}
 	// 终端随 shell 一起关闭：挂断留在会话里的后台作业，与关闭终端窗口的效果一致。
-	hangup(s.cmd)
+	hangup(s.cmd, true)
 	// 放开 Host 持有的 slave 端，读取方读完剩余输出后即结束。
 	if releaseSlave(s.pty) {
 		select {
@@ -494,6 +523,10 @@ func (s *session) wait() {
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
+	// 先标记再关闭：关闭之后、会话移除之前（最多 1 秒）的 Resize、Attach、Write 不再碰已释放的 PTY。
+	s.m.mu.Lock()
+	s.ptyClosed = true
+	s.m.mu.Unlock()
 	_ = s.pty.Close()
 	// 忽略 SIGHUP 的后台作业仍持有 slave 时读取不会结束，不能让它拖住会话的移除；
 	// 读取方在这些进程退出后自行结束。
@@ -529,13 +562,13 @@ func (m *Manager) Close() {
 	var wg sync.WaitGroup
 	for _, s := range list {
 		wg.Go(func() {
-			hangup(s.cmd)
+			hangup(s.cmd, s.reaped.Load())
 			select {
 			case <-s.exited:
 			case <-time.After(500 * time.Millisecond):
 			}
 			// 不留下任何进程，包括忽略 SIGHUP 的后台作业。
-			kill(s.cmd)
+			kill(s.cmd, s.reaped.Load())
 			select {
 			case <-s.exited:
 			case <-time.After(2 * time.Second):

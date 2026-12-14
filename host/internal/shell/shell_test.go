@@ -322,6 +322,53 @@ func TestCloseKillsSessions(t *testing.T) {
 	}
 }
 
+func TestLimits(t *testing.T) {
+	m, _ := newManager(t)
+	var first Info
+	for i := range MaxSessions {
+		info, err := m.Create("c1", 80, 24)
+		if err != nil {
+			t.Fatalf("第 %d 个会话：%v", i, err)
+		}
+		if i == 0 {
+			first = info
+		}
+	}
+	if _, err := m.Create("c1", 80, 24); !errors.Is(err, ErrLimit) {
+		t.Fatalf("超出会话上限：%v", err)
+	}
+	for i := range maxAttachments {
+		if _, err := m.Attach("c1", first.ID, &fakeSink{}); err != nil {
+			t.Fatalf("第 %d 个接入：%v", i, err)
+		}
+	}
+	if _, err := m.Attach("c1", first.ID, &fakeSink{}); !errors.Is(err, ErrLimit) {
+		t.Fatalf("超出接入上限：%v", err)
+	}
+	// 重复 End 只结束一次。
+	for range 5 {
+		if err := m.End(first.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// shell 已被回收后，发给会话的信号只到原会话留下的进程：PID 号被复用时（这里用一个仍在运行、
+// PID 等于 sid 的进程模拟）什么都不发。
+func TestSignalSessionAfterReap(t *testing.T) {
+	m, _ := newManager(t)
+	info, _ := m.Create("c1", 80, 24)
+	m.mu.Lock()
+	s := m.sessions[info.ID]
+	m.mu.Unlock()
+	// shell 还在运行：PID 为 sid 的进程存在，reaped 时应视为号已被复用，不发信号。
+	signalSession(s.cmd, syscall.SIGKILL, true)
+	time.Sleep(100 * time.Millisecond)
+	if err := syscall.Kill(s.cmd.Process.Pid, 0); err != nil {
+		t.Fatalf("shell 被误杀：%v", err)
+	}
+}
+
 func TestRing(t *testing.T) {
 	r := ring{max: 10}
 	r.write([]byte("abc\n"))

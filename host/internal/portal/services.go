@@ -88,6 +88,9 @@ func (p *Portal) handleShell(c *controller, id uint32, req any) *portalv1.Contro
 		if errors.Is(err, shell.ErrNotFound) {
 			return controlError(id, portalv1.ErrorCode_ERROR_CODE_NOT_FOUND, "")
 		}
+		if errors.Is(err, shell.ErrLimit) {
+			return controlError(id, portalv1.ErrorCode_ERROR_CODE_RATE_LIMITED, err.Error())
+		}
 		return controlError(id, portalv1.ErrorCode_ERROR_CODE_INTERNAL, err.Error())
 	}
 	switch r := req.(type) {
