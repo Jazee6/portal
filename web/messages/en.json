@@ -274,5 +274,9 @@
   "debug_no_network": "No candidate pair selected yet",
   "debug_copy": "Copy",
   "debug_copied": "Debug info copied",
-  "debug_copy_failed": "Copy failed"
+  "debug_copy_failed": "Copy failed",
+  "docs": "Docs",
+  "docs_usage": "Usage",
+  "docs_self_host": "Self-hosting",
+  "docs_security": "Security"
 }

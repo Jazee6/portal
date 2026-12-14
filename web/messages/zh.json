@@ -274,5 +274,9 @@
   "debug_no_network": "尚未选定候选对",
   "debug_copy": "复制",
   "debug_copied": "已复制调试信息",
-  "debug_copy_failed": "复制失败"
+  "debug_copy_failed": "复制失败",
+  "docs": "文档",
+  "docs_usage": "使用",
+  "docs_self_host": "自部署",
+  "docs_security": "安全"
 }

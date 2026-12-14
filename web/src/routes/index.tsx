@@ -1,9 +1,10 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { InstallCommand } from "@/components/install-command";
 import { JoinCodeForm } from "@/components/join-code-form";
 import { NameForm } from "@/components/name-form";
 import { CenteredPage } from "@/components/page";
+import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { type JoinCode, resolveNameplate } from "@/lib/portal/client";
 import { getClient } from "@/lib/portal/registry";
@@ -32,7 +33,18 @@ function Home() {
   };
 
   return (
-    <CenteredPage>
+    <CenteredPage
+      actions={
+        <Button
+          variant="ghost"
+          size="sm"
+          nativeButton={false}
+          render={<Link to="/docs" />}
+        >
+          {m.docs()}
+        </Button>
+      }
+    >
       {joining ? (
         <NameForm
           defaultName={lastDisplayName()}

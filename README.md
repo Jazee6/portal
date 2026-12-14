@@ -43,9 +43,10 @@ curl -fsSL https://portal.vuiki.com/run | sh -s -- --no-desktop
 ## 安全须知
 
 - **链接和 Join Code 等同于密码**：拿到的人可以直接进入。怀疑泄露时按 `r` 换新，按 `K` 清场；不放心就用 `--approve` 或 `--one-time`。
-- 链接里 `#` 后面的部分是密钥，不会发送给任何服务器。
 - Full 等级的人拥有你当前系统用户的全部权限。
-- 你需要信任提供网页的源站（官方或你自部署的 Beacon），详见 [ADR-0003](docs/adr/0003-fragment-key-approval-trust-model.md)。网页可以按下面的方法核对。
+- 你需要信任提供网页的源站（官方或你自部署的 Beacon）。网页可以按下面的方法核对。
+
+威胁模型和加密细节见[安全说明](https://portal.vuiki.com/docs/security)，报告漏洞见 [SECURITY.md](SECURITY.md)。
 
 ## 自部署 Beacon
 
@@ -71,6 +72,9 @@ bun scripts/verify-web.ts https://portal.vuiki.com     # 逐个文件下载线�
 
 ## 文档
 
+- [使用说明](https://portal.vuiki.com/docs/usage)：参数、各平台权限、已知限制
+- [自部署](https://portal.vuiki.com/docs/self-host)
+- [安全说明](https://portal.vuiki.com/docs/security)
 - [术语表](GLOSSARY.md)
 - [架构决策记录](docs/adr/)
 

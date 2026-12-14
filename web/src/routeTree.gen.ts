@@ -10,6 +10,9 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as DocsRouteImport } from './routes/docs'
+import { Route as DocsIndexRouteImport } from './routes/docs/index'
+import { Route as DocsPageRouteImport } from './routes/docs/$page'
 import { Route as PPortalIdRouteImport } from './routes/p/$portalId'
 import { Route as PPortalIdIndexRouteImport } from './routes/p/$portalId/index'
 import { Route as PPortalIdDesktopRouteImport } from './routes/p/$portalId/desktop'
@@ -20,6 +23,21 @@ const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => rootRouteImport,
+} as any)
+const DocsRoute = DocsRouteImport.update({
+  id: '/docs',
+  path: '/docs',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsIndexRoute = DocsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => DocsRoute,
+} as any)
+const DocsPageRoute = DocsPageRouteImport.update({
+  id: '/$page',
+  path: '/$page',
+  getParentRoute: () => DocsRoute,
 } as any)
 const PPortalIdRoute = PPortalIdRouteImport.update({
   id: '/p/$portalId',
@@ -49,7 +67,10 @@ const PPortalIdShellRoute = PPortalIdShellRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/docs': typeof DocsRouteWithChildren
+  '/docs/$page': typeof DocsPageRoute
   '/p/$portalId': typeof PPortalIdRouteWithChildren
+  '/docs/': typeof DocsIndexRoute
   '/p/$portalId/desktop': typeof PPortalIdDesktopRoute
   '/p/$portalId/files': typeof PPortalIdFilesRoute
   '/p/$portalId/shell': typeof PPortalIdShellRoute
@@ -57,6 +78,8 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/docs/$page': typeof DocsPageRoute
+  '/docs': typeof DocsIndexRoute
   '/p/$portalId/desktop': typeof PPortalIdDesktopRoute
   '/p/$portalId/files': typeof PPortalIdFilesRoute
   '/p/$portalId/shell': typeof PPortalIdShellRoute
@@ -65,7 +88,10 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/docs': typeof DocsRouteWithChildren
+  '/docs/$page': typeof DocsPageRoute
   '/p/$portalId': typeof PPortalIdRouteWithChildren
+  '/docs/': typeof DocsIndexRoute
   '/p/$portalId/desktop': typeof PPortalIdDesktopRoute
   '/p/$portalId/files': typeof PPortalIdFilesRoute
   '/p/$portalId/shell': typeof PPortalIdShellRoute
@@ -75,7 +101,10 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/docs'
+    | '/docs/$page'
     | '/p/$portalId'
+    | '/docs/'
     | '/p/$portalId/desktop'
     | '/p/$portalId/files'
     | '/p/$portalId/shell'
@@ -83,6 +112,8 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/docs/$page'
+    | '/docs'
     | '/p/$portalId/desktop'
     | '/p/$portalId/files'
     | '/p/$portalId/shell'
@@ -90,7 +121,10 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/docs'
+    | '/docs/$page'
     | '/p/$portalId'
+    | '/docs/'
     | '/p/$portalId/desktop'
     | '/p/$portalId/files'
     | '/p/$portalId/shell'
@@ -99,6 +133,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  DocsRoute: typeof DocsRouteWithChildren
   PPortalIdRoute: typeof PPortalIdRouteWithChildren
 }
 
@@ -110,6 +145,27 @@ declare module '@tanstack/react-router' {
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/docs': {
+      id: '/docs'
+      path: '/docs'
+      fullPath: '/docs'
+      preLoaderRoute: typeof DocsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs/': {
+      id: '/docs/'
+      path: '/'
+      fullPath: '/docs/'
+      preLoaderRoute: typeof DocsIndexRouteImport
+      parentRoute: typeof DocsRoute
+    }
+    '/docs/$page': {
+      id: '/docs/$page'
+      path: '/$page'
+      fullPath: '/docs/$page'
+      preLoaderRoute: typeof DocsPageRouteImport
+      parentRoute: typeof DocsRoute
     }
     '/p/$portalId': {
       id: '/p/$portalId'
@@ -149,6 +205,18 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface DocsRouteChildren {
+  DocsPageRoute: typeof DocsPageRoute
+  DocsIndexRoute: typeof DocsIndexRoute
+}
+
+const DocsRouteChildren: DocsRouteChildren = {
+  DocsPageRoute: DocsPageRoute,
+  DocsIndexRoute: DocsIndexRoute,
+}
+
+const DocsRouteWithChildren = DocsRoute._addFileChildren(DocsRouteChildren)
+
 interface PPortalIdRouteChildren {
   PPortalIdDesktopRoute: typeof PPortalIdDesktopRoute
   PPortalIdFilesRoute: typeof PPortalIdFilesRoute
@@ -169,6 +237,7 @@ const PPortalIdRouteWithChildren = PPortalIdRoute._addFileChildren(
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  DocsRoute: DocsRouteWithChildren,
   PPortalIdRoute: PPortalIdRouteWithChildren,
 }
 export const routeTree = rootRouteImport
