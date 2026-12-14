@@ -456,6 +456,99 @@ func TestUploadKeepsExistingPartFile(t *testing.T) {
 	}
 }
 
+func TestUploadCommitOnce(t *testing.T) {
+	s, dir := newService(t)
+	c := newClient(t, s)
+	data := []byte("hello")
+	o := c.do(uploadOpen("/a.txt", uint64(len(data)), false, "")).GetUploadOpened()
+	// 数据还没到：第一个 commit 在等，第二个直接拒绝。
+	first := c.send(commit(o.GetTransferId(), data))
+	time.Sleep(50 * time.Millisecond)
+	if r := c.do(commit(o.GetTransferId(), data)); r.GetError().GetCode() != portalv1.ErrorCode_ERROR_CODE_ALREADY_EXISTS {
+		t.Fatalf("重复 commit：%v", r)
+	}
+	f, err := s.AttachFile("ctrl", o.GetTransferId(), newSink(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Write(data)
+	if e := c.wait(first).GetEntry(); e.GetSize() != uint64(len(data)) {
+		t.Fatalf("commit：%v", e)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "a.txt")); !bytes.Equal(b, data) {
+		t.Fatalf("内容：%q", b)
+	}
+}
+
+// fs 通道关闭（Controller 离开或降为 View）后，在等的 commit 放弃，数据到齐也不重命名。
+func TestUploadCommitAbandonedWhenChannelCloses(t *testing.T) {
+	s, dir := newService(t)
+	c := newClient(t, s)
+	data := []byte("hello")
+	o := c.do(uploadOpen("/a.txt", uint64(len(data)), false, "")).GetUploadOpened()
+	c.send(commit(o.GetTransferId(), data))
+	time.Sleep(50 * time.Millisecond)
+	f, err := s.AttachFile("ctrl", o.GetTransferId(), newSink(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.conn.Close()
+	time.Sleep(50 * time.Millisecond)
+	f.Write(data)
+	time.Sleep(100 * time.Millisecond)
+	if _, err := os.Stat(filepath.Join(dir, "a.txt")); !os.IsNotExist(err) {
+		t.Fatalf("通道关闭后仍完成了提交：%v", err)
+	}
+}
+
+func TestDownloadLimit(t *testing.T) {
+	s, dir := newService(t)
+	c := newClient(t, s)
+	if err := os.WriteFile(filepath.Join(dir, "f"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i := range maxDownloads {
+		if r := c.do(downloadOpen("/f", 0, 0, 0)); r.GetDownloadOpened() == nil {
+			t.Fatalf("第 %d 个下载：%v", i, r)
+		}
+	}
+	if r := c.do(downloadOpen("/f", 0, 0, 0)); r.GetError().GetCode() != portalv1.ErrorCode_ERROR_CODE_RATE_LIMITED {
+		t.Fatalf("超出上限：%v", r)
+	}
+}
+
+// 打开下载后立刻取消或接入，与设置定时器不能有数据竞争（go test -race）。
+func TestDownloadOpenCancelRace(t *testing.T) {
+	s, dir := newService(t)
+	if err := os.WriteFile(filepath.Join(dir, "f"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := newClient(t, s)
+	for range 20 {
+		var id string
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				s.mu.Lock()
+				for k, t := range s.transfers {
+					if _, ok := t.(*download); ok {
+						id = k
+					}
+				}
+				s.mu.Unlock()
+				if id != "" {
+					_ = s.cancel(id)
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+		c.do(downloadOpen("/f", 0, 0, 0))
+		<-done
+	}
+}
+
 func TestUpload(t *testing.T) {
 	s, dir := newService(t)
 	c := newClient(t, s)

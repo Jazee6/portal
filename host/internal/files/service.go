@@ -18,6 +18,8 @@ const (
 	minMessage = 4 << 10
 	// maxUploads 是同时存在（含中断待续传）的上传数上限。
 	maxUploads = 256
+	// maxDownloads 是同时存在（含等待打开通道）的下载数上限。
+	maxDownloads = 64
 )
 
 // Sink 是 Host → Controller 的一条 DataChannel。Send 可以阻塞（背压）。
@@ -174,8 +176,11 @@ func (s *Service) Close() {
 		c.close()
 	}
 	for _, t := range transfers {
-		if u, ok := t.(*upload); ok {
-			u.abort()
+		switch t := t.(type) {
+		case *upload:
+			t.abort()
+		case *download:
+			t.timer.Stop()
 		}
 	}
 	_ = s.fs.Close()
@@ -304,7 +309,7 @@ func (c *Conn) handle(b []byte) {
 	case *portalv1.FsRequest_UploadCommit:
 		// 等待剩余数据可能需要一段时间，不阻塞后续请求。
 		go func() {
-			e, err := c.s.uploadCommit(r.UploadCommit)
+			e, err := c.s.uploadCommit(c, r.UploadCommit)
 			c.reply(id, err, &portalv1.FsResponse{Result: &portalv1.FsResponse_Entry{Entry: e}})
 		}()
 	case *portalv1.FsRequest_DownloadOpen:

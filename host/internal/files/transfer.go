@@ -52,6 +52,8 @@ type upload struct {
 	notify   *Conn
 	// changed 在 written、att 或 state 变化时关闭并换新。
 	changed chan struct{}
+	// committing：有一个 UploadCommit 在等待，重复的直接拒绝，不再各起一个 goroutine 等。
+	committing bool
 }
 
 // broadcast 需持有 u.mu。
@@ -308,7 +310,8 @@ func (u *upload) abort() {
 	}
 }
 
-func (s *Service) uploadCommit(req *portalv1.UploadCommit) (*portalv1.FileEntry, error) {
+// uploadCommit 等数据写够后校验并重命名。c 的通道关闭（Controller 离开或降为 View）时放弃，不再替它完成提交。
+func (s *Service) uploadCommit(c *Conn, req *portalv1.UploadCommit) (*portalv1.FileEntry, error) {
 	u, ok := s.lookup(req.GetTransferId()).(*upload)
 	if !ok {
 		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_NOT_FOUND, "transfer %s", req.GetTransferId())
@@ -317,7 +320,13 @@ func (s *Service) uploadCommit(req *portalv1.UploadCommit) (*portalv1.FileEntry,
 		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "sha256 must be 32 bytes")
 	}
 	u.mu.Lock()
-	if err := u.waitComplete(s.opts.CommitTimeout, s.done); err != nil {
+	if u.committing {
+		u.mu.Unlock()
+		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_ALREADY_EXISTS, "transfer %s is already committing", u.id)
+	}
+	u.committing = true
+	if err := u.waitComplete(s.opts.CommitTimeout, s.done, c.ch.done); err != nil {
+		u.committing = false
 		u.mu.Unlock()
 		return nil, err
 	}
@@ -334,8 +343,13 @@ func (s *Service) uploadCommit(req *portalv1.UploadCommit) (*portalv1.FileEntry,
 
 // waitComplete 等待写入达到 size。调用与返回时都持有 u.mu。
 // 数据通道可能比 commit 晚接入（两条通道各自打开），还没接入过时照常等待。
-func (u *upload) waitComplete(timeout time.Duration, done <-chan struct{}) error {
+func (u *upload) waitComplete(timeout time.Duration, done, gone <-chan struct{}) error {
 	for {
+		select {
+		case <-gone:
+			return errorf(portalv1.ErrorCode_ERROR_CODE_CANCELLED, "fs channel closed")
+		default:
+		}
 		switch {
 		case u.state != stateOpen:
 			return errorf(portalv1.ErrorCode_ERROR_CODE_CANCELLED, "transfer %s ended", u.id)
@@ -351,6 +365,7 @@ func (u *upload) waitComplete(timeout time.Duration, done <-chan struct{}) error
 		select {
 		case <-changed:
 		case <-done:
+		case <-gone:
 		case <-timer.C:
 			timedOut = true
 		}
@@ -445,13 +460,22 @@ func (s *Service) downloadOpen(c *Conn, req *portalv1.DownloadOpen) (*portalv1.D
 		}
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.closed {
-		s.mu.Unlock()
 		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_CANCELLED, "portal closed")
 	}
-	s.transfers[d.id] = d
-	s.mu.Unlock()
+	n := 0
+	for _, t := range s.transfers {
+		if _, ok := t.(*download); ok {
+			n++
+		}
+	}
+	if n >= maxDownloads {
+		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_RATE_LIMITED, "too many downloads")
+	}
+	// 在 s.mu 内设好定时器再放出 d：别人经 lookup（同样持 s.mu）拿到 d 时 timer 已经有了。
 	d.timer = time.AfterFunc(s.opts.OpenTimeout, func() { d.expire(s) })
+	s.transfers[d.id] = d
 	return &portalv1.DownloadOpened{TransferId: d.id, Size: d.size, ModifiedAtUnixMs: d.mtime, Archive: d.archive}, nil
 }
 
