@@ -68,6 +68,9 @@ type Options struct {
 	// AuxVideo（要求 Video）时再带一个 sendonly 的视频段，承载 4:4:4 的色度辅助码流，写入 Peer.Aux()。
 	// 只有 Hello.aux_video 为真的 Controller 才加：旧版网页会把后到的视频轨当成画面。
 	AuxVideo bool
+	// Audio（要求 Video）时再带一个 sendonly 的音频段（Opus 立体声），System Audio 写入 Peer.Audio()。
+	// 只有 Hello.audio 为真的 Controller 才加。
+	Audio bool
 	// StartBitRate、MaxBitRate 是带宽估计的初始值与上限（bit/s），零值取 4 Mbps 与 20 Mbps。
 	StartBitRate, MaxBitRate int
 
@@ -125,6 +128,9 @@ func newAPI(bwe *gccOptions, settings *webrtc.SettingEngine) (*webrtc.API, error
 			return nil, err
 		}
 	}
+	if err := m.RegisterCodec(webrtc.RTPCodecParameters{RTPCodecCapability: Opus, PayloadType: 111}, webrtc.RTPCodecTypeAudio); err != nil {
+		return nil, err
+	}
 	// 低延迟抖动缓冲（见 VideoTrack.SetLowDelay）：总是参与协商，按观看者开关。
 	if err := m.RegisterHeaderExtension(webrtc.RTPHeaderExtensionCapability{URI: PlayoutDelayURI}, webrtc.RTPCodecTypeVideo); err != nil {
 		return nil, err
@@ -176,6 +182,7 @@ type Peer struct {
 	video   *webrtc.RTPSender
 	track   *VideoTrack
 	aux     *VideoTrack
+	audio   *AudioTrack
 	// av1、h265 表示 answer 中协商出了 AV1、H265（HEVC Main10）。
 	av1, h265 bool
 	h         Handlers
@@ -246,6 +253,14 @@ func NewPeer(api *webrtc.API, servers []webrtc.ICEServer, opts Options, h Handle
 		if opts.AuxVideo {
 			p.aux = newAuxTrack(p.track)
 			if t, err = pc.AddTransceiverFromTrack(p.aux, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionSendonly}); err != nil {
+				_ = pc.Close()
+				return nil, err
+			}
+			go drainRTCP(t.Sender())
+		}
+		if opts.Audio {
+			p.audio = newAudioTrack()
+			if t, err = pc.AddTransceiverFromTrack(p.audio, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionSendonly}); err != nil {
 				_ = pc.Close()
 				return nil, err
 			}
@@ -453,7 +468,7 @@ func (p *Peer) readRTCP() {
 	}
 }
 
-// drainRTCP 读取色度辅助轨的 RTCP（interceptor 需要有人读）。它的 PLI 不处理：辅助码流每次静止都从关键帧开始，
+// drainRTCP 读取色度辅助轨与音频轨的 RTCP（interceptor 需要有人读）。它的 PLI 不处理：辅助码流每次静止都从关键帧开始，
 // 只走接收路径 B，浏览器的原生解码器收不到帧，会周期性地发 PLI。
 func drainRTCP(s *webrtc.RTPSender) {
 	for {
@@ -535,6 +550,9 @@ func (p *Peer) Video() *VideoTrack { return p.track }
 
 // Aux 返回色度辅助轨；没有带辅助视频段（Options.AuxVideo）时为 nil。
 func (p *Peer) Aux() *VideoTrack { return p.aux }
+
+// Audio 返回音频轨；没有带音频段（Options.Audio）时为 nil。
+func (p *Peer) Audio() *AudioTrack { return p.audio }
 
 // AV1 报告 answer 中是否协商出了 AV1（收到 answer 之前为 false）。
 func (p *Peer) AV1() bool {

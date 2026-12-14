@@ -46,6 +46,8 @@ type Options struct {
 	User string
 	// Disabled 是被禁用的 Capability 及原因，显示在开放列表之后。
 	Disabled []string
+	// AudioOff 是 System Audio 被禁用的原因（--no-audio、本机不支持）；为空时按 View.Audio 显示。
+	AudioOff string
 }
 
 type model struct {
@@ -258,6 +260,7 @@ func (m *model) View() tea.View {
 		case portal.InputUnsupported:
 			line(warn.Render("! " + i18n.T("warn.inputUnsupported")))
 		}
+		line(label(i18n.T("label.audio")) + m.audioText(v))
 	}
 	line("")
 
@@ -298,6 +301,19 @@ func (m *model) View() tea.View {
 	}
 	line(m.keys())
 	return tea.NewView(b.String())
+}
+
+// audioText 是 System Audio 的状态：正在转发时醒目显示，让 Host 知道自己的声音正被听到。
+func (m *model) audioText(v portal.View) string {
+	switch {
+	case m.opts.AudioOff != "":
+		return dim.Render(i18n.T("audio.disabled", "Reason", m.opts.AudioOff))
+	case v.Audio == portal.AudioActive:
+		return good.Render(i18n.T("audio.active"))
+	case v.Audio == portal.AudioIdle:
+		return dim.Render(i18n.T("audio.idle"))
+	}
+	return dim.Render(i18n.T("audio.disabled", "Reason", i18n.T("reason.audioUnsupported")))
 }
 
 func (m *model) approvalView(v portal.View) string {

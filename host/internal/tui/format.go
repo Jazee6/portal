@@ -136,6 +136,8 @@ func noticeText(n *portal.Notice, v portal.View) string {
 			return i18n.T("notice.openH264Failed", "Err", n.Err)
 		}
 		return i18n.T("notice.openH264")
+	case portal.NoticeAudioError:
+		return i18n.T("notice.audioError", "Err", n.Err)
 	case portal.NoticeTurnQuota:
 		return i18n.T("notice.turnQuota")
 	case portal.NoticeError:

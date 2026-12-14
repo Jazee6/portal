@@ -99,5 +99,12 @@
   "reason.screenPermission": "needs Screen Recording permission: allow this terminal in System Settings → Privacy & Security → Screen & System Audio Recording, then restart the terminal",
   "reason.desktopUnsupported": "not supported on this platform yet",
   "warn.inputPermission": "Controllers can only watch: allow this terminal in System Settings → Privacy & Security → Accessibility. No restart needed.",
-  "warn.inputUnsupported": "Controllers can only watch: input isn't supported on this machine."
+  "warn.inputUnsupported": "Controllers can only watch: input isn't supported on this machine.",
+  "flag.noAudio": "don't forward System Audio (the sound of this machine) to Controllers watching Desktop",
+  "label.audio": "Audio",
+  "audio.active": "forwarding",
+  "audio.idle": "idle",
+  "audio.disabled": "off ({{.Reason}})",
+  "reason.audioUnsupported": "not supported on this machine",
+  "notice.audioError": "Could not capture System Audio, will retry when someone listens: {{.Err}}"
 }

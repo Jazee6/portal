@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/term"
 
+	"portal.vuiki.com/host/internal/audio"
 	"portal.vuiki.com/host/internal/beacon"
 	"portal.vuiki.com/host/internal/desktop"
 	"portal.vuiki.com/host/internal/files"
@@ -32,7 +33,7 @@ const defaultBeacon = "https://portal.vuiki.com"
 
 type options struct {
 	noDesktop, noShell, noFiles, noJoinCode bool
-	noOpenH264                              bool
+	noOpenH264, noAudio                     bool
 	root, access, beacon, lang              string
 	approve, oneTime, version, licenses     bool
 }
@@ -64,6 +65,7 @@ func parseFlags() (*options, error) {
 	fs := flag.NewFlagSet("portal", flag.ContinueOnError)
 	fs.BoolVar(&o.noDesktop, "no-desktop", false, i18n.T("flag.noDesktop"))
 	fs.BoolVar(&o.noOpenH264, "no-openh264", false, i18n.T("flag.noOpenH264"))
+	fs.BoolVar(&o.noAudio, "no-audio", false, i18n.T("flag.noAudio"))
 	fs.BoolVar(&o.noShell, "no-shell", false, i18n.T("flag.noShell"))
 	fs.BoolVar(&o.noFiles, "no-files", false, i18n.T("flag.noFiles"))
 	fs.BoolVar(&o.noJoinCode, "no-join-code", false, i18n.T("flag.noJoinCode"))
@@ -134,6 +136,21 @@ func capabilities(o *options, shellPath string) (caps []portalv1.Capability, src
 	return caps, src, disabled
 }
 
+// audioSource 返回本机的系统音频采集；不转发时 src 为 nil，off 是原因（Desktop 没有开放时为空，TUI 不显示声音这一行）。
+func audioSource(o *options, hasDesktop bool) (src audio.Source, off string) {
+	switch {
+	case !hasDesktop:
+		return nil, ""
+	case o.noAudio:
+		return nil, i18n.T("reason.flag", "Flag", "--no-audio")
+	}
+	s, err := audio.NewSource()
+	if err != nil {
+		return nil, i18n.T("reason.audioUnsupported")
+	}
+	return s, ""
+}
+
 func fail(err error) int {
 	_, _ = fmt.Fprintln(os.Stderr, "portal:", err)
 	return 1
@@ -177,6 +194,7 @@ func run() int {
 		input, _ = desktop.NewInput()
 		clipboard, _ = desktop.NewClipboard()
 	}
+	audioSrc, audioOff := audioSource(o, desktopSrc != nil)
 	access := portalv1.AccessLevel_ACCESS_LEVEL_FULL
 	if o.access == "view" {
 		access = portalv1.AccessLevel_ACCESS_LEVEL_VIEW
@@ -232,6 +250,7 @@ func run() int {
 		Desktop:      desktopSrc,
 		Input:        input,
 		Clipboard:    clipboard,
+		Audio:        audioSrc,
 	})
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -240,7 +259,7 @@ func run() int {
 	go func() { done <- p.Run(runCtx) }()
 
 	if tty {
-		if err := tui.Run(runCtx, p, tui.Options{User: currentUser(), Disabled: disabled}); err != nil {
+		if err := tui.Run(runCtx, p, tui.Options{User: currentUser(), Disabled: disabled, AudioOff: audioOff}); err != nil {
 			cancel()
 			if runErr := <-done; !errors.Is(runErr, portal.ErrClosedByHost) {
 				err = errors.Join(err, runErr)

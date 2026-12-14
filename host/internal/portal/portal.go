@@ -12,6 +12,7 @@ import (
 
 	"github.com/pion/webrtc/v4"
 
+	"portal.vuiki.com/host/internal/audio"
 	"portal.vuiki.com/host/internal/beacon"
 	"portal.vuiki.com/host/internal/crypto"
 	"portal.vuiki.com/host/internal/desktop"
@@ -53,6 +54,8 @@ type Config struct {
 	Input desktop.Input
 	// Clipboard 是本机的系统剪贴板；为 nil 时不同步剪贴板。
 	Clipboard desktop.Clipboard
+	// Audio 是本机的系统音频采集；为 nil 时不转发 System Audio（--no-audio 或不支持）。只在 Desktop 开放时使用。
+	Audio audio.Source
 
 	// 以下可选，零值取默认。
 	ApprovalTimeout time.Duration // 60 秒
@@ -86,10 +89,12 @@ type Portal struct {
 	shells    *shell.Manager
 	files     *files.Service
 	desktop   *desktop.Hub
-	driver    driverState
-	input     inputState
-	clip      clipState
-	cursor    cursorState
+	// audio 是 System Audio；Desktop 开放且 Config.Audio 不为 nil 时才有。
+	audio  *audio.Hub
+	driver driverState
+	input  inputState
+	clip   clipState
+	cursor cursorState
 }
 
 type resumeEntry struct {
@@ -154,6 +159,9 @@ func New(cfg Config) *Portal {
 		})
 		if cfg.Input != nil {
 			p.input.queue = make(chan func(desktop.Input), inputQueueSize)
+		}
+		if cfg.Audio != nil {
+			p.audio = audio.NewHub(cfg.Audio, p.onAudioStatus)
 		}
 	}
 	p.shells = shell.NewManager(shell.Options{
@@ -273,6 +281,9 @@ func (p *Portal) closeAll() {
 	p.files.Close()
 	if p.desktop != nil {
 		p.desktop.Close()
+	}
+	if p.audio != nil {
+		p.audio.Close()
 	}
 }
 

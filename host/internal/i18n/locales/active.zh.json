@@ -99,5 +99,12 @@
   "reason.screenPermission": "需要屏幕录制权限：在“系统设置 → 隐私与安全性 → 屏幕与系统录音”中允许当前终端，然后重启终端",
   "reason.desktopUnsupported": "本平台暂不支持",
   "warn.inputPermission": "Controller 暂时只能观看：在“系统设置 → 隐私与安全性 → 辅助功能”中允许当前终端，授权后立即生效，无需重启",
-  "warn.inputUnsupported": "Controller 只能观看：本机不支持输入注入"
+  "warn.inputUnsupported": "Controller 只能观看：本机不支持输入注入",
+  "flag.noAudio": "不把 System Audio（本机的声音）转发给观看 Desktop 的 Controller",
+  "label.audio": "声音",
+  "audio.active": "转发中",
+  "audio.idle": "空闲",
+  "audio.disabled": "已禁用（{{.Reason}}）",
+  "reason.audioUnsupported": "本机不支持",
+  "notice.audioError": "无法采集 System Audio，有人收听时会重试：{{.Err}}"
 }

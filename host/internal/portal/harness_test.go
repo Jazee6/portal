@@ -156,6 +156,9 @@ type sim struct {
 	api *webrtc.API
 	// auxVideo 是 Hello.aux_video；auxRTP 是色度辅助轨上收到的 RTP 包数（不计入 rtp）。
 	auxVideo bool
+	// audio 是 Hello.audio；audioRTP 是音频轨上收到的 RTP 包数（不计入 rtp）。
+	audio    bool
+	audioRTP atomic.Int64
 	auxRTP   atomic.Int64
 }
 
@@ -222,7 +225,7 @@ func (s *sim) sendHello(portalKey []byte, name string, resumeToken []byte) []byt
 	priv := crypto.NewEphemeral()
 	b, _ := proto.Marshal(&portalv1.Hello{
 		Protocol: &portalv1.ProtocolVersion{Major: 1}, DisplayName: name,
-		PublicKey: priv.PublicKey().Bytes(), ResumeToken: resumeToken, AuxVideo: s.auxVideo,
+		PublicKey: priv.PublicKey().Bytes(), ResumeToken: resumeToken, AuxVideo: s.auxVideo, Audio: s.audio,
 	})
 	kind := portalv1.EnvelopeKind_ENVELOPE_KIND_HELLO
 	s.send(kind, crypto.Seal(crypto.HelloKey(portalKey), b, crypto.AAD(kind, s.id, crypto.HostID)))
@@ -328,9 +331,12 @@ func (s *sim) connectRTC() {
 	opened := make(chan *webrtc.DataChannel, 1)
 	pc.OnTrack(func(tr *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
 		count := &s.rtp
-		if tr.ID() == "desktop-aux" {
+		switch {
+		case tr.Kind() == webrtc.RTPCodecTypeAudio:
+			count = &s.audioRTP
+		case tr.ID() == "desktop-aux":
 			count = &s.auxRTP
-		} else {
+		default:
 			s.videoSSRC.Store(uint32(tr.SSRC()))
 		}
 		go func() {

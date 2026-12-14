@@ -86,6 +86,7 @@ func (p *Portal) syncLead() {
 		lead = d.peer.Video()
 	}
 	p.desktop.SetLead(lead)
+	p.syncAudioLead()
 }
 
 func qualityFromProto(q portalv1.Quality) (desktop.Quality, bool) {
@@ -159,9 +160,13 @@ func (p *Portal) settingsMessage() *portalv1.ControlHostMessage {
 		m.Degradation = portalv1.Degradation_DEGRADATION_KEEP_RESOLUTION
 	}
 	m.Chroma444, m.Hdr = s.Chroma444, s.HDR
+	m.AudioBitRate = portalv1.AudioBitRate_AUDIO_BIT_RATE_96K
+	if p.audio != nil {
+		m.AudioBitRate = audioCeilingToProto(p.audio.Ceiling())
+	}
 	return controlEvent(&portalv1.ControlEvent{Event: &portalv1.ControlEvent_StreamSettingsChanged{StreamSettingsChanged: &portalv1.StreamSettingsChanged{
 		Settings: m, WebcodecsReceive: true, HighQuality: true, Chroma444: p.desktop.AuxSupported(),
-		Hdr: p.desktop.HDRSupported(),
+		Hdr: p.desktop.HDRSupported(), Audio: p.audioEnabled(),
 	}}})
 }
 
@@ -343,8 +348,21 @@ func (p *Portal) handleDesktop(c *controller, id uint32, req any) *portalv1.Cont
 		if !ok {
 			return controlError(id, portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unknown stream settings")
 		}
+		// 音频码率上限单独比较：改它不重新开始画面的采集。未指定（旧版网页）表示不修改。
+		ceiling, audioSet := audioCeilingFromProto(r.SetStreamSettings.GetSettings().GetAudioBitRate())
+		if !audioSet && r.SetStreamSettings.GetSettings().GetAudioBitRate() != portalv1.AudioBitRate_AUDIO_BIT_RATE_UNSPECIFIED {
+			return controlError(id, portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unknown audio bit rate")
+		}
+		changed := false
 		if s != p.desktop.Settings() {
 			p.desktop.SetSettings(s)
+			changed = true
+		}
+		if audioSet && p.audio != nil && ceiling != p.audio.Ceiling() {
+			p.audio.SetCeiling(ceiling)
+			changed = true
+		}
+		if changed {
 			p.broadcastControl(p.settingsMessage())
 		}
 		return ack
@@ -355,6 +373,8 @@ func (p *Portal) handleDesktop(c *controller, id uint32, req any) *portalv1.Cont
 		}
 		c.webcodecs = r.SetReceiveOptions.GetWebcodecs()
 		p.syncAux(c)
+		c.audioMuted = r.SetReceiveOptions.GetAudioMuted()
+		p.syncAudio(c)
 		return ack
 	case *portalv1.ControlRequest_RequestKeyframe:
 		if c.watching != "" {
@@ -449,6 +469,7 @@ func (p *Portal) watch(c *controller, displayID string) error {
 	c.watching = displayID
 	p.syncInput()
 	p.sendCursor(c)
+	p.syncAudio(c)
 	return nil
 }
 
@@ -461,4 +482,5 @@ func (p *Portal) unwatch(c *controller) {
 	}
 	c.watching = ""
 	p.syncInput()
+	p.syncAudio(c)
 }

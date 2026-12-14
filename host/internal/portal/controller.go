@@ -57,6 +57,12 @@ type controller struct {
 	av1, h265 bool
 	// auxVideo：Hello.aux_video，网页能处理第二个视频段（4:4:4 的色度辅助轨）。
 	auxVideo bool
+	// audio：Hello.audio，网页能播放 System Audio，offer 里加音频段。
+	audio bool
+	// audioMuted：Controller 把 System Audio 静音了（SetReceiveOptions.audio_muted）。只对当前 P2P 连接有效。
+	audioMuted bool
+	// bandwidth 是这个 Controller 最近的带宽估计（bit/s），0 表示还没有。
+	bandwidth int
 	// cursor 是 Controller 打开的 cursor 通道，没有时为 nil。
 	cursor *cursorConn
 	// rel 是相对鼠标已注入的累计位移，只在注入 goroutine 上读写（见 input.go）。
@@ -161,6 +167,7 @@ func (p *Portal) onHello(c *controller, payload []byte) {
 	c.session = session
 	c.displayName = sanitizeName(hello.GetDisplayName())
 	c.auxVideo = hello.GetAuxVideo()
+	c.audio = hello.GetAudio()
 
 	switch {
 	case resume != nil:
@@ -310,7 +317,7 @@ func (p *Portal) startPeer(c *controller) {
 		ice = p.ice
 	}
 	mine := func() bool { return p.controllers[c.id] == c }
-	peer, err := rtc.NewPeer(p.cfg.WebRTC, rtc.ICEServers(ice), rtc.Options{Video: p.desktopEnabled(), AuxVideo: p.desktopEnabled() && c.auxVideo, StartBitRate: desktop.StartBitRate, MaxBitRate: desktop.MaxBitRate}, rtc.Handlers{
+	peer, err := rtc.NewPeer(p.cfg.WebRTC, rtc.ICEServers(ice), rtc.Options{Video: p.desktopEnabled(), AuxVideo: p.desktopEnabled() && c.auxVideo, Audio: p.audioEnabled() && c.audio, StartBitRate: desktop.StartBitRate, MaxBitRate: desktop.MaxBitRate}, rtc.Handlers{
 		Signal: func(m *portalv1.SignalMessage) {
 			p.post(func() {
 				if mine() {
@@ -354,7 +361,7 @@ func (p *Portal) startPeer(c *controller) {
 		Bandwidth: func(bps int) {
 			p.post(func() {
 				if mine() && c.peer != nil && c.peer.Video() != nil && p.desktopEnabled() {
-					p.desktop.SetEstimate(c.peer.Video(), bps)
+					p.onBandwidth(c, bps)
 				}
 			})
 		},
@@ -374,7 +381,7 @@ func (p *Portal) startPeer(c *controller) {
 		return
 	}
 	c.peer = peer
-	c.webcodecs = false
+	c.webcodecs, c.audioMuted, c.bandwidth = false, false, 0
 }
 
 func (p *Portal) onSignal(c *controller, payload []byte) {

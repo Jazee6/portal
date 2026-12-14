@@ -299,6 +299,60 @@ func (Degradation) EnumDescriptor() ([]byte, []int) {
 	return file_portal_v1_control_proto_rawDescGZIP(), []int{4}
 }
 
+// System Audio 的码率上限。
+type AudioBitRate int32
+
+const (
+	// SetStreamSettings 中未指定表示不修改（旧版网页不发送）；Host 推送的 StreamSettingsChanged 里总是具体的取值。
+	AudioBitRate_AUDIO_BIT_RATE_UNSPECIFIED AudioBitRate = 0
+	AudioBitRate_AUDIO_BIT_RATE_64K         AudioBitRate = 1
+	AudioBitRate_AUDIO_BIT_RATE_96K         AudioBitRate = 2
+	AudioBitRate_AUDIO_BIT_RATE_160K        AudioBitRate = 3
+)
+
+// Enum value maps for AudioBitRate.
+var (
+	AudioBitRate_name = map[int32]string{
+		0: "AUDIO_BIT_RATE_UNSPECIFIED",
+		1: "AUDIO_BIT_RATE_64K",
+		2: "AUDIO_BIT_RATE_96K",
+		3: "AUDIO_BIT_RATE_160K",
+	}
+	AudioBitRate_value = map[string]int32{
+		"AUDIO_BIT_RATE_UNSPECIFIED": 0,
+		"AUDIO_BIT_RATE_64K":         1,
+		"AUDIO_BIT_RATE_96K":         2,
+		"AUDIO_BIT_RATE_160K":        3,
+	}
+)
+
+func (x AudioBitRate) Enum() *AudioBitRate {
+	p := new(AudioBitRate)
+	*p = x
+	return p
+}
+
+func (x AudioBitRate) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (AudioBitRate) Descriptor() protoreflect.EnumDescriptor {
+	return file_portal_v1_control_proto_enumTypes[5].Descriptor()
+}
+
+func (AudioBitRate) Type() protoreflect.EnumType {
+	return &file_portal_v1_control_proto_enumTypes[5]
+}
+
+func (x AudioBitRate) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use AudioBitRate.Descriptor instead.
+func (AudioBitRate) EnumDescriptor() ([]byte, []int) {
+	return file_portal_v1_control_proto_rawDescGZIP(), []int{5}
+}
+
 // 视频编码。
 type VideoCodec int32
 
@@ -337,11 +391,11 @@ func (x VideoCodec) String() string {
 }
 
 func (VideoCodec) Descriptor() protoreflect.EnumDescriptor {
-	return file_portal_v1_control_proto_enumTypes[5].Descriptor()
+	return file_portal_v1_control_proto_enumTypes[6].Descriptor()
 }
 
 func (VideoCodec) Type() protoreflect.EnumType {
-	return &file_portal_v1_control_proto_enumTypes[5]
+	return &file_portal_v1_control_proto_enumTypes[6]
 }
 
 func (x VideoCodec) Number() protoreflect.EnumNumber {
@@ -350,7 +404,7 @@ func (x VideoCodec) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use VideoCodec.Descriptor instead.
 func (VideoCodec) EnumDescriptor() ([]byte, []int) {
-	return file_portal_v1_control_proto_rawDescGZIP(), []int{5}
+	return file_portal_v1_control_proto_rawDescGZIP(), []int{6}
 }
 
 type ControlRequest struct {
@@ -2009,7 +2063,10 @@ type StreamSettings struct {
 	Chroma444 bool `protobuf:"varint,5,opt,name=chroma444,proto3" json:"chroma444,omitempty"`
 	// HDR（自动）：Host 显示器是 HDR、且这个显示器的所有观看者都上报了 VIDEO_CODEC_H265_MAIN10 时，整路改用 HEVC Main10
 	// （BT.2020 PQ），否则维持 SDR。HDR 生效时不编 4:4:4 色度辅助码流（见 protocol.md §7 HDR）。
-	Hdr           bool `protobuf:"varint,6,opt,name=hdr,proto3" json:"hdr,omitempty"`
+	Hdr bool `protobuf:"varint,6,opt,name=hdr,proto3" json:"hdr,omitempty"`
+	// System Audio 的码率上限，所有收听者共用一路编码；实际码率跟随 Driver 的带宽估计在上限以下调整。
+	// 修改它不会重新开始画面的采集。
+	AudioBitRate  AudioBitRate `protobuf:"varint,7,opt,name=audio_bit_rate,json=audioBitRate,proto3,enum=portal.v1.AudioBitRate" json:"audio_bit_rate,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2086,6 +2143,13 @@ func (x *StreamSettings) GetHdr() bool {
 	return false
 }
 
+func (x *StreamSettings) GetAudioBitRate() AudioBitRate {
+	if x != nil {
+		return x.AudioBitRate
+	}
+	return AudioBitRate_AUDIO_BIT_RATE_UNSPECIFIED
+}
+
 // 修改编码侧单项（仅 Driver）。有变化时正在采集的显示器重新开始采集，结果以 StreamSettingsChanged 告知所有 Controller。
 type SetStreamSettings struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -2144,7 +2208,9 @@ type StreamSettingsChanged struct {
 	// Host 支持 StreamSettings.chroma444（目前只有 Windows）。为假时网页不显示这一项，高画质模式也不开它。
 	Chroma444 bool `protobuf:"varint,4,opt,name=chroma444,proto3" json:"chroma444,omitempty"`
 	// Host 支持 StreamSettings.hdr（有 HEVC Main10 硬件编码器）。为假时网页不显示这一项，高画质模式也不开它。
-	Hdr           bool `protobuf:"varint,5,opt,name=hdr,proto3" json:"hdr,omitempty"`
+	Hdr bool `protobuf:"varint,5,opt,name=hdr,proto3" json:"hdr,omitempty"`
+	// Host 转发 System Audio（Desktop 开放、没有 --no-audio、平台支持）。为假时网页不显示静音按钮和音频码率上限。
+	Audio         bool `protobuf:"varint,6,opt,name=audio,proto3" json:"audio,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2214,6 +2280,13 @@ func (x *StreamSettingsChanged) GetHdr() bool {
 	return false
 }
 
+func (x *StreamSettingsChanged) GetAudio() bool {
+	if x != nil {
+		return x.Audio
+	}
+	return false
+}
+
 // 本 Controller 的接收侧单项（View 与 Full 均可）。只对当前 P2P 连接有效，每次连通后重新发送；没有发送过按默认处理。
 type SetReceiveOptions struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -2221,7 +2294,9 @@ type SetReceiveOptions struct {
 	LowLatencyJitterBuffer bool `protobuf:"varint,1,opt,name=low_latency_jitter_buffer,json=lowLatencyJitterBuffer,proto3" json:"low_latency_jitter_buffer,omitempty"`
 	// 接收路径 B：网页截取组好的帧自己解码（WebCodecs），浏览器的原生解码器收不到帧，会周期性地发 PLI。
 	// 所以 Host 忽略这个 Controller 的 RTCP PLI / FIR，关键帧只经 RequestKeyframe 请求。
-	Webcodecs     bool `protobuf:"varint,2,opt,name=webcodecs,proto3" json:"webcodecs,omitempty"`
+	Webcodecs bool `protobuf:"varint,2,opt,name=webcodecs,proto3" json:"webcodecs,omitempty"`
+	// 本 Controller 把 System Audio 静音了。默认（假）表示观看 Desktop 时要收听；所有观看者都静音时 Host 停止采集音频。
+	AudioMuted    bool `protobuf:"varint,3,opt,name=audio_muted,json=audioMuted,proto3" json:"audio_muted,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2266,6 +2341,13 @@ func (x *SetReceiveOptions) GetLowLatencyJitterBuffer() bool {
 func (x *SetReceiveOptions) GetWebcodecs() bool {
 	if x != nil {
 		return x.Webcodecs
+	}
+	return false
+}
+
+func (x *SetReceiveOptions) GetAudioMuted() bool {
+	if x != nil {
+		return x.AudioMuted
 	}
 	return false
 }
@@ -2746,7 +2828,7 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"SetQuality\x12,\n" +
 	"\aquality\x18\x01 \x01(\x0e2\x12.portal.v1.QualityR\aquality\">\n" +
 	"\x0eQualityChanged\x12,\n" +
-	"\aquality\x18\x01 \x01(\x0e2\x12.portal.v1.QualityR\aquality\"\xb0\x02\n" +
+	"\aquality\x18\x01 \x01(\x0e2\x12.portal.v1.QualityR\aquality\"\xef\x02\n" +
 	"\x0eStreamSettings\x12=\n" +
 	"\x0eframe_rate_cap\x18\x01 \x01(\x0e2\x17.portal.v1.FrameRateCapR\fframeRateCap\x12<\n" +
 	"\rencode_buffer\x18\x02 \x01(\x0e2\x17.portal.v1.EncodeBufferR\fencodeBuffer\x127\n" +
@@ -2754,18 +2836,22 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"bitRateCap\x128\n" +
 	"\vdegradation\x18\x04 \x01(\x0e2\x16.portal.v1.DegradationR\vdegradation\x12\x1c\n" +
 	"\tchroma444\x18\x05 \x01(\bR\tchroma444\x12\x10\n" +
-	"\x03hdr\x18\x06 \x01(\bR\x03hdr\"J\n" +
+	"\x03hdr\x18\x06 \x01(\bR\x03hdr\x12=\n" +
+	"\x0eaudio_bit_rate\x18\a \x01(\x0e2\x17.portal.v1.AudioBitRateR\faudioBitRate\"J\n" +
 	"\x11SetStreamSettings\x125\n" +
-	"\bsettings\x18\x01 \x01(\v2\x19.portal.v1.StreamSettingsR\bsettings\"\xce\x01\n" +
+	"\bsettings\x18\x01 \x01(\v2\x19.portal.v1.StreamSettingsR\bsettings\"\xe4\x01\n" +
 	"\x15StreamSettingsChanged\x125\n" +
 	"\bsettings\x18\x01 \x01(\v2\x19.portal.v1.StreamSettingsR\bsettings\x12+\n" +
 	"\x11webcodecs_receive\x18\x02 \x01(\bR\x10webcodecsReceive\x12!\n" +
 	"\fhigh_quality\x18\x03 \x01(\bR\vhighQuality\x12\x1c\n" +
 	"\tchroma444\x18\x04 \x01(\bR\tchroma444\x12\x10\n" +
-	"\x03hdr\x18\x05 \x01(\bR\x03hdr\"l\n" +
+	"\x03hdr\x18\x05 \x01(\bR\x03hdr\x12\x14\n" +
+	"\x05audio\x18\x06 \x01(\bR\x05audio\"\x8d\x01\n" +
 	"\x11SetReceiveOptions\x129\n" +
 	"\x19low_latency_jitter_buffer\x18\x01 \x01(\bR\x16lowLatencyJitterBuffer\x12\x1c\n" +
-	"\twebcodecs\x18\x02 \x01(\bR\twebcodecs\"\x11\n" +
+	"\twebcodecs\x18\x02 \x01(\bR\twebcodecs\x12\x1f\n" +
+	"\vaudio_muted\x18\x03 \x01(\bR\n" +
+	"audioMuted\"\x11\n" +
 	"\x0fRequestKeyframe\"\x87\x01\n" +
 	"\vCursorShape\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\rR\x02id\x12\x10\n" +
@@ -2814,7 +2900,12 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"\vDegradation\x12\x1b\n" +
 	"\x17DEGRADATION_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14DEGRADATION_STANDARD\x10\x01\x12\x1f\n" +
-	"\x1bDEGRADATION_KEEP_RESOLUTION\x10\x02*q\n" +
+	"\x1bDEGRADATION_KEEP_RESOLUTION\x10\x02*w\n" +
+	"\fAudioBitRate\x12\x1e\n" +
+	"\x1aAUDIO_BIT_RATE_UNSPECIFIED\x10\x00\x12\x16\n" +
+	"\x12AUDIO_BIT_RATE_64K\x10\x01\x12\x16\n" +
+	"\x12AUDIO_BIT_RATE_96K\x10\x02\x12\x17\n" +
+	"\x13AUDIO_BIT_RATE_160K\x10\x03*q\n" +
 	"\n" +
 	"VideoCodec\x12\x1b\n" +
 	"\x17VIDEO_CODEC_UNSPECIFIED\x10\x00\x12\x14\n" +
@@ -2836,7 +2927,7 @@ func file_portal_v1_control_proto_rawDescGZIP() []byte {
 	return file_portal_v1_control_proto_rawDescData
 }
 
-var file_portal_v1_control_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
+var file_portal_v1_control_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
 var file_portal_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 32)
 var file_portal_v1_control_proto_goTypes = []any{
 	(Quality)(0),                  // 0: portal.v1.Quality
@@ -2844,95 +2935,97 @@ var file_portal_v1_control_proto_goTypes = []any{
 	(EncodeBuffer)(0),             // 2: portal.v1.EncodeBuffer
 	(BitRateCap)(0),               // 3: portal.v1.BitRateCap
 	(Degradation)(0),              // 4: portal.v1.Degradation
-	(VideoCodec)(0),               // 5: portal.v1.VideoCodec
-	(*ControlRequest)(nil),        // 6: portal.v1.ControlRequest
-	(*ControlHostMessage)(nil),    // 7: portal.v1.ControlHostMessage
-	(*ControlResponse)(nil),       // 8: portal.v1.ControlResponse
-	(*ControlEvent)(nil),          // 9: portal.v1.ControlEvent
-	(*AccessLevelChanged)(nil),    // 10: portal.v1.AccessLevelChanged
-	(*ShellSession)(nil),          // 11: portal.v1.ShellSession
-	(*ShellSessionList)(nil),      // 12: portal.v1.ShellSessionList
-	(*ListShellSessions)(nil),     // 13: portal.v1.ListShellSessions
-	(*CreateShellSession)(nil),    // 14: portal.v1.CreateShellSession
-	(*EndShellSession)(nil),       // 15: portal.v1.EndShellSession
-	(*ResizeShellSession)(nil),    // 16: portal.v1.ResizeShellSession
-	(*ShellSessionExited)(nil),    // 17: portal.v1.ShellSessionExited
-	(*Display)(nil),               // 18: portal.v1.Display
-	(*DisplayList)(nil),           // 19: portal.v1.DisplayList
-	(*ListDisplays)(nil),          // 20: portal.v1.ListDisplays
-	(*WatchDisplay)(nil),          // 21: portal.v1.WatchDisplay
-	(*RequestDriver)(nil),         // 22: portal.v1.RequestDriver
-	(*ReleaseDriver)(nil),         // 23: portal.v1.ReleaseDriver
-	(*DriverChanged)(nil),         // 24: portal.v1.DriverChanged
-	(*DriverRequested)(nil),       // 25: portal.v1.DriverRequested
-	(*SetQuality)(nil),            // 26: portal.v1.SetQuality
-	(*QualityChanged)(nil),        // 27: portal.v1.QualityChanged
-	(*StreamSettings)(nil),        // 28: portal.v1.StreamSettings
-	(*SetStreamSettings)(nil),     // 29: portal.v1.SetStreamSettings
-	(*StreamSettingsChanged)(nil), // 30: portal.v1.StreamSettingsChanged
-	(*SetReceiveOptions)(nil),     // 31: portal.v1.SetReceiveOptions
-	(*RequestKeyframe)(nil),       // 32: portal.v1.RequestKeyframe
-	(*CursorShape)(nil),           // 33: portal.v1.CursorShape
-	(*SetVideoCodecs)(nil),        // 34: portal.v1.SetVideoCodecs
-	(*GetVideoTiming)(nil),        // 35: portal.v1.GetVideoTiming
-	(*VideoTiming)(nil),           // 36: portal.v1.VideoTiming
-	(*DurationStats)(nil),         // 37: portal.v1.DurationStats
-	(*Error)(nil),                 // 38: portal.v1.Error
-	(*Ack)(nil),                   // 39: portal.v1.Ack
-	(AccessLevel)(0),              // 40: portal.v1.AccessLevel
+	(AudioBitRate)(0),             // 5: portal.v1.AudioBitRate
+	(VideoCodec)(0),               // 6: portal.v1.VideoCodec
+	(*ControlRequest)(nil),        // 7: portal.v1.ControlRequest
+	(*ControlHostMessage)(nil),    // 8: portal.v1.ControlHostMessage
+	(*ControlResponse)(nil),       // 9: portal.v1.ControlResponse
+	(*ControlEvent)(nil),          // 10: portal.v1.ControlEvent
+	(*AccessLevelChanged)(nil),    // 11: portal.v1.AccessLevelChanged
+	(*ShellSession)(nil),          // 12: portal.v1.ShellSession
+	(*ShellSessionList)(nil),      // 13: portal.v1.ShellSessionList
+	(*ListShellSessions)(nil),     // 14: portal.v1.ListShellSessions
+	(*CreateShellSession)(nil),    // 15: portal.v1.CreateShellSession
+	(*EndShellSession)(nil),       // 16: portal.v1.EndShellSession
+	(*ResizeShellSession)(nil),    // 17: portal.v1.ResizeShellSession
+	(*ShellSessionExited)(nil),    // 18: portal.v1.ShellSessionExited
+	(*Display)(nil),               // 19: portal.v1.Display
+	(*DisplayList)(nil),           // 20: portal.v1.DisplayList
+	(*ListDisplays)(nil),          // 21: portal.v1.ListDisplays
+	(*WatchDisplay)(nil),          // 22: portal.v1.WatchDisplay
+	(*RequestDriver)(nil),         // 23: portal.v1.RequestDriver
+	(*ReleaseDriver)(nil),         // 24: portal.v1.ReleaseDriver
+	(*DriverChanged)(nil),         // 25: portal.v1.DriverChanged
+	(*DriverRequested)(nil),       // 26: portal.v1.DriverRequested
+	(*SetQuality)(nil),            // 27: portal.v1.SetQuality
+	(*QualityChanged)(nil),        // 28: portal.v1.QualityChanged
+	(*StreamSettings)(nil),        // 29: portal.v1.StreamSettings
+	(*SetStreamSettings)(nil),     // 30: portal.v1.SetStreamSettings
+	(*StreamSettingsChanged)(nil), // 31: portal.v1.StreamSettingsChanged
+	(*SetReceiveOptions)(nil),     // 32: portal.v1.SetReceiveOptions
+	(*RequestKeyframe)(nil),       // 33: portal.v1.RequestKeyframe
+	(*CursorShape)(nil),           // 34: portal.v1.CursorShape
+	(*SetVideoCodecs)(nil),        // 35: portal.v1.SetVideoCodecs
+	(*GetVideoTiming)(nil),        // 36: portal.v1.GetVideoTiming
+	(*VideoTiming)(nil),           // 37: portal.v1.VideoTiming
+	(*DurationStats)(nil),         // 38: portal.v1.DurationStats
+	(*Error)(nil),                 // 39: portal.v1.Error
+	(*Ack)(nil),                   // 40: portal.v1.Ack
+	(AccessLevel)(0),              // 41: portal.v1.AccessLevel
 }
 var file_portal_v1_control_proto_depIdxs = []int32{
-	13, // 0: portal.v1.ControlRequest.list_shell_sessions:type_name -> portal.v1.ListShellSessions
-	14, // 1: portal.v1.ControlRequest.create_shell_session:type_name -> portal.v1.CreateShellSession
-	15, // 2: portal.v1.ControlRequest.end_shell_session:type_name -> portal.v1.EndShellSession
-	16, // 3: portal.v1.ControlRequest.resize_shell_session:type_name -> portal.v1.ResizeShellSession
-	20, // 4: portal.v1.ControlRequest.list_displays:type_name -> portal.v1.ListDisplays
-	21, // 5: portal.v1.ControlRequest.watch_display:type_name -> portal.v1.WatchDisplay
-	22, // 6: portal.v1.ControlRequest.request_driver:type_name -> portal.v1.RequestDriver
-	23, // 7: portal.v1.ControlRequest.release_driver:type_name -> portal.v1.ReleaseDriver
-	26, // 8: portal.v1.ControlRequest.set_quality:type_name -> portal.v1.SetQuality
-	34, // 9: portal.v1.ControlRequest.set_video_codecs:type_name -> portal.v1.SetVideoCodecs
-	35, // 10: portal.v1.ControlRequest.get_video_timing:type_name -> portal.v1.GetVideoTiming
-	29, // 11: portal.v1.ControlRequest.set_stream_settings:type_name -> portal.v1.SetStreamSettings
-	31, // 12: portal.v1.ControlRequest.set_receive_options:type_name -> portal.v1.SetReceiveOptions
-	32, // 13: portal.v1.ControlRequest.request_keyframe:type_name -> portal.v1.RequestKeyframe
-	8,  // 14: portal.v1.ControlHostMessage.response:type_name -> portal.v1.ControlResponse
-	9,  // 15: portal.v1.ControlHostMessage.event:type_name -> portal.v1.ControlEvent
-	38, // 16: portal.v1.ControlResponse.error:type_name -> portal.v1.Error
-	39, // 17: portal.v1.ControlResponse.ack:type_name -> portal.v1.Ack
-	12, // 18: portal.v1.ControlResponse.shell_sessions:type_name -> portal.v1.ShellSessionList
-	11, // 19: portal.v1.ControlResponse.shell_session:type_name -> portal.v1.ShellSession
-	19, // 20: portal.v1.ControlResponse.displays:type_name -> portal.v1.DisplayList
-	36, // 21: portal.v1.ControlResponse.video_timing:type_name -> portal.v1.VideoTiming
-	10, // 22: portal.v1.ControlEvent.access_level_changed:type_name -> portal.v1.AccessLevelChanged
-	12, // 23: portal.v1.ControlEvent.shell_sessions_changed:type_name -> portal.v1.ShellSessionList
-	17, // 24: portal.v1.ControlEvent.shell_session_exited:type_name -> portal.v1.ShellSessionExited
-	19, // 25: portal.v1.ControlEvent.displays_changed:type_name -> portal.v1.DisplayList
-	24, // 26: portal.v1.ControlEvent.driver_changed:type_name -> portal.v1.DriverChanged
-	25, // 27: portal.v1.ControlEvent.driver_requested:type_name -> portal.v1.DriverRequested
-	27, // 28: portal.v1.ControlEvent.quality_changed:type_name -> portal.v1.QualityChanged
-	33, // 29: portal.v1.ControlEvent.cursor_shape:type_name -> portal.v1.CursorShape
-	30, // 30: portal.v1.ControlEvent.stream_settings_changed:type_name -> portal.v1.StreamSettingsChanged
-	40, // 31: portal.v1.AccessLevelChanged.access_level:type_name -> portal.v1.AccessLevel
-	11, // 32: portal.v1.ShellSessionList.sessions:type_name -> portal.v1.ShellSession
-	18, // 33: portal.v1.DisplayList.displays:type_name -> portal.v1.Display
+	14, // 0: portal.v1.ControlRequest.list_shell_sessions:type_name -> portal.v1.ListShellSessions
+	15, // 1: portal.v1.ControlRequest.create_shell_session:type_name -> portal.v1.CreateShellSession
+	16, // 2: portal.v1.ControlRequest.end_shell_session:type_name -> portal.v1.EndShellSession
+	17, // 3: portal.v1.ControlRequest.resize_shell_session:type_name -> portal.v1.ResizeShellSession
+	21, // 4: portal.v1.ControlRequest.list_displays:type_name -> portal.v1.ListDisplays
+	22, // 5: portal.v1.ControlRequest.watch_display:type_name -> portal.v1.WatchDisplay
+	23, // 6: portal.v1.ControlRequest.request_driver:type_name -> portal.v1.RequestDriver
+	24, // 7: portal.v1.ControlRequest.release_driver:type_name -> portal.v1.ReleaseDriver
+	27, // 8: portal.v1.ControlRequest.set_quality:type_name -> portal.v1.SetQuality
+	35, // 9: portal.v1.ControlRequest.set_video_codecs:type_name -> portal.v1.SetVideoCodecs
+	36, // 10: portal.v1.ControlRequest.get_video_timing:type_name -> portal.v1.GetVideoTiming
+	30, // 11: portal.v1.ControlRequest.set_stream_settings:type_name -> portal.v1.SetStreamSettings
+	32, // 12: portal.v1.ControlRequest.set_receive_options:type_name -> portal.v1.SetReceiveOptions
+	33, // 13: portal.v1.ControlRequest.request_keyframe:type_name -> portal.v1.RequestKeyframe
+	9,  // 14: portal.v1.ControlHostMessage.response:type_name -> portal.v1.ControlResponse
+	10, // 15: portal.v1.ControlHostMessage.event:type_name -> portal.v1.ControlEvent
+	39, // 16: portal.v1.ControlResponse.error:type_name -> portal.v1.Error
+	40, // 17: portal.v1.ControlResponse.ack:type_name -> portal.v1.Ack
+	13, // 18: portal.v1.ControlResponse.shell_sessions:type_name -> portal.v1.ShellSessionList
+	12, // 19: portal.v1.ControlResponse.shell_session:type_name -> portal.v1.ShellSession
+	20, // 20: portal.v1.ControlResponse.displays:type_name -> portal.v1.DisplayList
+	37, // 21: portal.v1.ControlResponse.video_timing:type_name -> portal.v1.VideoTiming
+	11, // 22: portal.v1.ControlEvent.access_level_changed:type_name -> portal.v1.AccessLevelChanged
+	13, // 23: portal.v1.ControlEvent.shell_sessions_changed:type_name -> portal.v1.ShellSessionList
+	18, // 24: portal.v1.ControlEvent.shell_session_exited:type_name -> portal.v1.ShellSessionExited
+	20, // 25: portal.v1.ControlEvent.displays_changed:type_name -> portal.v1.DisplayList
+	25, // 26: portal.v1.ControlEvent.driver_changed:type_name -> portal.v1.DriverChanged
+	26, // 27: portal.v1.ControlEvent.driver_requested:type_name -> portal.v1.DriverRequested
+	28, // 28: portal.v1.ControlEvent.quality_changed:type_name -> portal.v1.QualityChanged
+	34, // 29: portal.v1.ControlEvent.cursor_shape:type_name -> portal.v1.CursorShape
+	31, // 30: portal.v1.ControlEvent.stream_settings_changed:type_name -> portal.v1.StreamSettingsChanged
+	41, // 31: portal.v1.AccessLevelChanged.access_level:type_name -> portal.v1.AccessLevel
+	12, // 32: portal.v1.ShellSessionList.sessions:type_name -> portal.v1.ShellSession
+	19, // 33: portal.v1.DisplayList.displays:type_name -> portal.v1.Display
 	0,  // 34: portal.v1.SetQuality.quality:type_name -> portal.v1.Quality
 	0,  // 35: portal.v1.QualityChanged.quality:type_name -> portal.v1.Quality
 	1,  // 36: portal.v1.StreamSettings.frame_rate_cap:type_name -> portal.v1.FrameRateCap
 	2,  // 37: portal.v1.StreamSettings.encode_buffer:type_name -> portal.v1.EncodeBuffer
 	3,  // 38: portal.v1.StreamSettings.bit_rate_cap:type_name -> portal.v1.BitRateCap
 	4,  // 39: portal.v1.StreamSettings.degradation:type_name -> portal.v1.Degradation
-	28, // 40: portal.v1.SetStreamSettings.settings:type_name -> portal.v1.StreamSettings
-	28, // 41: portal.v1.StreamSettingsChanged.settings:type_name -> portal.v1.StreamSettings
-	5,  // 42: portal.v1.SetVideoCodecs.codecs:type_name -> portal.v1.VideoCodec
-	37, // 43: portal.v1.VideoTiming.queue:type_name -> portal.v1.DurationStats
-	37, // 44: portal.v1.VideoTiming.encode:type_name -> portal.v1.DurationStats
-	37, // 45: portal.v1.VideoTiming.send:type_name -> portal.v1.DurationStats
-	46, // [46:46] is the sub-list for method output_type
-	46, // [46:46] is the sub-list for method input_type
-	46, // [46:46] is the sub-list for extension type_name
-	46, // [46:46] is the sub-list for extension extendee
-	0,  // [0:46] is the sub-list for field type_name
+	5,  // 40: portal.v1.StreamSettings.audio_bit_rate:type_name -> portal.v1.AudioBitRate
+	29, // 41: portal.v1.SetStreamSettings.settings:type_name -> portal.v1.StreamSettings
+	29, // 42: portal.v1.StreamSettingsChanged.settings:type_name -> portal.v1.StreamSettings
+	6,  // 43: portal.v1.SetVideoCodecs.codecs:type_name -> portal.v1.VideoCodec
+	38, // 44: portal.v1.VideoTiming.queue:type_name -> portal.v1.DurationStats
+	38, // 45: portal.v1.VideoTiming.encode:type_name -> portal.v1.DurationStats
+	38, // 46: portal.v1.VideoTiming.send:type_name -> portal.v1.DurationStats
+	47, // [47:47] is the sub-list for method output_type
+	47, // [47:47] is the sub-list for method input_type
+	47, // [47:47] is the sub-list for extension type_name
+	47, // [47:47] is the sub-list for extension extendee
+	0,  // [0:47] is the sub-list for field type_name
 }
 
 func init() { file_portal_v1_control_proto_init() }
@@ -2985,7 +3078,7 @@ func file_portal_v1_control_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_portal_v1_control_proto_rawDesc), len(file_portal_v1_control_proto_rawDesc)),
-			NumEnums:      6,
+			NumEnums:      7,
 			NumMessages:   32,
 			NumExtensions: 0,
 			NumServices:   0,

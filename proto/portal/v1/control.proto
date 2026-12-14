@@ -247,6 +247,18 @@ message StreamSettings {
   // HDR（自动）：Host 显示器是 HDR、且这个显示器的所有观看者都上报了 VIDEO_CODEC_H265_MAIN10 时，整路改用 HEVC Main10
   // （BT.2020 PQ），否则维持 SDR。HDR 生效时不编 4:4:4 色度辅助码流（见 protocol.md §7 HDR）。
   bool hdr = 6;
+  // System Audio 的码率上限，所有收听者共用一路编码；实际码率跟随 Driver 的带宽估计在上限以下调整。
+  // 修改它不会重新开始画面的采集。
+  AudioBitRate audio_bit_rate = 7;
+}
+
+// System Audio 的码率上限。
+enum AudioBitRate {
+  // SetStreamSettings 中未指定表示不修改（旧版网页不发送）；Host 推送的 StreamSettingsChanged 里总是具体的取值。
+  AUDIO_BIT_RATE_UNSPECIFIED = 0;
+  AUDIO_BIT_RATE_64K = 1;
+  AUDIO_BIT_RATE_96K = 2;
+  AUDIO_BIT_RATE_160K = 3;
 }
 
 // 修改编码侧单项（仅 Driver）。有变化时正在采集的显示器重新开始采集，结果以 StreamSettingsChanged 告知所有 Controller。
@@ -267,6 +279,8 @@ message StreamSettingsChanged {
   bool chroma444 = 4;
   // Host 支持 StreamSettings.hdr（有 HEVC Main10 硬件编码器）。为假时网页不显示这一项，高画质模式也不开它。
   bool hdr = 5;
+  // Host 转发 System Audio（Desktop 开放、没有 --no-audio、平台支持）。为假时网页不显示静音按钮和音频码率上限。
+  bool audio = 6;
 }
 
 // 本 Controller 的接收侧单项（View 与 Full 均可）。只对当前 P2P 连接有效，每次连通后重新发送；没有发送过按默认处理。
@@ -276,6 +290,8 @@ message SetReceiveOptions {
   // 接收路径 B：网页截取组好的帧自己解码（WebCodecs），浏览器的原生解码器收不到帧，会周期性地发 PLI。
   // 所以 Host 忽略这个 Controller 的 RTCP PLI / FIR，关键帧只经 RequestKeyframe 请求。
   bool webcodecs = 2;
+  // 本 Controller 把 System Audio 静音了。默认（假）表示观看 Desktop 时要收听；所有观看者都静音时 Host 停止采集音频。
+  bool audio_muted = 3;
 }
 
 // 请求这个 Controller 正在观看的显示器出一个关键帧（View 与 Full 均可）。接收路径 B 的网页在开始解码、换编码、

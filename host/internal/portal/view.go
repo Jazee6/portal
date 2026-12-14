@@ -34,6 +34,8 @@ const (
 	NoticeHDRFallback
 	// NoticeOpenH264：没有硬件编码器，Desktop 用上了 OpenH264；Err 非空时是加载（下载）失败。
 	NoticeOpenH264
+	// NoticeAudioError：打不开 System Audio 的采集（见 Notice.Err），下次有人收听时重试。
+	NoticeAudioError
 	// NoticeTurnQuota：本 Portal 用完了 Beacon 的 TURN 配额，需要中继的连接会断开（每个 Portal 只提示一次）。
 	NoticeTurnQuota
 	NoticeError
@@ -95,6 +97,8 @@ type View struct {
 	DriverLocked bool
 	// Input 是 Host 能否注入 Driver 的输入（Desktop 开放时才有意义）。
 	Input InputStatus
+	// Audio 是 System Audio 的状态。
+	Audio AudioStatus
 	// TurnQuotaExceeded：Beacon 已吊销本 Portal 的 TURN 凭证，只剩 P2P 直连。
 	TurnQuotaExceeded bool
 	// Controllers 是已接纳的 Controller，按进入顺序。
@@ -135,6 +139,7 @@ func (p *Portal) view() View {
 		OneTime:      p.cfg.OneTime,
 		DriverLocked: p.driver.locked,
 		Input:        p.inputStatus(),
+		Audio:        p.audioStatus(),
 
 		TurnQuotaExceeded: p.turnQuota,
 	}

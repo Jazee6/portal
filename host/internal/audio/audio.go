@@ -1,0 +1,344 @@
+// Package audio 采集并编码 System Audio：本机默认输出设备的系统混音，按需打开，一路 Opus 编码写给所有收听者的音频轨。
+package audio
+
+import (
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/thesyncim/gopus"
+)
+
+const (
+	// SampleRate、Channels 是 Source 输出与 Opus 编码的格式：48 kHz 立体声。
+	SampleRate = 48000
+	Channels   = 2
+	// FrameSamples 是一个 Opus 帧（20 ms）每个声道的样本数。
+	FrameSamples = SampleRate / 50
+
+	// idleClose 是最后一个收听者离开后保留采集的时间，便于快速恢复（如切换显示器、短暂静音）。
+	idleClose = 3 * time.Second
+	// resync：采集的样本位置比按真实时间算出的位置落后超过这么多时（采集停过、没有声音时 WASAPI 不出数据），
+	// 补齐当前帧并跳到真实时间的位置，接收端把跳过的部分当作静音。
+	resync = 100 * time.Millisecond
+	// maxPacket 是一个 Opus 包的上限（RFC 6716 的 1275 字节）。
+	maxPacket = 1275
+)
+
+// Source 是本机的系统音频采集。
+type Source interface {
+	// Open 开始采集默认输出设备的系统混音。out 在同一个 goroutine 上按顺序调用，pcm 是 48 kHz 立体声交错的 float32，
+	// at 是 pcm 第一个样本的采集时刻。out 不能在 Open 返回之前调用；回调里不能保留 pcm。
+	Open(out func(pcm []float32, at time.Time)) (Capture, error)
+}
+
+// Capture 是一次采集。
+type Capture interface {
+	Close()
+}
+
+// Writer 是收听者的音频轨（*rtc.AudioTrack）。
+type Writer interface {
+	// WritePacket 发送一个 Opus 包，pos 是它第一个样本的位置（48 kHz 样本数）。
+	WritePacket(pos uint64, payload []byte) error
+}
+
+// Status 是 Hub 的状态。
+type Status struct {
+	// Active：正在采集并转发。
+	Active bool
+	// Err 是最近一次打开采集的错误，打开成功后清除。
+	Err error
+}
+
+// Hub 管理采集与编码：至少有一个收听者时打开，最后一个收听者离开 idleClose 之后关闭。
+type Hub struct {
+	src    Source
+	notify func(Status)
+	epoch  time.Time
+
+	// 锁的顺序：mu 在 encMu 之前。采集回调只取 encMu，收听者列表经 writers 读取。
+	mu        sync.Mutex
+	listeners []Writer
+	writers   atomic.Pointer[[]Writer]
+	capture   Capture
+	idle      *time.Timer
+	ceiling   int
+	est       int
+	status    Status
+
+	// enc 以下只在采集回调与 setRate 中使用，由 encMu 保护。
+	encMu    sync.Mutex
+	enc      *gopus.Encoder
+	gen      int
+	rate     int
+	started  bool
+	frame    []float32
+	n        int
+	framePos uint64
+	next     uint64
+	pkt      []byte
+}
+
+// DefaultCeiling 是没有设置过时的码率上限。
+const DefaultCeiling = 96_000
+
+// NewHub 返回一个 Hub。notify 在状态变化时调用（可能持有 Hub 的锁，不能回调 Hub），可为 nil。
+func NewHub(src Source, notify func(Status)) *Hub {
+	if notify == nil {
+		notify = func(Status) {}
+	}
+	return &Hub{
+		src: src, notify: notify, epoch: time.Now(), ceiling: DefaultCeiling,
+		frame: make([]float32, FrameSamples*Channels), pkt: make([]byte, maxPacket),
+	}
+}
+
+// SetListening 加入或移除一个收听者。
+func (h *Hub) SetListening(w Writer, on bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	i := -1
+	for j, l := range h.listeners {
+		if l == w {
+			i = j
+		}
+	}
+	switch {
+	case on && i < 0:
+		h.listeners = append(h.listeners, w)
+	case !on && i >= 0:
+		h.listeners = append(h.listeners[:i], h.listeners[i+1:]...)
+	default:
+		return
+	}
+	ws := slices.Clone(h.listeners)
+	h.writers.Store(&ws)
+	if len(h.listeners) > 0 {
+		if h.idle != nil {
+			h.idle.Stop()
+			h.idle = nil
+		}
+		h.open()
+		return
+	}
+	if h.capture != nil && h.idle == nil {
+		h.idle = time.AfterFunc(idleClose, h.closeIdle)
+	}
+}
+
+// Listening 报告 w 是否在收听。
+func (h *Hub) Listening(w Writer) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, l := range h.listeners {
+		if l == w {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Hub) closeIdle() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.listeners) > 0 || h.idle == nil {
+		return
+	}
+	h.idle = nil
+	h.stop()
+}
+
+// open 在没有采集时打开采集；调用方持有 h.mu。
+func (h *Hub) open() {
+	if h.capture != nil {
+		return
+	}
+	enc, err := newEncoder(h.currentRate())
+	if err != nil {
+		h.setStatus(Status{Err: err})
+		return
+	}
+	h.encMu.Lock()
+	h.gen++
+	gen := h.gen
+	h.enc, h.rate, h.started, h.n = enc, h.currentRate(), false, 0
+	h.encMu.Unlock()
+	c, err := h.src.Open(func(pcm []float32, at time.Time) { h.onPCM(gen, pcm, at) })
+	if err != nil {
+		h.setStatus(Status{Err: err})
+		return
+	}
+	h.capture = c
+	h.setStatus(Status{Active: true})
+}
+
+// stop 关闭采集；调用方持有 h.mu。
+func (h *Hub) stop() {
+	if h.capture == nil {
+		return
+	}
+	h.capture.Close()
+	h.capture = nil
+	h.encMu.Lock()
+	h.gen++
+	h.enc = nil
+	h.encMu.Unlock()
+	h.setStatus(Status{})
+}
+
+func (h *Hub) setStatus(s Status) {
+	if s == h.status {
+		return
+	}
+	h.status = s
+	h.notify(s)
+}
+
+// Status 返回当前状态。
+func (h *Hub) Status() Status {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.status
+}
+
+// Close 关闭采集，之后不再打开。
+func (h *Hub) Close() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.listeners = nil
+	h.writers.Store(nil)
+	if h.idle != nil {
+		h.idle.Stop()
+		h.idle = nil
+	}
+	h.stop()
+}
+
+// SetCeiling 修改码率上限（bit/s）。
+func (h *Hub) SetCeiling(bps int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.ceiling = bps
+	h.setRate(h.currentRate())
+}
+
+// Ceiling 返回码率上限。
+func (h *Hub) Ceiling() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.ceiling
+}
+
+// SetEstimate 设置码率跟随的带宽估计（Driver 的，bit/s）；0 表示没有估计，按上限编码。
+func (h *Hub) SetEstimate(bps int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.est = bps
+	h.setRate(h.currentRate())
+}
+
+// Rate 返回正在采集时的编码码率（bit/s），没有采集时为 0。视频的码率预算要先扣掉它。
+func (h *Hub) Rate() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.capture == nil {
+		return 0
+	}
+	return h.currentRate()
+}
+
+func (h *Hub) currentRate() int { return RateFor(h.ceiling, h.est) }
+
+func (h *Hub) setRate(bps int) {
+	h.encMu.Lock()
+	defer h.encMu.Unlock()
+	if h.enc == nil || bps == h.rate {
+		return
+	}
+	if h.enc.SetBitrate(bps) == nil {
+		h.rate = bps
+	}
+}
+
+// minRate 是跟随带宽估计时的下限：低于它立体声音乐明显失真，而 GCC 的估计最低也有 100 kbps。
+const minRate = 32_000
+
+// RateFor 返回音频的编码码率：没有估计时取上限，否则取估计的 1/16，限制在 [minRate, ceiling] 之间
+// （上限低于 minRate 时取上限）。1.5 Mbps 以上就是 96 kbps 的上限，视频仍拿到绝大部分带宽。
+func RateFor(ceiling, est int) int {
+	if est <= 0 {
+		return ceiling
+	}
+	return min(ceiling, max(minRate, est/16))
+}
+
+func newEncoder(bps int) (*gopus.Encoder, error) {
+	// RestrictedCelt：只用 CELT，低延迟、适合音乐和各种系统声音；只能在创建时指定。码率模式默认是 CVBR，能贴住目标码率。
+	e, err := gopus.NewEncoder(gopus.EncoderConfig{SampleRate: SampleRate, Channels: Channels, Application: gopus.ApplicationRestrictedCelt})
+	if err != nil {
+		return nil, err
+	}
+	if err := e.SetBitrate(bps); err != nil {
+		return nil, err
+	}
+	if err := e.SetComplexity(9); err != nil {
+		return nil, err
+	}
+	e.SetDTX(true)
+	return e, nil
+}
+
+// posAt 把时刻换成从 epoch 起的样本位置。
+func (h *Hub) posAt(at time.Time) uint64 {
+	d := at.Sub(h.epoch)
+	if d < 0 {
+		return 0
+	}
+	return uint64(d.Microseconds()) * SampleRate / 1_000_000
+}
+
+const resyncSamples = uint64(resync / time.Millisecond * SampleRate / 1000)
+
+func (h *Hub) onPCM(gen int, pcm []float32, at time.Time) {
+	h.encMu.Lock()
+	defer h.encMu.Unlock()
+	if gen != h.gen || h.enc == nil {
+		return
+	}
+	start := h.posAt(at)
+	if !h.started || start > h.next+resyncSamples {
+		// 第一次、或者采集停过：补齐当前帧，之后从真实时间的位置继续（只往前跳，位置必须递增）。
+		if h.started && h.n > 0 {
+			clear(h.frame[h.n:])
+			h.encodeFrame()
+		}
+		h.framePos, h.next, h.n, h.started = start, start, 0, true
+	}
+	h.next += uint64(len(pcm) / Channels)
+	for len(pcm) > 0 {
+		c := copy(h.frame[h.n:], pcm)
+		h.n += c
+		pcm = pcm[c:]
+		if h.n == len(h.frame) {
+			h.encodeFrame()
+		}
+	}
+}
+
+// encodeFrame 编码 h.frame 并写给所有收听者；调用方持有 encMu。
+func (h *Hub) encodeFrame() {
+	pos := h.framePos
+	h.framePos += FrameSamples
+	h.n = 0
+	n, err := h.enc.Encode(h.frame, h.pkt)
+	if err != nil {
+		return
+	}
+	if ws := h.writers.Load(); ws != nil {
+		for _, w := range *ws {
+			_ = w.WritePacket(pos, h.pkt[:n])
+		}
+	}
+}

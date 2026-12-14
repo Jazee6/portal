@@ -1,0 +1,221 @@
+package audio
+
+import (
+	"errors"
+	"math"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeSource 由测试手动送入样本。
+type fakeSource struct {
+	mu     sync.Mutex
+	out    func([]float32, time.Time)
+	opens  int
+	closes int
+	err    error
+}
+
+func (s *fakeSource) Open(out func([]float32, time.Time)) (Capture, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return nil, s.err
+	}
+	s.opens++
+	s.out = out
+	return fakeCapture{s}, nil
+}
+
+type fakeCapture struct{ s *fakeSource }
+
+func (c fakeCapture) Close() {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	c.s.closes++
+	c.s.out = nil
+}
+
+func (s *fakeSource) push(pcm []float32, at time.Time) {
+	s.mu.Lock()
+	out := s.out
+	s.mu.Unlock()
+	if out != nil {
+		out(pcm, at)
+	}
+}
+
+type packet struct {
+	pos  uint64
+	size int
+}
+
+type fakeWriter struct {
+	mu   sync.Mutex
+	pkts []packet
+}
+
+func (w *fakeWriter) WritePacket(pos uint64, p []byte) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.pkts = append(w.pkts, packet{pos, len(p)})
+	return nil
+}
+
+func (w *fakeWriter) got() []packet {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]packet(nil), w.pkts...)
+}
+
+// tone 返回 n 个样本（每声道）的立体声正弦，左右频率不同。
+func tone(n int) []float32 {
+	pcm := make([]float32, n*Channels)
+	for i := range n {
+		pcm[2*i] = float32(0.3 * math.Sin(2*math.Pi*440*float64(i)/SampleRate))
+		pcm[2*i+1] = float32(0.3 * math.Sin(2*math.Pi*660*float64(i)/SampleRate))
+	}
+	return pcm
+}
+
+func at(h *Hub, samples uint64) time.Time {
+	return h.epoch.Add(time.Duration(samples) * time.Second / SampleRate)
+}
+
+// 按 10 ms 一块送入：每两块编一帧，位置按 960 递增，从第一块的真实时间位置开始。
+func TestHubEncodesFrames(t *testing.T) {
+	src := &fakeSource{}
+	h := NewHub(src, nil)
+	defer h.Close()
+	w := &fakeWriter{}
+	h.SetListening(w, true)
+	if src.opens != 1 || !h.Status().Active {
+		t.Fatalf("有收听者时应打开采集（opens %d）", src.opens)
+	}
+	base := uint64(SampleRate) // 1 秒处开始
+	for i := range 10 {
+		src.push(tone(480), at(h, base+uint64(i*480)))
+	}
+	ps := w.got()
+	if len(ps) != 5 {
+		t.Fatalf("应编出 5 帧，得到 %d", len(ps))
+	}
+	for i, p := range ps {
+		if p.pos != base+uint64(i*FrameSamples) {
+			t.Errorf("第 %d 帧位置为 %d", i, p.pos)
+		}
+		if p.size <= 2 {
+			t.Errorf("有声音的帧不应是 DTX：%d 字节", p.size)
+		}
+	}
+}
+
+// 采集停了一段（WASAPI 没有声音时不出数据）：补齐当前帧，之后从真实时间的位置继续；小的抖动不跳。
+func TestHubResyncsAfterGap(t *testing.T) {
+	src := &fakeSource{}
+	h := NewHub(src, nil)
+	defer h.Close()
+	w := &fakeWriter{}
+	h.SetListening(w, true)
+	src.push(tone(1440), at(h, 0))       // 1.5 帧
+	src.push(tone(960), at(h, 1440+480)) // 晚 10 ms，属于抖动：接着当前帧
+	src.push(tone(960), at(h, 48000))    // 停了约 1 秒
+	ps := w.got()
+	want := []uint64{0, 960, 1920, 48000}
+	if len(ps) != len(want) {
+		t.Fatalf("得到 %d 帧：%v", len(ps), ps)
+	}
+	for i, p := range ps {
+		if p.pos != want[i] {
+			t.Errorf("第 %d 帧位置为 %d，应为 %d", i, p.pos, want[i])
+		}
+	}
+}
+
+// 静音按 DTX 编码（1 字节的包），由音频轨决定不发送。
+func TestHubDTX(t *testing.T) {
+	src := &fakeSource{}
+	h := NewHub(src, nil)
+	defer h.Close()
+	w := &fakeWriter{}
+	h.SetListening(w, true)
+	silence := make([]float32, FrameSamples*Channels)
+	for i := range 50 {
+		src.push(silence, at(h, uint64(i*FrameSamples)))
+	}
+	small := 0
+	for _, p := range w.got() {
+		if p.size <= 2 {
+			small++
+		}
+	}
+	if small < 30 { // 开头几帧和每 20 帧一次的刷新不是 DTX
+		t.Errorf("1 秒静音里只有 %d 个 DTX 包", small)
+	}
+}
+
+// 最后一个收听者离开后过一会儿才关闭采集；期间回来不重新打开。
+func TestHubIdleClose(t *testing.T) {
+	src := &fakeSource{}
+	h := NewHub(src, nil)
+	defer h.Close()
+	a, b := &fakeWriter{}, &fakeWriter{}
+	h.SetListening(a, true)
+	h.SetListening(b, true)
+	h.SetListening(a, false)
+	h.SetListening(b, false)
+	h.SetListening(a, true)
+	if src.opens != 1 || src.closes != 0 {
+		t.Fatalf("opens %d closes %d", src.opens, src.closes)
+	}
+	h.SetListening(a, false)
+	h.mu.Lock()
+	idle := h.idle
+	h.mu.Unlock()
+	if idle == nil {
+		t.Fatal("应安排延迟关闭")
+	}
+	h.closeIdle()
+	if src.closes != 1 || h.Status().Active || h.Rate() != 0 {
+		t.Fatalf("应已关闭（closes %d）", src.closes)
+	}
+	src.push(tone(960), at(h, 0))
+	if len(a.got()) != 0 {
+		t.Error("关闭后不应再写出")
+	}
+}
+
+// 打开失败时报告错误，下次有收听者时重试。
+func TestHubOpenError(t *testing.T) {
+	src := &fakeSource{err: errors.New("no device")}
+	var got []Status
+	h := NewHub(src, func(s Status) { got = append(got, s) })
+	defer h.Close()
+	w := &fakeWriter{}
+	h.SetListening(w, true)
+	if len(got) != 1 || got[0].Err == nil {
+		t.Fatalf("应报告错误：%v", got)
+	}
+	src.err = nil
+	h.SetListening(w, false)
+	h.SetListening(w, true)
+	if !h.Status().Active {
+		t.Fatal("重试后应打开")
+	}
+}
+
+func TestRateFor(t *testing.T) {
+	for _, c := range []struct{ ceiling, est, want int }{
+		{96_000, 0, 96_000},
+		{96_000, 20_000_000, 96_000},
+		{160_000, 2_000_000, 125_000},
+		{96_000, 1_000_000, 62_500},
+		{96_000, 100_000, 32_000},
+		{64_000, 300_000, 32_000},
+	} {
+		if got := RateFor(c.ceiling, c.est); got != c.want {
+			t.Errorf("RateFor(%d, %d) = %d，应为 %d", c.ceiling, c.est, got, c.want)
+		}
+	}
+}
