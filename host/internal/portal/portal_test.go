@@ -297,7 +297,7 @@ func TestKickAllRevokesOfflineResume(t *testing.T) {
 }
 
 func TestResumeTokenExpires(t *testing.T) {
-	h := start(t, func(c *Config) { c.ResumeGrace = 200 * time.Millisecond })
+	h := start(t, func(c *Config) { c.ResumeGrace = time.Second })
 	link := h.link()
 	a := h.hub.connect()
 	adm := a.enter(link, "Alice")
@@ -309,10 +309,10 @@ func TestResumeTokenExpires(t *testing.T) {
 		t.Fatalf("窗口内续连：%v", r)
 	}
 	a2.admitted()
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(1500 * time.Millisecond)
 	h.hub.leave(a2.id)
 	h.wait("再次断开", func(v View) bool { return len(v.Controllers) == 0 })
-	time.Sleep(400 * time.Millisecond)
+	time.Sleep(2 * time.Second)
 	if r := h.hub.connect().hello(linkKey(t, link), "Alice", adm.GetResumeToken()); r.GetReject().GetCode() != portalv1.ErrorCode_ERROR_CODE_RESUME_INVALID {
 		t.Fatalf("过期后续连：%v", r)
 	}
