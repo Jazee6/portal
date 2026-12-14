@@ -73,6 +73,7 @@ var (
 	cgPreflightScreenCaptureAccess                          func() bool
 	cgMainDisplayID                                         func() uint32
 	dispatchQueueCreate                                     func(label string, attr uintptr) uintptr
+	dispatchRelease                                         func(obj uintptr)
 	autoreleasePoolPush                                     func() uintptr
 	autoreleasePoolPop                                      func(uintptr)
 	msgSendCMTime                                           func(id objc.ID, sel objc.SEL, t cmTime)
@@ -123,6 +124,7 @@ func doLoadMac() (err error) {
 	reg(&cmAudioFormatDescriptionGetStreamBasicDescription, cm, "CMAudioFormatDescriptionGetStreamBasicDescription")
 	reg(&cmSampleBufferGetAudioBufferListWithRetainedBlockBuffer, cm, "CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer")
 	reg(&dispatchQueueCreate, sys, "dispatch_queue_create")
+	reg(&dispatchRelease, sys, "dispatch_release")
 	reg(&autoreleasePoolPush, objcLib, "objc_autoreleasePoolPush")
 	reg(&autoreleasePoolPop, objcLib, "objc_autoreleasePoolPop")
 	reg(&msgSendCMTime, objcLib, "objc_msgSend")
@@ -222,13 +224,17 @@ func (macSource) Open(out func([]float32, time.Time)) (Capture, error) {
 		byOutput[c.output] = c
 		capturesMu.Unlock()
 		queue := dispatchQueueCreate("com.vuiki.portal.audio\x00", 0)
+		defer dispatchRelease(queue) // addStreamOutput 自己 retain 了队列
 		var nsErr objc.ID
 		if !objc.Send[bool](c.stream, sel("addStreamOutput:type:sampleHandlerQueue:error:"), c.output, uintptr(scOutputAudio), queue, unsafe.Pointer(&nsErr)) {
 			err = fmt.Errorf("audio: addStreamOutput: %s", describe(nsErr))
 		}
 	})
 	if err == nil {
-		err = c.start()
+		if err = c.start(); err != nil {
+			// 超时后系统可能还会把采集开起来：先停掉，不留下停不了的采集（菜单栏的录制指示一直亮着）。
+			withPool(func() { c.stream.Send(sel("stopCaptureWithCompletionHandler:"), objc.ID(0)) })
+		}
 	}
 	if err != nil {
 		c.release()
@@ -264,7 +270,15 @@ func mainSCDisplay() (objc.ID, error) {
 	}
 	main := cgMainDisplayID()
 	done := make(chan result, 1)
+	// abandoned：等待已超时，之后到的回调不再 retain（没有人会 release）。
+	var mu sync.Mutex
+	abandoned := false
 	block := objc.NewBlock(func(_ objc.Block, content objc.ID, nsErr objc.ID) {
+		mu.Lock()
+		defer mu.Unlock()
+		if abandoned {
+			return
+		}
 		if content == 0 {
 			done <- result{err: fmt.Errorf("audio: SCShareableContent: %s", describe(nsErr))}
 			return
@@ -291,6 +305,17 @@ func mainSCDisplay() (objc.ID, error) {
 	case r := <-done:
 		return r.display, r.err
 	case <-time.After(10 * time.Second):
+		mu.Lock()
+		abandoned = true
+		mu.Unlock()
+		// 回调恰好在超时与加锁之间送达：释放它 retain 的显示器。
+		select {
+		case r := <-done:
+			if r.display != 0 {
+				withPool(func() { r.display.Send(sel("release")) })
+			}
+		default:
+		}
 		return 0, errors.New("audio: SCShareableContent timed out")
 	}
 }

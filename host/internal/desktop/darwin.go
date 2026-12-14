@@ -88,6 +88,7 @@ var (
 	// ScreenCaptureKit / libdispatch / objc
 	scFrameInfoStatus   uintptr
 	dispatchQueueCreate func(label string, attr uintptr) uintptr
+	dispatchRelease     func(obj uintptr)
 	autoreleasePoolPush func() uintptr
 	autoreleasePoolPop  func(uintptr)
 	msgSendCMTime       func(id objc.ID, sel objc.SEL, t cmTime)
@@ -220,6 +221,7 @@ func doLoadMac() (err error) {
 		return err
 	}
 	reg(&dispatchQueueCreate, sys, "dispatch_queue_create")
+	reg(&dispatchRelease, sys, "dispatch_release")
 	reg(&autoreleasePoolPush, objcLib, "objc_autoreleasePoolPush")
 	reg(&autoreleasePoolPop, objcLib, "objc_autoreleasePoolPop")
 	reg(&msgSendCMTime, objcLib, "objc_msgSend")
@@ -367,6 +369,8 @@ func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 	if err != nil {
 		return nil, err
 	}
+	// 编码器打不开时也要释放（SCContentFilter 自己 retain 了显示器）。
+	defer withPool(func() { display.Send(sel("release")) })
 	s := &macStream{out: out, start: time.Now(), forceKey: true, cursor: watchCursor(id, cfg.Cursor),
 		fpsCap: refreshCap(cmp.Or(cfg.FPS, maxFPS), refreshRate(id)), lowDelay: cfg.Buffer == BufferOneFrame, hdr: hdr}
 	s.wantFPS.Store(int32(s.fpsCap))
@@ -407,7 +411,15 @@ func findSCDisplay(id uint32) (objc.ID, error) {
 		err     error
 	}
 	done := make(chan result, 1)
+	// abandoned：等待已超时，之后到的回调不再 retain（没有人会 release）。
+	var mu sync.Mutex
+	abandoned := false
 	block := objc.NewBlock(func(_ objc.Block, content objc.ID, nsErr objc.ID) {
+		mu.Lock()
+		defer mu.Unlock()
+		if abandoned {
+			return
+		}
 		if content == 0 {
 			done <- result{err: fmt.Errorf("desktop: SCShareableContent: %s", describe(nsErr))}
 			return
@@ -432,6 +444,17 @@ func findSCDisplay(id uint32) (objc.ID, error) {
 	case r := <-done:
 		return r.display, r.err
 	case <-time.After(10 * time.Second):
+		mu.Lock()
+		abandoned = true
+		mu.Unlock()
+		// 回调恰好在超时与加锁之间送达：释放它 retain 的显示器。
+		select {
+		case r := <-done:
+			if r.display != 0 {
+				withPool(func() { r.display.Send(sel("release")) })
+			}
+		default:
+		}
 		return 0, errors.New("desktop: SCShareableContent timed out")
 	}
 }
@@ -507,7 +530,6 @@ func (s *macStream) createEncoder(w, h, bitRate int) error {
 func (s *macStream) startCapture(display objc.ID, w, h int) error {
 	var err error
 	withPool(func() {
-		defer display.Send(sel("release"))
 		filter := class("SCContentFilter").Send(sel("alloc")).Send(sel("initWithDisplay:excludingWindows:"), display, class("NSArray").Send(sel("array")))
 		defer filter.Send(sel("release"))
 		cfg := class("SCStreamConfiguration").Send(sel("alloc")).Send(sel("init"))
@@ -528,6 +550,7 @@ func (s *macStream) startCapture(display objc.ID, w, h int) error {
 		byOutput[s.output] = s
 		streamsMu.Unlock()
 		queue := dispatchQueueCreate("com.vuiki.portal.capture\x00", 0)
+		defer dispatchRelease(queue) // addStreamOutput 自己 retain 了队列
 		var nsErr objc.ID
 		ok := objc.Send[bool](s.scStream, sel("addStreamOutput:type:sampleHandlerQueue:error:"), s.output, uintptr(scOutputScreen), queue, unsafe.Pointer(&nsErr))
 		if !ok {
