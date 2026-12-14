@@ -171,9 +171,30 @@ func TestDisconnectedFrameIsFinal(t *testing.T) {
 
 func TestSendWhileOffline(t *testing.T) {
 	_, c := newFake(t)
-	s := &Session{client: c, conn: make(chan *websocket.Conn, 1)}
+	s := &Session{client: c}
 	if err := s.Send(context.Background(), &portalv1.HostFrame{}); err == nil {
 		t.Fatal("离线时 Send 应返回错误")
+	}
+}
+
+// 并发 Send 不能在别的 Send 进行中误报离线。
+func TestConcurrentSend(t *testing.T) {
+	f, s := connect(t)
+	<-f.conns
+	const n = 50
+	errs := make(chan error, n)
+	for range n {
+		go func() {
+			errs <- s.Send(context.Background(), &portalv1.HostFrame{Frame: &portalv1.HostFrame_AllocateNameplate{AllocateNameplate: &portalv1.AllocateNameplate{}}})
+		}()
+	}
+	for range n {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range n {
+		<-f.frames
 	}
 }
 

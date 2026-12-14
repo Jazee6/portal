@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -140,7 +141,9 @@ type Session struct {
 	opts      Options
 
 	events chan Event
-	conn   chan *websocket.Conn // 容量 1：当前连接，断线时为空
+	// conn 是当前连接，断线时为 nil。用读写锁而不是“取出再放回”：并发 Send 不会在别人借走的空档里误报离线。
+	mu   sync.RWMutex
+	conn *websocket.Conn
 }
 
 // maxFrameBytes 是 Host 接受的最大帧。Beacon 限制入站帧为 64 KiB，但转发时会重新编码
@@ -153,7 +156,6 @@ func (c *Client) Connect(ctx context.Context, portalID, hostToken string, opts O
 	s := &Session{
 		client: c, portalID: portalID, hostToken: hostToken, opts: opts,
 		events: make(chan Event, 64),
-		conn:   make(chan *websocket.Conn, 1),
 	}
 	go s.run(ctx)
 	return s
@@ -164,11 +166,10 @@ func (s *Session) Events() <-chan Event { return s.events }
 
 // Send 发送一帧。断线期间返回错误，帧被丢弃。
 func (s *Session) Send(ctx context.Context, f *portalv1.HostFrame) error {
-	var conn *websocket.Conn
-	select {
-	case conn = <-s.conn:
-		s.conn <- conn
-	default:
+	s.mu.RLock()
+	conn := s.conn
+	s.mu.RUnlock()
+	if conn == nil {
 		return errors.New("beacon: offline")
 	}
 	b, err := proto.Marshal(f)
@@ -178,6 +179,12 @@ func (s *Session) Send(ctx context.Context, f *portalv1.HostFrame) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	return conn.Write(ctx, websocket.MessageBinary, b)
+}
+
+func (s *Session) setConn(c *websocket.Conn) {
+	s.mu.Lock()
+	s.conn = c
+	s.mu.Unlock()
 }
 
 func (s *Session) emit(ctx context.Context, e Event) {
@@ -195,10 +202,10 @@ func (s *Session) run(ctx context.Context) {
 		conn, err := s.dial(ctx)
 		if err == nil {
 			lostAt, backoff = time.Time{}, 500*time.Millisecond
-			s.conn <- conn
+			s.setConn(conn)
 			s.emit(ctx, Online{})
 			reason, err := s.serve(ctx, conn)
-			<-s.conn
+			s.setConn(nil)
 			_ = conn.CloseNow()
 			if reason != portalv1.DisconnectReason_DISCONNECT_REASON_UNSPECIFIED {
 				s.emit(ctx, Closed{Reason: reason})
