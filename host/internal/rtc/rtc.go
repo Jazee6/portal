@@ -5,6 +5,7 @@ package rtc
 import (
 	"cmp"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 
@@ -186,10 +187,13 @@ type gccOptions struct {
 type Peer struct {
 	pc      *webrtc.PeerConnection
 	control *webrtc.DataChannel
-	video   *webrtc.RTPSender
-	track   *VideoTrack
-	aux     *VideoTrack
-	audio   *AudioTrack
+	// 各媒体段的 transceiver：answer 拒绝了哪一段，就移除哪一段的轨道（见 HandleSignal）。
+	videoTr, auxTr, audioTr *webrtc.RTPTransceiver
+	video                   *webrtc.RTPSender
+	// track、aux、audio 在 HandleSignal 里被拒绝时置为 nil；写在 mu 内，Video、Aux、Audio 持 mu 读。
+	track *VideoTrack
+	aux   *VideoTrack
+	audio *AudioTrack
 	// av1、h265 表示 answer 中协商出了 AV1、H265（HEVC Main10）。
 	av1, h265 bool
 	h         Handlers
@@ -260,7 +264,7 @@ func NewPeer(api *webrtc.API, servers []webrtc.ICEServer, opts Options, h Handle
 			_ = pc.Close()
 			return nil, err
 		}
-		p.video = t.Sender()
+		p.videoTr, p.video = t, t.Sender()
 		go p.readRTCP()
 		if opts.AuxVideo {
 			p.aux = newAuxTrack(p.track)
@@ -268,6 +272,7 @@ func NewPeer(api *webrtc.API, servers []webrtc.ICEServer, opts Options, h Handle
 				_ = pc.Close()
 				return nil, err
 			}
+			p.auxTr = t
 			go drainRTCP(t.Sender())
 		}
 		if opts.Audio {
@@ -276,6 +281,7 @@ func NewPeer(api *webrtc.API, servers []webrtc.ICEServer, opts Options, h Handle
 				_ = pc.Close()
 				return nil, err
 			}
+			p.audioTr = t
 			go drainRTCP(t.Sender())
 		}
 	}
@@ -405,13 +411,8 @@ func (p *Peer) HandleSignal(m *portalv1.SignalMessage) error {
 			return errors.New("rtc: Controller 只能发送 answer")
 		}
 		answer := webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: v.Description.GetSdp()}
-		// 浏览器协商不出 H.264 时视频段被拒绝；移除视频轨，否则整个连接（含 control）都建不起来。
-		// 用 p.track 判断：视频轨移除之后 p.video 还在，ICE restart 的 answer 不能再移除一次。
-		if p.track != nil && videoRejected(answer) {
-			if err := p.pc.RemoveTrack(p.video); err != nil {
-				return err
-			}
-			p.track = nil
+		if err := p.removeRejected(answer); err != nil {
+			return err
 		}
 		if p.track != nil {
 			p.mu.Lock()
@@ -528,18 +529,65 @@ func (p *Peer) watchBandwidth(e cc.BandwidthEstimator, pacer *burstPacer) {
 	}()
 }
 
-// videoRejected 报告 answer 中的视频段是否被拒绝（端口为 0 或没有可用的编码）。
-func videoRejected(answer webrtc.SessionDescription) bool {
+// removeRejected 移除 answer 拒绝了的轨道。SetRemoteDescription 会给每条还挂着的轨道调用 Bind，
+// 任何一条找不到可用的编码都会让它失败，整个连接（含 control、shell、files）都建不起来。
+// 浏览器协商不出 H.264 / AV1 时拒绝视频段（主轨被拒时辅助轨一并移除），不支持 Opus 或不要声音时拒绝音频段。
+// 用轨道是否为 nil 判断：移除之后 transceiver 还在，ICE restart 的 answer 不能再移除一次。
+func (p *Peer) removeRejected(answer webrtc.SessionDescription) error {
 	parsed, err := answer.Unmarshal()
 	if err != nil {
-		return false
+		return nil // 让 SetRemoteDescription 报错
 	}
-	for _, md := range parsed.MediaDescriptions {
-		if md.MediaName.Media == "video" {
-			return md.MediaName.Port.Value == 0 || len(md.MediaName.Formats) == 0
+	// rejected 报告 tr 对应的媒体段（按 mid 找）是否被拒绝：端口为 0、找不到这一段，或 rtpmap 里没有 codecs 中的任何一种。
+	rejected := func(tr *webrtc.RTPTransceiver, codecs ...string) bool {
+		if tr == nil {
+			return true
+		}
+		for _, md := range parsed.MediaDescriptions {
+			if mid, _ := md.Attribute("mid"); mid != tr.Mid() {
+				continue
+			}
+			if md.MediaName.Port.Value == 0 {
+				return true
+			}
+			for _, a := range md.Attributes {
+				if a.Key != "rtpmap" {
+					continue
+				}
+				_, enc, ok := strings.Cut(a.Value, " ")
+				if codec, _, _ := strings.Cut(enc, "/"); ok && slices.ContainsFunc(codecs, func(c string) bool { return strings.EqualFold(c, codec) }) {
+					return false
+				}
+			}
+			return true
+		}
+		return true
+	}
+	videoOff := p.track != nil && rejected(p.videoTr, "H264", "AV1")
+	auxOff := p.aux != nil && (videoOff || p.track == nil || rejected(p.auxTr, "H264", "AV1"))
+	audioOff := p.audio != nil && rejected(p.audioTr, "opus")
+	for _, r := range []struct {
+		off bool
+		tr  *webrtc.RTPTransceiver
+	}{{videoOff, p.videoTr}, {auxOff, p.auxTr}, {audioOff, p.audioTr}} {
+		if r.off {
+			if err := p.pc.RemoveTrack(r.tr.Sender()); err != nil {
+				return err
+			}
 		}
 	}
-	return true
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if videoOff {
+		p.track = nil
+	}
+	if auxOff {
+		p.aux = nil
+	}
+	if audioOff {
+		p.audio = nil
+	}
+	return nil
 }
 
 // videoHasCodec 报告 answer 的视频段是否协商出了某种编码（rtpmap 中的名称，不区分大小写）。
@@ -567,14 +615,26 @@ func videoHasCodec(answer webrtc.SessionDescription, name string) bool {
 	return false
 }
 
-// Video 返回视频轨；没有视频段（Options.Video 为 false），或对端不支持 H.264 时返回 nil。
-func (p *Peer) Video() *VideoTrack { return p.track }
+// Video 返回视频轨；没有视频段（Options.Video 为 false），或对端不支持 H.264 / AV1 时返回 nil。
+func (p *Peer) Video() *VideoTrack {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.track
+}
 
-// Aux 返回色度辅助轨；没有带辅助视频段（Options.AuxVideo）时为 nil。
-func (p *Peer) Aux() *VideoTrack { return p.aux }
+// Aux 返回色度辅助轨；没有带辅助视频段（Options.AuxVideo），或这一段被拒绝时为 nil。
+func (p *Peer) Aux() *VideoTrack {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.aux
+}
 
-// Audio 返回音频轨；没有带音频段（Options.Audio）时为 nil。
-func (p *Peer) Audio() *AudioTrack { return p.audio }
+// Audio 返回音频轨；没有带音频段（Options.Audio），或这一段被拒绝时为 nil。
+func (p *Peer) Audio() *AudioTrack {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.audio
+}
 
 // AV1 报告 answer 中是否协商出了 AV1（收到 answer 之前为 false）。
 func (p *Peer) AV1() bool {

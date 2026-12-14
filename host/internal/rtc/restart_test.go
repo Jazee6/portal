@@ -140,6 +140,26 @@ func TestSetICEServersNoRestart(t *testing.T) {
 	}
 }
 
+// 浏览器拒绝了所有视频段与音频段（没有共同的编码）时，辅助轨与音频轨也要移除，连接（含 DataChannel）照常建立。
+func TestAllMediaRejected(t *testing.T) {
+	hostSE, ctrlSE := vnetPair(t)
+	ctrl := browser(t, ctrlSE, []webrtc.RTPCodecParameters{{
+		RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000},
+		PayloadType:        96,
+	}})
+	peer := startPair(t, ctrl, Options{Video: true, AuxVideo: true, Audio: true, settings: hostSE}, Handlers{})
+	waitConnected(t, peer)
+	if peer.Video() != nil || peer.Aux() != nil || peer.Audio() != nil {
+		t.Fatalf("被拒绝的轨道应为 nil：video=%v aux=%v audio=%v", peer.Video() != nil, peer.Aux() != nil, peer.Audio() != nil)
+	}
+	// ICE restart 的 answer 不能再移除一次。
+	before := iceUfrag(peer.pc.CurrentLocalDescription().SDP)
+	if err := peer.SetICEServers(nil, true); err != nil {
+		t.Fatal(err)
+	}
+	waitRestarted(t, peer, before)
+}
+
 // 浏览器拒绝了视频段（没有共同的编码）时，restart 的 answer 不能再移除一次视频轨。
 func TestSetICEServersRestartVideoRejected(t *testing.T) {
 	hostSE, ctrlSE := vnetPair(t)
