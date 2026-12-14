@@ -838,7 +838,20 @@ func (h *Hub) retarget(id string, st *stream) {
 	if st.rate.target > 0 {
 		rate = min(st.rate.target, limit)
 	}
-	fps := frameRate(rate, h.fpsCap(st), ew, eh, h.settings.KeepResolution)
+	fpsCap, keep := h.fpsCap(st), h.settings.KeepResolution
+	fps, wait := st.rate.pickFPS(now, rate, func(b int) int { return frameRate(b, fpsCap, ew, eh, keep) })
+	if wait > 0 && !st.rate.fpsTimer {
+		// 估计不再变化时没有新的回调，到时间再检查一次。
+		st.rate.fpsTimer = true
+		time.AfterFunc(wait, func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			st.rate.fpsTimer = false
+			if h.streams[id] == st {
+				h.retarget(id, st)
+			}
+		})
+	}
 	if rateLog != nil {
 		r := &st.rate
 		rateLog.Printf("display=%s est=%d target=%d sent=%d rate=%d fps=%d quality=%v low=%v probing=%v", id, est, r.target, r.sentRate, rate, fps, h.encodeQuality(st), r.low, r.probing)

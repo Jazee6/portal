@@ -49,8 +49,14 @@ func TestHubRateFollowsLead(t *testing.T) {
 	}
 	h.sending("1", clearBitRate)
 	h.SetEstimate(a, 50_000_000)
+	if r, fps := streamRate(s); r != clearBitRate || fps != 30 {
+		t.Fatalf("没有截到档位上限，或帧率没有等一会儿再升：%d、%d", r, fps)
+	}
+	defer func(d time.Duration) { fpsUpAfter = d }(fpsUpAfter)
+	fpsUpAfter = 0
+	h.SetEstimate(a, 50_000_000)
 	if r, fps := streamRate(s); r != clearBitRate || fps != maxFPS {
-		t.Fatalf("没有截到档位上限：%d、%d", r, fps)
+		t.Fatalf("帧率没有升回：%d、%d", r, fps)
 	}
 	h.sending("1", clearBitRate)
 	h.SetEstimate(a, 100_000)
@@ -241,6 +247,42 @@ func TestHubRateRecoversAfterRefine(t *testing.T) {
 func (h *Hub) testStreamLocked(id string) *stream { return h.streams[id] }
 
 // 高帧率按编码尺寸的宏块速率封顶：2560×1600 及以下到 120，4K、带鱼屏仍为 60。
+// 帧率滞回：降时立即按门槛；升时码率要高出门槛 15% 并持续 fpsUpAfter；新打开的 Stream 直接按门槛。
+func TestPickFPSHysteresis(t *testing.T) {
+	f := func(b int) int { return frameRate(b, maxFPS, 1920, 1080, false) }
+	t0 := time.Now()
+	r := rateState{fps: maxFPS}
+	pick := func(at time.Duration, rate int) (int, time.Duration) {
+		fps, wait := r.pickFPS(t0.Add(at), rate, f)
+		r.fps = fps
+		return fps, wait
+	}
+	if fps, _ := pick(0, 1_900_000); fps != 30 {
+		t.Fatalf("低于门槛应立即降到 30，得到 %d", fps)
+	}
+	// 刚过门槛（不到 15%）：不升。
+	if fps, wait := pick(time.Second, 2_100_000); fps != 30 || wait != 0 {
+		t.Fatalf("刚过门槛时 %d、%v", fps, wait)
+	}
+	// 高出 15%：要持续 fpsUpAfter。
+	if fps, wait := pick(2*time.Second, 2_400_000); fps != 30 || wait != fpsUpAfter {
+		t.Fatalf("高出门槛时应等待：%d、%v", fps, wait)
+	}
+	// 中途回落：重新计时。
+	pick(3*time.Second, 2_100_000)
+	if fps, wait := pick(4*time.Second, 2_400_000); fps != 30 || wait != fpsUpAfter {
+		t.Fatalf("回落后应重新计时：%d、%v", fps, wait)
+	}
+	if fps, _ := pick(4*time.Second+fpsUpAfter, 2_400_000); fps != maxFPS {
+		t.Fatalf("持续够久应升到 %d，得到 %d", maxFPS, fps)
+	}
+	// 新打开的 Stream 不等。
+	r = rateState{fps: 15, fresh: true}
+	if fps, _ := r.pickFPS(t0, 2_000_000, f); fps != maxFPS {
+		t.Fatalf("新打开时应直接按门槛，得到 %d", fps)
+	}
+}
+
 func TestFPSCap(t *testing.T) {
 	for _, c := range []struct {
 		high bool

@@ -28,7 +28,13 @@ var (
 	probeAfter = 10 * time.Second
 	// probeRecheck：还在发送（如静止补清）时，过这么久再查一次是否静止了（静止时没有新的估计回调）。
 	probeRecheck = 2 * time.Second
+	// fpsUpAfter：帧率要升一档时，码率持续高出门槛 fpsUpMargin 这么久才升（降时立即按门槛）。
+	// 估计在门槛附近来回时帧率不会跟着来回切，每次切都要改编码器帧率。
+	fpsUpAfter = 3 * time.Second
 )
+
+// fpsUpMargin 是升帧率时码率要高出门槛的比例（百分比）。
+const fpsUpMargin = 15
 
 // frameRate 返回编码尺寸 w×h、码率 bitRate 下的帧率：码率低时少出帧，每帧更清楚。limit 是帧率上限（见 fpsCap）。
 // 高帧率要求码率不低于 highRateMin（见 highRate），再往下先降到 60，再按原来的规则降到 30、15；
@@ -89,6 +95,9 @@ type rateState struct {
 	probing bool
 	// probeTimer：已安排到时再检查 probe。
 	probeTimer bool
+	// fpsUpSince 是可以升帧率的条件开始成立的时间（见 pickFPS）；fpsTimer：已安排到时再检查。
+	fpsUpSince time.Time
+	fpsTimer   bool
 
 	// 自动档
 	low bool
@@ -143,6 +152,30 @@ func (r *rateState) follow(now time.Time, est int) {
 		r.dropAt, r.probing = now, false
 	}
 	r.target = t
+}
+
+// pickFPS 按码率 rate 选帧率，f 是不带滞回的规则（frameRate）。降帧率立即生效；升帧率要码率高出门槛 fpsUpMargin
+// 并持续 fpsUpAfter，否则保持当前帧率。新打开的 Stream（fresh）直接用 f 的结果。
+// 返回帧率，以及还要等多久再检查（0 表示不用）。
+func (r *rateState) pickFPS(now time.Time, rate int, f func(int) int) (int, time.Duration) {
+	want := f(rate)
+	if r.fresh || r.fps == 0 || want <= r.fps {
+		r.fpsUpSince = time.Time{}
+		return want, 0
+	}
+	up := f(rate * 100 / (100 + fpsUpMargin))
+	if up <= r.fps {
+		r.fpsUpSince = time.Time{}
+		return r.fps, 0
+	}
+	if r.fpsUpSince.IsZero() {
+		r.fpsUpSince = now
+	}
+	if wait := fpsUpAfter - now.Sub(r.fpsUpSince); wait > 0 {
+		return r.fps, wait
+	}
+	r.fpsUpSince = time.Time{}
+	return up, 0
 }
 
 // probe 处理拥塞过后画面一直静止的情况：没有流量，GCC 测不出带宽已经恢复（估计最多涨到实际发送的 1.5 倍），
