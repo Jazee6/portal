@@ -770,20 +770,31 @@ func (e *mfEncoder) feedLocked() {
 	e.need = max(e.need-1, 0)
 }
 
+// mftOutputDataBufferIncomplete 是 MFT_OUTPUT_DATA_BUFFER_INCOMPLETE：这次之后还有输出，要再调用 ProcessOutput。
+const mftOutputDataBufferIncomplete = 0x01000000
+
 // outputLocked 取出一个编码结果，返回是否可能还有更多。
 func (e *mfEncoder) outputLocked() bool {
+	more, _ := e.processOutputLocked()
+	return more
+}
+
+// processOutputLocked 调用一次 ProcessOutput。more：同步编码器可能还有输出；again：这次的输出还没取到
+// （输出类型变了已重新协商，或者 MFT 标记了 INCOMPLETE），异步编码器不会为它再发 METransformHaveOutput，要立即再取。
+func (e *mfEncoder) processOutputLocked() (more, again bool) {
 	var s com
 	if !e.provides {
 		var err error
 		if s, err = emptySample(e.outSize); err != nil {
 			e.errLocked(err)
-			return false
+			return false, false
 		}
 	}
 	db := mftOutputDataBuffer{Sample: s}
 	var status uint32
 	r := vcall(e.mft, mftProcessOutput, 0, 1, uintptr(unsafe.Pointer(&db)), uintptr(unsafe.Pointer(&status)))
 	db.Events.release()
+	incomplete := db.Status&mftOutputDataBufferIncomplete != 0
 	switch {
 	case uint32(r) == mfETransformStreamChange:
 		s.release()
@@ -792,22 +803,27 @@ func (e *mfEncoder) outputLocked() bool {
 			vcall(e.mft, mftSetOutputType, 0, uintptr(t), 0)
 			t.release()
 		}
+		// 新的输出类型可能要更大的输出缓冲。
+		var si mftOutputStreamInfo
+		if check("GetOutputStreamInfo", vcall(e.mft, mftGetOutputStreamInfo, 0, uintptr(unsafe.Pointer(&si)))) == nil {
+			e.outSize = max(si.Size, uint32(e.w*e.h*3/2))
+		}
 		e.seqHeader = nil
-		return true
+		return true, true
 	case uint32(r) == mfETransformNeedMoreInput:
 		s.release()
-		return false
+		return false, false
 	case int32(r) < 0:
 		if db.Sample != s {
 			db.Sample.release()
 		}
 		s.release()
 		e.errLocked(&hrError{"ProcessOutput", uint32(r)})
-		return false
+		return false, false
 	}
 	// 自带样本的编码器可以返回成功但不给样本（MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE，如码控丢帧）。
 	if db.Sample == 0 {
-		return false
+		return incomplete, incomplete
 	}
 	data := sampleBytes(db.Sample)
 	// MFSampleExtension_CleanPoint 标记关键帧；不是所有编码器都设置。
@@ -821,8 +837,11 @@ func (e *mfEncoder) outputLocked() bool {
 		e.errRun = 0
 		e.emitLocked(Sample{Data: data, Keyframe: clean != 0, Captured: captured, Submitted: submitted, Fed: fed, Encoded: time.Now()})
 	}
-	return true
+	return true, incomplete
 }
+
+// maxOutputRetries 是一个 METransformHaveOutput 最多连续调用 ProcessOutput 的次数（见 processOutputLocked 的 again）。
+const maxOutputRetries = 4
 
 // errLocked 记下错误。零拷贝路径上连续出错 zeroCopyFailAfter 次时先标记 gpuFailed（由采集改走系统内存重建）；
 // 系统内存路径上 AV1 编码器连续出错 av1FailAfter 次时调用一次 fail，由 Hub 改用 H.264。
@@ -972,7 +991,11 @@ func (e *mfEncoder) eventLoop() {
 			e.need++
 			e.feedLocked()
 		case meTransformHaveOutput:
-			e.outputLocked()
+			for range maxOutputRetries {
+				if _, again := e.processOutputLocked(); !again {
+					break
+				}
+			}
 		}
 		e.unlock()
 	}
