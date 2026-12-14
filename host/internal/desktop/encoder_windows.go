@@ -994,16 +994,31 @@ func (e *mfEncoder) Close() {
 		return
 	}
 	e.closed = true
-	e.mu.Unlock()
 	if e.soft != nil {
+		e.mu.Unlock()
 		e.soft.close()
 		return
 	}
-	// 关闭 MFT 让阻塞的 GetEvent 返回。
-	vcall(e.info.act, 34)
+	// 持锁停止并关闭 MFT：eventLoop 拿到锁后先看 closed，不会与这里并发调用 ProcessInput / ProcessOutput。
+	// 关闭让阻塞的 GetEvent 返回；先 flush 并结束流，有的硬件 MFT 只靠 ShutdownObject 不会唤醒 GetEvent。
+	if e.mft != 0 {
+		_ = check("Flush", vcall(e.mft, mftProcessMessage, mftMessageCommandFlush, 0))
+		_ = check("EndStreaming", vcall(e.mft, mftProcessMessage, mftMessageNotifyEndStreaming, 0))
+	}
+	vcall(e.info.act, 34) // IMFActivate::ShutdownObject
+	e.mu.Unlock()
 	select {
 	case <-e.done:
 	case <-time.After(encoderShutdownWait):
+		// eventLoop 还卡在 GetEvent 里，这时释放 events 与 MFT 就是释放后使用：等它退出后再释放，一直不退就留着。
+		// 调用方随后释放的纹理与设备只是减引用，MFT 自己还拿着引用。
+		go func() {
+			<-e.done
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			e.release()
+		}()
+		return
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
