@@ -225,7 +225,11 @@ type mfEncoder struct {
 	start time.Time
 	done  chan struct{}
 
-	mu         sync.Mutex
+	mu sync.Mutex
+	// outq 是持 mu 时产生、还没交给 out 的输出；unlock 在放开 mu 之后按顺序交出（out 会进 Hub 的锁、同步写网络），
+	// outMu 保证不同线程交出的顺序与产生的顺序一致。
+	outq       []Sample
+	outMu      sync.Mutex
 	seqHeader  []byte
 	need       int
 	pending    com
@@ -326,7 +330,7 @@ func newSoftMF(w, h int, rc rateConfig, out func(Sample)) (*mfEncoder, error) {
 // encodeSoft 用 OpenH264 编码一帧 NV12（紧密排列）。编码器为守住码率跳过的帧没有输出，与 MFT 丢帧一样。
 func (e *mfEncoder) encodeSoft(frame []byte, key bool, captured time.Time) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.unlock()
 	if e.closed {
 		return
 	}
@@ -351,7 +355,23 @@ func (e *mfEncoder) encodeSoft(frame []byte, key bool, captured time.Time) {
 	e.errRun = 0
 	e.outputs++
 	smp.Captured, smp.Submitted = captured, submitted
-	e.out(smp)
+	e.outq = append(e.outq, smp)
+}
+
+// unlock 放开 mu，再把期间产生的输出交给 out。
+func (e *mfEncoder) unlock() {
+	q := e.outq
+	e.outq = nil
+	if len(q) == 0 {
+		e.mu.Unlock()
+		return
+	}
+	e.outMu.Lock()
+	e.mu.Unlock()
+	defer e.outMu.Unlock()
+	for _, smp := range q {
+		e.out(smp)
+	}
 }
 
 // rateConfig 是打开编码器时的码率设置。
@@ -703,7 +723,7 @@ func (e *mfEncoder) GPUFailed() bool {
 
 func (e *mfEncoder) submit(s com, key bool, captured time.Time) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	defer e.unlock()
 	if e.closed {
 		s.release()
 		return
@@ -876,7 +896,7 @@ func (e *mfEncoder) emitH265Locked(smp Sample) {
 		data = append(slices.Clone(e.seqHeader), data...)
 	}
 	smp.Data, smp.Keyframe = data, key
-	e.out(smp)
+	e.outq = append(e.outq, smp)
 }
 
 // emitAV1Locked 输出 AV1：每个关键帧前都带 sequence header。码流里带了就记下来，没带时补上（来自码流或输出类型的序列头）。
@@ -893,7 +913,7 @@ func (e *mfEncoder) emitAV1Locked(smp Sample) {
 		data = append(slices.Clone(e.seqHeader), data...)
 	}
 	smp.Data, smp.Keyframe = data, key
-	e.out(smp)
+	e.outq = append(e.outq, smp)
 }
 
 // emitH264Locked 输出 Annex B：关键帧前缺少 SPS / PPS 时，从输出类型的序列头补上。
@@ -908,7 +928,7 @@ func (e *mfEncoder) emitH264Locked(smp Sample) {
 		data = append(slices.Clone(e.seqHeader), data...)
 	}
 	smp.Data, smp.Keyframe = data, key
-	e.out(smp)
+	e.outq = append(e.outq, smp)
 }
 
 func (e *mfEncoder) sequenceHeader() []byte {
@@ -954,7 +974,7 @@ func (e *mfEncoder) eventLoop() {
 		case meTransformHaveOutput:
 			e.outputLocked()
 		}
-		e.mu.Unlock()
+		e.unlock()
 	}
 }
 
