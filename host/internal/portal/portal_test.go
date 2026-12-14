@@ -802,3 +802,21 @@ func TestJoinCodeReusedNameplate(t *testing.T) {
 		t.Fatalf("Join：%v", failed)
 	}
 }
+
+func TestRejectsInvalidControllerID(t *testing.T) {
+	for id, want := range map[string]bool{
+		"c0123456789ab": true, "A_b-9": true,
+		"": false, "host": false, "x|host": false, "host|x": false, "é": false, strings.Repeat("a", 65): false,
+	} {
+		if got := validControllerID(id); got != want {
+			t.Errorf("validControllerID(%q) = %v", id, got)
+		}
+	}
+	h := start(t, nil)
+	h.hub.events <- &portalv1.BeaconFrame{Frame: &portalv1.BeaconFrame_ControllerJoined{ControllerJoined: &portalv1.ControllerJoined{ControllerId: "host"}}}
+	done := make(chan int)
+	h.p.post(func() { done <- len(h.p.controllers) })
+	if n := <-done; n != 0 {
+		t.Fatalf("接受了非法 controllerId，共 %d 个 Controller", n)
+	}
+}

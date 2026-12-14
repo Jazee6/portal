@@ -424,7 +424,26 @@ func (p *Portal) onRoster(list []*portalv1.ControllerJoined) {
 	p.publish(nil)
 }
 
+// validControllerID：controllerId 进入 AAD（"portal/v1|kind|from|to"），含 "|" 或等于 "host" 会让两个方向的 AAD 相同，
+// 被 Beacon 拿来把 Hello 反射成 HelloReply。Beacon 分配 13 位 base32，这里放宽到 [A-Za-z0-9_-]{1,64}。
+func validControllerID(id string) bool {
+	if id == "" || len(id) > 64 || id == crypto.HostID {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (p *Portal) onJoined(j *portalv1.ControllerJoined) {
+	if !validControllerID(j.GetControllerId()) {
+		return
+	}
 	if c, ok := p.controllers[j.GetControllerId()]; ok {
 		c.wsOnline = true
 		return
