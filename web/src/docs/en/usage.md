@@ -79,7 +79,7 @@ On macOS and Windows, everyone watching the desktop (View included) also hears t
 
 ## Input method
 
-With a physical keyboard, Portal uses the Host's input method by default: keys go to the Host as they are, and the candidate window appears next to the text field on the Host. Switch this device's input method to English, and use the Host's own shortcut to switch input sources. To compose text on this device instead, choose "Use this device's input method" in the keyboard menu on the toolbar; the composed text is sent to the Host. Touch screens always use this device's input method.
+With a physical keyboard, Portal uses the Host's input method by default: keys go to the Host as they are, and the candidate window appears next to the text field on the Host. Switch this device's input method to English, and use the Host's own shortcut to switch input sources. To compose text on this device instead, choose "Use this device's input method" in the shortcuts menu on the toolbar (the keyboard menu when the Host is a Mac); the composed text is sent to the Host. Touch screens always use this device's input method.
 
 ## macOS
 
