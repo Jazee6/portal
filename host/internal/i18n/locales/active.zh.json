@@ -67,6 +67,7 @@
   "closed.replaced": "同一个 Portal 已被另一个进程接管。",
   "closed.hostLost": "与 Beacon 断开过久，Portal 已关闭。",
   "closed.other": "Portal 已关闭：{{.Reason}}",
+  "err.args": "不认识的参数 {{.Arg}}：portal 不接受位置参数，选项要以 -- 开头",
   "err.access": "--access 只能是 view 或 full",
   "err.lang": "--lang 只能是 zh 或 en",
   "err.accessViewNoDesktop": "--access view 只能观看桌面，而 Desktop 不可用。",

@@ -57,8 +57,13 @@ func langFromArgs(args []string) string {
 	return ""
 }
 
-func parseFlags() (*options, error) {
-	if l := langFromArgs(os.Args[1:]); i18n.Valid(l) {
+// usageError 是 flag 解析之后的校验错误：flag 包不会替它打印，由 run 打印。
+type usageError struct{ msg string }
+
+func (e *usageError) Error() string { return e.msg }
+
+func parseFlags(args []string) (*options, error) {
+	if l := langFromArgs(args); i18n.Valid(l) {
 		i18n.Set(l)
 	}
 	o := &options{}
@@ -81,14 +86,18 @@ func parseFlags() (*options, error) {
 		_, _ = fmt.Fprintln(fs.Output(), i18n.T("usage"))
 		fs.PrintDefaults()
 	}
-	if err := fs.Parse(os.Args[1:]); err != nil {
+	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
+	// flag 在第一个非 flag 参数处停止解析：不拒绝的话 `portal ./dir --root ./dir` 会静默丢掉后面的 --root、--approve 等。
+	if fs.NArg() > 0 {
+		return nil, &usageError{i18n.T("err.args", "Arg", fs.Arg(0))}
+	}
 	if o.lang != "" && !i18n.Valid(o.lang) {
-		return nil, errors.New(i18n.T("err.lang"))
+		return nil, &usageError{i18n.T("err.lang")}
 	}
 	if o.access != "full" && o.access != "view" {
-		return nil, errors.New(i18n.T("err.access"))
+		return nil, &usageError{i18n.T("err.access")}
 	}
 	return o, nil
 }
@@ -157,9 +166,13 @@ func fail(err error) int {
 }
 
 func run() int {
-	o, err := parseFlags()
+	o, err := parseFlags(os.Args[1:])
 	if errors.Is(err, flag.ErrHelp) {
 		return 0
+	}
+	var ue *usageError
+	if errors.As(err, &ue) {
+		_, _ = fmt.Fprintln(os.Stderr, "portal:", err)
 	}
 	if err != nil {
 		return 2

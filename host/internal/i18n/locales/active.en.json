@@ -67,6 +67,7 @@
   "closed.replaced": "This Portal was taken over by another process with the same credentials.",
   "closed.hostLost": "Disconnected from Beacon for too long. The Portal was closed.",
   "closed.other": "Portal closed: {{.Reason}}",
+  "err.args": "unexpected argument {{.Arg}}: portal takes no positional arguments, and options start with --",
   "err.access": "--access must be view or full",
   "err.lang": "--lang must be zh or en",
   "err.accessViewNoDesktop": "--access view only allows watching the desktop, but Desktop is unavailable.",
