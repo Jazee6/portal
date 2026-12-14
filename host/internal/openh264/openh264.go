@@ -120,7 +120,7 @@ func Load(ctx context.Context) (*Lib, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
-	path, err := ensure(ctx, http.DefaultClient, baseURL, dir, b)
+	path, err := ensure(ctx, httpClient, baseURL, dir, b)
 	if err != nil {
 		return nil, err
 	}
@@ -132,19 +132,33 @@ func Load(ctx context.Context) (*Lib, error) {
 	return l, nil
 }
 
+// httpClient 下载时不接受降级到非 HTTPS 的重定向（内容另有哈希校验，这里只是不给中间人插话的机会）。
+var httpClient = &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("openh264: redirect to %s", req.URL.Scheme)
+	}
+	if len(via) >= 10 {
+		return errors.New("openh264: too many redirects")
+	}
+	return nil
+}}
+
 // ensure 返回 dir 下校验过的库，没有或校验不过时从 base 下载。
+//
+// 校验与加载之间文件可能被换掉，所以 dir 必须只有当前用户能写：不是符号链接、属于当前用户、权限 0700。
 func ensure(ctx context.Context, client *http.Client, base, dir string, b binary) (string, error) {
+	if err := prepareDir(dir); err != nil {
+		return "", err
+	}
 	path := filepath.Join(dir, b.name)
-	if data, err := os.ReadFile(path); err == nil && sum(data) == b.lib {
+	if data, err := readLib(path); err == nil && sum(data) == b.lib {
 		return path, nil
 	}
 	data, err := fetch(ctx, client, base+b.name+".bz2", b)
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
+	// 新建的临时文件权限为 0600。
 	tmp, err := os.CreateTemp(dir, ".openh264-*")
 	if err != nil {
 		return "", err
@@ -157,13 +171,48 @@ func ensure(ctx context.Context, client *http.Client, base, dir string, b binary
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
-	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
-		return "", err
-	}
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return "", err
 	}
 	return path, nil
+}
+
+// prepareDir 创建缓存目录并确认只有当前用户能写（旧版本以 0755 创建，这里收紧）。
+func prepareDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("openh264: cache %s is not a directory", dir)
+	}
+	if err := checkOwner(fi); err != nil {
+		return fmt.Errorf("openh264: cache %s: %w", dir, err)
+	}
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700 {
+		return os.Chmod(dir, 0o700)
+	}
+	return nil
+}
+
+// readLib 读取缓存的库：只接受不超过 maxLib 的普通文件（符号链接、FIFO 等一律当作没有缓存）。
+func readLib(path string) ([]byte, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > maxLib {
+		return nil, errors.New("openh264: cached library is not a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(io.LimitReader(f, maxLib+1))
 }
 
 // fetch 下载压缩包，校验后解压并校验解压结果。
