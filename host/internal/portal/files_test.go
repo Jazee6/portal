@@ -146,9 +146,9 @@ func TestFiles(t *testing.T) {
 		up.send(data[i:min(i+16<<10, len(data))])
 	}
 	sum := sha256.Sum256(data)
-	e := fsc.fsDo(&portalv1.FsRequest{Request: &portalv1.FsRequest_UploadCommit{UploadCommit: &portalv1.UploadCommit{TransferId: o.GetTransferId(), Sha256: sum[:]}}}, nil).GetEntry()
-	if e.GetSize() != uint64(len(data)) {
-		t.Fatalf("commit：%v", e)
+	cr := fsc.fsDo(&portalv1.FsRequest{Request: &portalv1.FsRequest_UploadCommit{UploadCommit: &portalv1.UploadCommit{TransferId: o.GetTransferId(), Sha256: sum[:]}}}, nil)
+	if cr.GetEntry().GetSize() != uint64(len(data)) {
+		t.Fatalf("commit：%v", cr)
 	}
 	up.waitClosed("上传完成后")
 	if b, _ := os.ReadFile(filepath.Join(dir, "docs/up.bin")); !bytes.Equal(b, data) {

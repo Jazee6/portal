@@ -487,6 +487,19 @@ func TestUpload(t *testing.T) {
 		t.Fatalf("覆盖：%v", e)
 	}
 
+	// commit 先于数据通道接入到达：等通道接入、写够之后再校验。
+	o6 := c.do(uploadOpen("/late.bin", 4, false, "")).GetUploadOpened()
+	id6 := c.send(commit(o6.GetTransferId(), []byte("late")))
+	time.Sleep(50 * time.Millisecond)
+	f6, err := s.AttachFile("ctrl", o6.GetTransferId(), newSink(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f6.Write([]byte("late"))
+	if r := c.wait(id6); r.GetEntry().GetSize() != 4 {
+		t.Fatalf("通道晚于 commit 接入：%v", r)
+	}
+
 	// 校验失败：删除 .portal-part，传输作废。
 	o4 := c.do(uploadOpen("/bad.bin", 3, false, "")).GetUploadOpened()
 	f4, _ := s.AttachFile("ctrl", o4.GetTransferId(), newSink(), 0)

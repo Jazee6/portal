@@ -47,7 +47,9 @@ type upload struct {
 	h         hash.Hash
 	written   uint64
 	att       *channel
-	notify    *Conn
+	// attached 表示本次打开（或续传）之后接入过通道：之后 att 为 nil 才是通道断开。
+	attached bool
+	notify   *Conn
 	// changed 在 written、att 或 state 变化时关闭并换新。
 	changed chan struct{}
 }
@@ -183,7 +185,7 @@ func (s *Service) uploadResume(c *Conn, id string, req *portalv1.UploadOpen) (*p
 		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_NOT_FOUND, "transfer %s", id)
 	}
 	old := u.att
-	u.att = nil
+	u.att, u.attached = nil, false
 	// 原有通道上可能有写到一半的数据：截断到已确认写入的位置。
 	err = u.f.Truncate(int64(u.written))
 	if err == nil {
@@ -211,7 +213,7 @@ func (u *upload) attach(s *Service, controllerID string, sink Sink) (*File, erro
 		ch.close()
 		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_ALREADY_EXISTS, "transfer %s already has a channel", u.id)
 	}
-	u.att = ch
+	u.att, u.attached = ch, true
 	u.broadcast()
 	u.mu.Unlock()
 	return &File{ch: ch, write: func(b []byte) { u.write(ch, b) }}, nil
@@ -305,6 +307,7 @@ func (s *Service) uploadCommit(req *portalv1.UploadCommit) (*portalv1.FileEntry,
 }
 
 // waitComplete 等待写入达到 size。调用与返回时都持有 u.mu。
+// 数据通道可能比 commit 晚接入（两条通道各自打开），还没接入过时照常等待。
 func (u *upload) waitComplete(timeout time.Duration, done <-chan struct{}) error {
 	for {
 		switch {
@@ -312,7 +315,7 @@ func (u *upload) waitComplete(timeout time.Duration, done <-chan struct{}) error
 			return errorf(portalv1.ErrorCode_ERROR_CODE_CANCELLED, "transfer %s ended", u.id)
 		case u.written == u.size:
 			return nil
-		case u.att == nil:
+		case u.att == nil && u.attached:
 			return errorf(portalv1.ErrorCode_ERROR_CODE_CANCELLED, "channel closed after %d of %d bytes", u.written, u.size)
 		}
 		changed, written := u.changed, u.written
