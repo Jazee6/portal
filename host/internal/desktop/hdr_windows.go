@@ -5,6 +5,7 @@ package desktop
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"sync"
 	"syscall"
@@ -96,7 +97,7 @@ type bufferDesc struct {
 }
 
 type subresourceData struct {
-	SysMem                  uintptr
+	SysMem                  unsafe.Pointer // Go 的内存：用指针类型，GC 才知道它被引用
 	SysMemPitch, SlicePitch uint32
 }
 
@@ -292,8 +293,10 @@ func (c *capture) setupHDR(display string) error {
 	}
 	params := c.shaderParams()
 	bd := bufferDesc{ByteWidth: uint32(unsafe.Sizeof(params)), Usage: d3d11UsageDefault, BindFlags: d3d11BindConstantBuffer}
-	init := subresourceData{SysMem: uintptr(unsafe.Pointer(&params))}
-	return check("CreateBuffer", vcall(c.dev, devCreateBuffer, uintptr(unsafe.Pointer(&bd)), uintptr(unsafe.Pointer(&init)), uintptr(unsafe.Pointer(&h.cbuf))))
+	init := subresourceData{SysMem: unsafe.Pointer(&params)}
+	err = check("CreateBuffer", vcall(c.dev, devCreateBuffer, uintptr(unsafe.Pointer(&bd)), uintptr(unsafe.Pointer(&init)), uintptr(unsafe.Pointer(&h.cbuf))))
+	runtime.KeepAlive(&params)
+	return err
 }
 
 // shaderParams 是着色器的常量：SDR 码流把 SDR 白点映射到 1.0；HDR 码流把它映射到 pqSDRWhite 尼特。
