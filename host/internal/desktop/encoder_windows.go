@@ -239,6 +239,8 @@ type mfEncoder struct {
 	// lastIn 是最近一个输入样本的时间（100 ns，相对 start），严格递增；submitted 按样本时间记下交给编码器的时刻。
 	lastIn    int64
 	submitted map[int64]time.Time
+	// fed 按样本时间记下 ProcessInput 的时刻（见 Sample.Fed）。
+	fed map[int64]time.Time
 }
 
 // errNoEncoder 表示没有能用的编码器。
@@ -661,24 +663,26 @@ func (e *mfEncoder) stampLocked(s com, captured time.Time) {
 		for k := range e.submitted {
 			if k < t-int64(time.Second/100) {
 				delete(e.submitted, k)
+				delete(e.fed, k)
 			}
 		}
 	}
 	e.submitted[t] = now
 }
 
-// timesLocked 由输出样本的时间取回采集与提交时刻。
-func (e *mfEncoder) timesLocked(s com) (captured, submitted time.Time) {
+// timesLocked 由输出样本的时间取回采集、提交与送入编码器的时刻。
+func (e *mfEncoder) timesLocked(s com) (captured, submitted, fed time.Time) {
 	var t int64
 	if check("GetSampleTime", vcall(s, 35, uintptr(unsafe.Pointer(&t)))) != nil {
 		return
 	}
-	submitted = e.submitted[t]
+	submitted, fed = e.submitted[t], e.fed[t]
 	delete(e.submitted, t)
+	delete(e.fed, t)
 	if submitted.IsZero() {
-		return time.Time{}, time.Time{}
+		return time.Time{}, time.Time{}, time.Time{}
 	}
-	return e.start.Add(time.Duration(t) * 100), submitted
+	return e.start.Add(time.Duration(t) * 100), submitted, fed
 }
 
 // Busy 报告异步编码器是否还没取走上一帧（再提交会把它顶掉）。
@@ -725,6 +729,13 @@ func (e *mfEncoder) feedLocked() {
 	}
 	if e.pendingKey {
 		e.setCodec(&codecForceKeyFrame, vtUI4, 1)
+	}
+	var t int64
+	if check("GetSampleTime", vcall(e.pending, 35, uintptr(unsafe.Pointer(&t)))) == nil {
+		if e.fed == nil {
+			e.fed = map[int64]time.Time{}
+		}
+		e.fed[t] = time.Now()
 	}
 	err := check("ProcessInput", vcall(e.mft, mftProcessInput, 0, uintptr(e.pending), 0))
 	e.pending.release()
@@ -775,11 +786,11 @@ func (e *mfEncoder) outputLocked() bool {
 	if check("GetUINT32", vcall(db.Sample, attrGetUINT32, uintptr(unsafe.Pointer(&mfSampleCleanPoint)), uintptr(unsafe.Pointer(&clean)))) != nil {
 		clean = 0
 	}
-	captured, submitted := e.timesLocked(db.Sample)
+	captured, submitted, fed := e.timesLocked(db.Sample)
 	db.Sample.release()
 	if len(data) > 0 {
 		e.errRun = 0
-		e.emitLocked(Sample{Data: data, Keyframe: clean != 0, Captured: captured, Submitted: submitted, Encoded: time.Now()})
+		e.emitLocked(Sample{Data: data, Keyframe: clean != 0, Captured: captured, Submitted: submitted, Fed: fed, Encoded: time.Now()})
 	}
 	return true
 }

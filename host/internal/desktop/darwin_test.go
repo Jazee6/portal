@@ -11,7 +11,7 @@ import (
 )
 
 // TestCaptureDarwin 采集主显示器约 2 秒并写出 Annex B 文件，需要屏幕录制权限：
-// PORTAL_DESKTOP_TEST=/tmp/out.h264 go test -run CaptureDarwin ./internal/desktop
+// PORTAL_DESKTOP_TEST=/tmp/out.h264 go test -run CaptureDarwin -v ./internal/desktop
 // PORTAL_DESKTOP_HDR=1 时按 HDR（HEVC Main10，BT.2020 PQ）采集编码，输出 .h265。
 func TestCaptureDarwin(t *testing.T) {
 	outPath := os.Getenv("PORTAL_DESKTOP_TEST")
@@ -29,6 +29,7 @@ func TestCaptureDarwin(t *testing.T) {
 	t.Logf("displays: %+v", ds)
 	var mu sync.Mutex
 	var data []byte
+	var queue, encode durRing
 	frames, keys := 0, 0
 	codec := CodecH264
 	if os.Getenv("PORTAL_DESKTOP_HDR") != "" {
@@ -41,6 +42,10 @@ func TestCaptureDarwin(t *testing.T) {
 		defer mu.Unlock()
 		data = append(data, smp.Data...)
 		frames++
+		if !smp.Submitted.IsZero() {
+			queue.add(smp.Submitted.Sub(smp.Captured))
+			encode.add(smp.Encoded.Sub(smp.Submitted))
+		}
 		if smp.Keyframe {
 			keys++
 		}
@@ -55,6 +60,8 @@ func TestCaptureDarwin(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	t.Logf("frames=%d keyframes=%d bytes=%d", frames, keys, len(data))
+	// 延迟：画面要有变化才有帧，跑的时候拖动一个窗口或播放视频。
+	t.Logf("queue %+v; encode %+v", queue.percentiles(), encode.percentiles())
 	if frames == 0 || keys < 2 {
 		t.Fatalf("frames=%d keyframes=%d", frames, keys)
 	}
