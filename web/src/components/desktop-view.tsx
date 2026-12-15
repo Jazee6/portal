@@ -681,6 +681,9 @@ function WebCodecsCanvas({
 // 接收路径 B 连通后多久还没画出第一帧就回落到 <video>（Host 打开采集失败时会按 1～10 秒退避重试，所以放宽一些）。
 const FIRST_FRAME_TIMEOUT_MS = 8000;
 
+// 粘贴快捷键的按键最多为等剪贴板发送扣留这么久。
+const PASTE_HOLD_MAX_MS = 8000;
+
 // mediaSize 返回画面元素的固有尺寸：<video> 是解码出的尺寸，canvas（接收路径 B）是最近一帧的尺寸。
 function mediaSize(el: HTMLVideoElement | HTMLCanvasElement): {
   w: number;
@@ -844,6 +847,14 @@ function Surface({
   const cursorRef = useRef<HTMLDivElement>(null);
   // 按下粘贴快捷键后，先把本地剪贴板发给 Host，Host 写入后再转发按键；期间的按键依次排队。
   const held = useRef<{ keys: (() => void)[]; timer: number } | null>(null);
+  // 卸载后不能再补发暂存的按键（Host 上会留下没有 keyup 的 KeyV）。
+  useEffect(
+    () => () => {
+      if (held.current) clearTimeout(held.current.timer);
+      held.current = null;
+    },
+    [],
+  );
   const [mac] = useState(isMac);
   const hostOs = state.phase === "admitted" ? state.hostOs : "";
   // 本地视图的缩放与平移，以及触控板模式下的指针位置（归一化坐标）。直接改 DOM，不触发渲染。
@@ -1394,6 +1405,10 @@ function Surface({
       return;
     }
     clearTimeout(h.timer);
+    // 剪贴板发送卡住时也不能一直扣着之后的按键。
+    h.timer = window.setTimeout(() => {
+      if (held.current === h) releaseHeld();
+    }, PASTE_HOLD_MAX_MS);
     // 本地内容需要同步时先发给 Host（见 localAction）；不需要发送或发送失败（不再是 Driver、超时）时直接转发按键，Host 粘贴它原有的内容。
     void clipFromDataTransfer(e.clipboardData)
       .then((c) => clipboard.onPaste(c))
