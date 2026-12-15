@@ -448,7 +448,8 @@ func TestUploadKeepsExistingPartFile(t *testing.T) {
 	if b, _ := os.ReadFile(mine); string(b) != "keep" {
 		t.Fatalf("已有的 .portal-part 被改动：%q", b)
 	}
-	if fi, _ := os.Stat(victim); fi.Mode().Perm() != 0o600 {
+	// Windows 没有 Unix 权限位（可写文件一律显示 0666），只检查内容。
+	if fi, _ := os.Stat(victim); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("链接目标的权限被改动：%v", fi.Mode().Perm())
 	}
 	if b, _ := os.ReadFile(victim); string(b) != "secret" {
