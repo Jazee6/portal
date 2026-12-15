@@ -367,6 +367,10 @@ func (p *Peer) SetICEServers(servers []webrtc.ICEServer, restart bool) error {
 		p.pendingServers = &servers
 		p.serversRestart = p.serversRestart || restart
 		p.mu.Unlock()
+		// 收集可能刚好在上面读状态之后完成，Complete 回调已经错过了这份配置：再看一次，已完成就自己应用。
+		if p.pc.ICEGatheringState() != webrtc.ICEGatheringStateGathering {
+			p.applyPendingServers()
+		}
 		return nil
 	}
 	p.mu.Unlock()
