@@ -60,6 +60,8 @@ export class FsClient {
   private finishedListeners = new Set<FinishedListener>();
   private usableListeners = new Set<() => void>();
   private usable = false;
+  // 打开着的 file:<id> 通道，断线时一并关闭。
+  private transfers = new Set<RTCDataChannel>();
 
   constructor(readonly client: PortalClient) {
     client.subscribe(() => this.onState());
@@ -90,7 +92,11 @@ export class FsClient {
       s.access === AccessLevel.FULL;
     if (usable === this.usable) return;
     this.usable = usable;
-    if (!usable) this.closeChannel();
+    if (!usable) {
+      this.closeChannel();
+      for (const dc of [...this.transfers]) shut(dc);
+      this.transfers.clear();
+    }
     for (const l of this.usableListeners) l();
   }
 
@@ -98,11 +104,8 @@ export class FsClient {
     const dc = this.dc;
     this.dc = null;
     this.opening = null;
-    try {
-      dc?.close();
-    } catch {
-      // 已关闭。
-    }
+    // 正在打开的 channel() 靠它的 close 事件 reject。
+    if (dc) shut(dc);
     const pending = [...this.pending.values()];
     this.pending.clear();
     for (const p of pending) {
@@ -274,6 +277,10 @@ export class FsClient {
       ? this.client.openChannel(`file:${transferId}`)
       : null;
     if (!dc) throw new RequestError("disconnected");
+    this.transfers.add(dc);
+    dc.addEventListener("close", () => this.transfers.delete(dc), {
+      once: true,
+    });
     await new Promise<void>((resolve, reject) => {
       dc.addEventListener("open", () => resolve(), { once: true });
       dc.addEventListener(
@@ -290,6 +297,18 @@ export class FsClient {
   maxMessageSize(): number {
     return this.client.maxMessageSize();
   }
+}
+
+// shut 关闭通道并保证监听方收到 close 事件：本地 pc.close() 把通道直接置为 closed，
+// 却不派发 close，等着它的传输与请求会一直挂着。
+function shut(dc: RTCDataChannel) {
+  const closed = dc.readyState === "closed";
+  try {
+    dc.close();
+  } catch {
+    // 已关闭。
+  }
+  if (closed) dc.dispatchEvent(new Event("close"));
 }
 
 const stores = new WeakMap<PortalClient, FsClient>();

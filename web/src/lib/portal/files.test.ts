@@ -7,7 +7,7 @@ import {
 import { AccessLevel, ErrorCode } from "@portal/proto/common";
 import { FileKind, FsRequestSchema, FsResponseSchema } from "@portal/proto/fs";
 import { describe, expect, test } from "vitest";
-import type { PortalClient, State } from "./client";
+import { type PortalClient, RequestError, type State } from "./client";
 import { FsClient, pathSegments } from "./files";
 import type { SaveTarget } from "./save";
 import { hashFile, Transfers } from "./transfers";
@@ -103,6 +103,23 @@ function setup() {
 }
 
 describe("FsClient", () => {
+  test("本地 pc.close() 不派发 close：等待中的 fs 通道与 file 通道仍会失败", async () => {
+    const { c, fs } = setup();
+    const channels: FakeChannel[] = [];
+    c.onOpen = (dc) => {
+      dc.open = () => {};
+      channels.push(dc);
+    };
+    const list = fs.list("/");
+    const transfer = fs.openTransfer("t1");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(channels).toHaveLength(2);
+    for (const dc of channels) dc.readyState = "closed";
+    c.setRtc("reconnecting");
+    await expect(list).rejects.toBeInstanceOf(RequestError);
+    await expect(transfer).rejects.toBeInstanceOf(RequestError);
+  });
+
   test("合并分片的目录，分发 id 0 的 TransferFinished", async () => {
     const { c, fs } = setup();
     const finished: string[] = [];
