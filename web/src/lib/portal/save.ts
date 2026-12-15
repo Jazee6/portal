@@ -153,18 +153,22 @@ export function streamTarget(name: string): SaveTarget {
 class StreamTarget implements SaveTarget {
   readonly resumable = false;
   private impl: SaveTarget | null = null;
+  private aborted = false;
 
   constructor(private readonly name: string) {}
 
   async open(offset: number, size: number | null) {
     const sw = await serviceWorker();
+    if (this.aborted) throw new Error("save target aborted");
     if (sw) {
       const t = new SwTarget(sw, this.name);
+      // 先记下：等 Service Worker 注册期间中止时，abort 要能传到它，免得注册完还打开下载。
+      this.impl = t;
       try {
         await t.open(offset, size);
-        this.impl = t;
         return;
-      } catch {
+      } catch (e) {
+        if (this.aborted) throw e;
         // Service Worker 没有应答（正在更新等）：退回 Blob。
         swReady = null;
       }
@@ -174,14 +178,17 @@ class StreamTarget implements SaveTarget {
   }
 
   write(chunk: Uint8Array) {
-    return this.impl?.write(chunk) ?? Promise.resolve();
+    if (!this.impl) return Promise.reject(new Error("save target is not open"));
+    return this.impl.write(chunk);
   }
 
   close() {
-    return this.impl?.close() ?? Promise.resolve();
+    if (!this.impl) return Promise.reject(new Error("save target is not open"));
+    return this.impl.close();
   }
 
   abort() {
+    this.aborted = true;
     return this.impl?.abort() ?? Promise.resolve();
   }
 }
@@ -210,6 +217,8 @@ class SwTarget implements SaveTarget {
   private finished: { resolve: () => void; reject: (e: Error) => void } | null =
     null;
   private startTimer: ReturnType<typeof setTimeout> | undefined;
+  // 等注册确认期间中止时，让 open 立刻失败。
+  private cancelOpen: ((e: Error) => void) | null = null;
 
   constructor(
     private readonly sw: ServiceWorker,
@@ -225,6 +234,10 @@ class SwTarget implements SaveTarget {
         ch.port1.close();
         reject(new Error("service worker did not respond"));
       }, REGISTER_TIMEOUT_MS);
+      this.cancelOpen = (e) => {
+        clearTimeout(t);
+        reject(e);
+      };
       ch.port1.addEventListener(
         "message",
         (e: MessageEvent<{ type: string }>) => {
@@ -246,9 +259,13 @@ class SwTarget implements SaveTarget {
       { type: "portal-download", id, name: this.name, size },
       [ch.port2],
     );
-    await registered;
+    try {
+      await registered;
+    } finally {
+      this.cancelOpen = null;
+    }
     // 等注册期间已中止：不再打开下载。
-    if (this.stopped) return;
+    if (this.stopped) throw this.stopped;
     const frame = document.createElement("iframe");
     frame.hidden = true;
     frame.src = SW_PREFIX + id;
@@ -302,6 +319,7 @@ class SwTarget implements SaveTarget {
     clearTimeout(this.startTimer);
     if (this.stopped) return;
     this.stopped = e;
+    this.cancelOpen?.(e);
     this.queue = [];
     this.queued = 0;
     this.release();

@@ -334,9 +334,8 @@ describe("SwTarget", () => {
     expect(sw.types()).toEqual(["abort"]);
   });
 
-  // F-3：注册还没确认时中止。StreamTarget 在 open 完成前没有 impl，这次 abort 是空操作；
-  // runDownload 在 open 之后会再中止一次，此时 Service Worker 要收到 abort。
-  it("注册期间 abort，open 完成后再 abort 仍通知 Service Worker", async () => {
+  // F-3：注册还没确认时中止：open 立刻失败，不打开下载，Service Worker 收到 abort。
+  it("注册期间 abort：open 立刻失败，不打开 iframe", async () => {
     const sw = new FakeServiceWorker();
     sw.autoRegister = false;
     container.controller = sw;
@@ -344,12 +343,23 @@ describe("SwTarget", () => {
     const opening = target.open(0, null);
     await settle();
     await target.abort();
+    await expect(opening).rejects.toThrow("download aborted");
+    // 迟到的注册确认不再打开下载。
     sw.registered();
-    await opening;
+    await settle();
     await target.abort();
     await settle();
     expect(sw.types()).toEqual(["abort"]);
     expect(sw.closed).toBe(true);
+    expect(frames).toHaveLength(0);
+  });
+
+  // 还没打开就写入：报错，不能悄悄丢数据。
+  it("open 之前 write / close 失败", async () => {
+    container.controller = new FakeServiceWorker();
+    const target = streamTarget("a.bin");
+    await expect(target.write(new Uint8Array(1))).rejects.toThrow();
+    await expect(target.close()).rejects.toThrow();
   });
 
   // F-3：iframe 打开后浏览器迟迟不来取，不能让 write / close 一直等着。
