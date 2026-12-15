@@ -68,7 +68,7 @@ const MAX_FAILURES = 5;
 const RETRY_DELAY_MS = 1000;
 // 发送缓冲的上下水位。
 const HIGH_WATER = 4 << 20;
-const LOW_WATER = 1 << 20;
+export const LOW_WATER = 1 << 20;
 const READ_BLOCK = 1 << 20;
 const HASH_BLOCK = 4 << 20;
 

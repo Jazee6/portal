@@ -11,7 +11,7 @@ import {
 } from "@portal/proto/fs";
 import { RequestError } from "./client";
 import { type FsClient, FsError } from "./files";
-import { closeChannel, drain, send } from "./transfers";
+import { closeChannel, drain, LOW_WATER, send } from "./transfers";
 
 const noop = () => {};
 
@@ -143,6 +143,8 @@ export async function saveFile(
   try {
     if (data.length) {
       dc = await fs.openTransfer(opened.transferId);
+      // 默认阈值 0：每次都要等发送缓冲清空，吞吐会抖。
+      dc.bufferedAmountLowThreshold = LOW_WATER;
       const max = fs.maxMessageSize();
       for (let o = 0; o < data.length; o += max) {
         await drain(dc);
