@@ -14,6 +14,12 @@ const REPORT_DELAY_MS = 150;
 // shell:* 通道上单条消息的上限，两个方向相同。
 const MAX_CHUNK = 16 * 1024;
 const REATTACH_DELAY_MS = 1000;
+const REATTACH_MAX_MS = 30_000;
+// 接入保持这么久之后再断开，重连间隔从头算。
+const STABLE_MS = 10_000;
+// 发送缓冲的上水位与排队上限（粘贴的内容）。
+const SEND_HIGH_WATER = 256 * 1024;
+const MAX_QUEUED = 8 << 20;
 
 // xterm 只认 rgb/hex：把主题变量（oklch）画到 1×1 画布上读回。
 function themeColor(css: string): string {
@@ -68,7 +74,13 @@ export function ShellTerminal({ session }: { session: ShellSession }) {
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
-    term.loadAddon(new WebLinksAddon());
+    // 默认处理会带上 Referer（页面地址里有 portalId 与 sessionId）：只开 http(s)，且不带来源。
+    term.loadAddon(
+      new WebLinksAddon((_, uri) => {
+        if (/^https?:\/\//i.test(uri))
+          window.open(uri, "_blank", "noopener,noreferrer");
+      }),
+    );
     term.open(el);
     try {
       const webgl = new WebglAddon();
@@ -137,37 +149,82 @@ export function ShellTerminal({ session }: { session: ShellSession }) {
     let disposed = false;
     let dc: RTCDataChannel | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    // 连续被关的次数：Host 反复拒绝（如接入数已满）时逐步拉长重连间隔。
+    let failures = 0;
+    let openedAt = 0;
+    // 等发送缓冲降下来再发的输入。
+    let queue: Uint8Array<ArrayBuffer>[] = [];
+    let queued = 0;
+
+    const flush = () => {
+      const c = dc;
+      if (!c || c.readyState !== "open") return;
+      while (queue.length && c.bufferedAmount < SEND_HIGH_WATER) {
+        const b = queue.shift()!;
+        queued -= b.length;
+        try {
+          c.send(b);
+        } catch {
+          // 通道正在关闭：剩下的输入丢掉。
+          queue = [];
+          queued = 0;
+          return;
+        }
+      }
+    };
 
     const attach = () => {
       const ch = client.openChannel(`shell:${sessionId}`);
       if (!ch) return;
       dc = ch;
+      queue = [];
+      queued = 0;
+      ch.bufferedAmountLowThreshold = SEND_HIGH_WATER / 4;
+      ch.addEventListener("bufferedamountlow", () => {
+        if (!disposed && dc === ch) flush();
+      });
       ch.addEventListener("open", () => {
+        if (disposed || dc !== ch) return;
+        openedAt = Date.now();
         // 回放的是完整的回滚缓冲：先清掉上一次接入时的内容。
         term.reset();
         layout.current(true);
       });
       ch.addEventListener("message", (e) => {
+        if (disposed || dc !== ch) return;
         if (e.data instanceof ArrayBuffer) term.write(new Uint8Array(e.data));
       });
       ch.addEventListener("close", () => {
         if (disposed || dc !== ch) return;
         dc = null;
+        // 接入后用了一阵才断开的不算连续失败。
+        failures =
+          openedAt && Date.now() - openedAt > STABLE_MS ? 0 : failures + 1;
+        openedAt = 0;
+        const delay = Math.min(
+          REATTACH_MAX_MS,
+          REATTACH_DELAY_MS * 2 ** Math.max(0, failures - 1),
+        );
         // Host 关闭了通道（输出积压、权限变化或会话结束）：会话仍在就重新接入。
         retry = setTimeout(() => {
           const exists = store
             .getSnapshot()
             .sessions.some((s) => s.id === sessionId);
           if (!disposed && exists) attach();
-        }, REATTACH_DELAY_MS);
+        }, delay);
       });
     };
     // 大段粘贴按 MAX_CHUNK 切开：浏览器对单条消息的大小有限制（docs/protocol.md §6）。
+    // 发送缓冲满时先排队，超过上限的输入丢掉，不让 send 抛错打断通道。
     const send = (b: Uint8Array<ArrayBuffer>) => {
       if (dc?.readyState !== "open") return;
       for (let i = 0; i < b.length; i += MAX_CHUNK) {
-        dc.send(b.subarray(i, i + MAX_CHUNK));
+        const chunk = b.subarray(i, i + MAX_CHUNK);
+        if (queued + chunk.length > MAX_QUEUED) break;
+        queue.push(chunk);
+        queued += chunk.length;
       }
+      flush();
     };
     const onData = term.onData((d) => send(encoder.encode(d)));
     const onBinary = term.onBinary((d) =>
