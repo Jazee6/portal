@@ -91,13 +91,14 @@ const SW_URL = "/portal-sw.js";
 // 不能用 /dl/*：那是 Beacon Worker 提供二进制下载的路径。
 const SW_PREFIX = "/__portal-dl/";
 
-let swReady: Promise<ServiceWorker | null> | null = null;
+let swReady: Promise<boolean> | null = null;
 
-// 注册并等待 Service Worker 接管本页；不可用时为 null。
-function serviceWorker(): Promise<ServiceWorker | null> {
+// 注册并等待 Service Worker 接管本页；不可用时为 null。不缓存 ServiceWorker 对象：
+// 部署新版 portal-sw.js 后旧实例会变成 redundant，每次都取当前的 controller。
+async function serviceWorker(): Promise<ServiceWorker | null> {
+  const sw = navigator.serviceWorker;
+  if (!sw || !window.isSecureContext) return null;
   swReady ??= (async () => {
-    const sw = navigator.serviceWorker;
-    if (!sw || !window.isSecureContext) return null;
     try {
       await sw.register(SW_URL, { scope: "/" });
       await sw.ready;
@@ -115,12 +116,16 @@ function serviceWorker(): Promise<ServiceWorker | null> {
           );
         });
       }
-      return sw.controller;
+      return true;
     } catch {
-      return null;
+      return false;
     }
   })();
-  return swReady;
+  const ok = await swReady;
+  const controller = ok ? sw.controller : null;
+  // 失败或还没接管：下次再试。
+  if (!controller) swReady = null;
+  return controller;
 }
 
 export function streamTarget(name: string): SaveTarget {
@@ -136,7 +141,18 @@ class StreamTarget implements SaveTarget {
 
   async open(offset: number, size: number | null) {
     const sw = await serviceWorker();
-    this.impl = sw ? new SwTarget(sw, this.name) : new BlobTarget(this.name);
+    if (sw) {
+      const t = new SwTarget(sw, this.name);
+      try {
+        await t.open(offset, size);
+        this.impl = t;
+        return;
+      } catch {
+        // Service Worker 没有应答（正在更新等）：退回 Blob。
+        swReady = null;
+      }
+    }
+    this.impl = new BlobTarget(this.name);
     await this.impl.open(offset, size);
   }
 
@@ -153,6 +169,11 @@ class StreamTarget implements SaveTarget {
   }
 }
 
+// Service Worker 多久没确认注册就放弃。
+const REGISTER_TIMEOUT_MS = 5000;
+// 页面里最多压着这么多还没被浏览器拉走的数据，超过时 write 等待（背压）。
+const SW_HIGH_WATER = 8 << 20;
+
 // 页面按 Service Worker 的 pull 逐块发送，Service Worker 里只缓存一块。
 class SwTarget implements SaveTarget {
   readonly resumable = false;
@@ -161,7 +182,12 @@ class SwTarget implements SaveTarget {
   private queued = 0;
   private pulls = 0;
   private ended = false;
+  // 用户在浏览器的下载列表里取消了，或页面中止了。
+  private stopped: Error | null = null;
   private frame: HTMLIFrameElement | null = null;
+  private drained: (() => void)[] = [];
+  private finished: { resolve: () => void; reject: (e: Error) => void } | null =
+    null;
 
   constructor(
     private readonly sw: ServiceWorker,
@@ -172,18 +198,22 @@ class SwTarget implements SaveTarget {
     const ch = new MessageChannel();
     this.port = ch.port1;
     const id = crypto.randomUUID();
-    const registered = new Promise<void>((resolve) => {
+    const registered = new Promise<void>((resolve, reject) => {
+      const t = setTimeout(() => {
+        ch.port1.close();
+        reject(new Error("service worker did not respond"));
+      }, REGISTER_TIMEOUT_MS);
       ch.port1.addEventListener(
         "message",
         (e: MessageEvent<{ type: string }>) => {
-          if (e.data.type === "registered") resolve();
-          else if (e.data.type === "pull") {
+          if (e.data.type === "registered") {
+            clearTimeout(t);
+            resolve();
+          } else if (e.data.type === "pull") {
             this.pulls++;
             this.flush();
           } else if (e.data.type === "cancel") {
-            // 用户在浏览器的下载列表里取消了：之后的数据丢弃。
-            this.ended = true;
-            this.queue = [];
+            this.stop(new Error("download cancelled in the browser"));
           }
         },
       );
@@ -194,6 +224,8 @@ class SwTarget implements SaveTarget {
       [ch.port2],
     );
     await registered;
+    // 等注册期间已中止：不再打开下载。
+    if (this.stopped) return;
     const frame = document.createElement("iframe");
     frame.hidden = true;
     frame.src = SW_PREFIX + id;
@@ -224,33 +256,61 @@ class SwTarget implements SaveTarget {
       this.pulls--;
       this.port?.postMessage({ type: "chunk", chunk }, [chunk.buffer]);
     }
+    if (this.queued <= SW_HIGH_WATER) this.release();
     if (this.ended && !this.queue.length && this.pulls > 0) {
       this.port?.postMessage({ type: "end" });
       this.cleanup();
+      this.finished?.resolve();
     }
   }
 
+  private release() {
+    const d = this.drained;
+    this.drained = [];
+    for (const r of d) r();
+  }
+
+  private stop(e: Error) {
+    if (this.stopped) return;
+    this.stopped = e;
+    this.queue = [];
+    this.queued = 0;
+    this.release();
+    this.finished?.reject(e);
+    this.cleanup();
+  }
+
   async write(chunk: Uint8Array) {
-    if (this.ended) return;
+    if (this.stopped) throw this.stopped;
     this.queue.push(chunk);
     this.queued += chunk.length;
     this.flush();
+    if (this.queued > SW_HIGH_WATER)
+      await new Promise<void>((r) => this.drained.push(r));
+    if (this.stopped) throw this.stopped;
   }
 
-  async close() {
+  // 等最后一块交给浏览器、end 发出之后才算完成。
+  close() {
+    if (this.stopped) return Promise.reject(this.stopped);
     this.ended = true;
+    const done = new Promise<void>((resolve, reject) => {
+      this.finished = { resolve, reject };
+    });
     this.flush();
+    return done;
   }
 
   async abort() {
-    this.queue = [];
+    if (this.stopped) return;
     this.port?.postMessage({ type: "abort" });
-    this.cleanup();
+    this.stop(new Error("download aborted"));
   }
 
   private cleanup() {
     const frame = this.frame;
     this.frame = null;
+    this.port?.close();
     this.port = null;
     // 下载开始之后再移除 iframe。
     if (frame) setTimeout(() => frame.remove(), 60_000);
