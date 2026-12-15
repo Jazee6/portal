@@ -56,9 +56,12 @@ export async function clipKeys(
   const text = c.text.replaceAll("\r\n", "\n");
   if (!c.png?.length) return { strong: `t:${text}`, weak: `t:${text}` };
   const size = pngSize(c.png);
+  const strong = `i:${c.png.length}:${fnv(c.png)}:${text}`;
+  const t = await thumb(c.png);
+  // 算不出缩略图时不能只按尺寸比：同分辨率的两张截图会被当成同一份。
   return {
-    strong: `i:${c.png.length}:${fnv(c.png)}:${text}`,
-    weak: `i:${size?.w}x${size?.h}:${await thumb(c.png)}:${text}`,
+    strong,
+    weak: t ? `i:${size?.w}x${size?.h}:${t}:${text}` : strong,
   };
 }
 
@@ -76,8 +79,9 @@ async function pngThumb(png: Uint8Array): Promise<string> {
     typeof OffscreenCanvas === "undefined"
   )
     return "";
+  let bmp: ImageBitmap | null = null;
   try {
-    const bmp = await createImageBitmap(
+    bmp = await createImageBitmap(
       new Blob([png as Uint8Array<ArrayBuffer>], { type: "image/png" }),
       {
         resizeWidth: 16,
@@ -89,10 +93,11 @@ async function pngThumb(png: Uint8Array): Promise<string> {
     const ctx = new OffscreenCanvas(16, 16).getContext("2d");
     if (!ctx) return "";
     ctx.drawImage(bmp, 0, 0);
-    bmp.close();
     return fnv(ctx.getImageData(0, 0, 16, 16).data.map((x) => x >> 4));
   } catch {
     return "";
+  } finally {
+    bmp?.close();
   }
 }
 
@@ -157,10 +162,14 @@ export class ClipAssembler {
     }
     if (this.n < this.buf.length) return null;
     this.active = false;
-    const png = this.buf.subarray(this.textSize);
+    const buf = this.buf;
+    // 不留着最多 16 MiB 的缓冲。
+    this.buf = new Uint8Array();
+    this.n = 0;
+    const png = buf.subarray(this.textSize);
     return {
       clip: {
-        text: new TextDecoder().decode(this.buf.subarray(0, this.textSize)),
+        text: new TextDecoder().decode(buf.subarray(0, this.textSize)),
         png: png.length ? png : null,
       },
       initial: this.initial,
@@ -366,27 +375,29 @@ export class DesktopClipboard {
     const got = this.asm.add(f);
     if (!got) return;
     const dc = this.dc;
-    this.queue = this.queue.then(async () => {
-      const keys = await clipKeys(got.clip);
-      if (this.dc !== dc) return;
-      if (got.initial) {
-        // 初始内容只用于手动复制，不自动覆盖本地剪贴板。
-        const empty = clipEmpty(got.clip);
-        this.remote = empty ? null : got.clip;
-        this.remoteKeys = empty ? null : keys;
-        this.set({ available: true, pending: false, hasRemote: !empty });
-        return;
-      }
-      this.remote = got.clip;
-      this.remoteKeys = keys;
-      // 本地已经是这份内容（刚写入或刚发出；浏览器与 Host 在同一台机器上时，写入本地会被 Host 再推回来）。
-      if (this.lastLocal?.keys.weak === keys.weak) {
-        this.set({ available: true, pending: false, hasRemote: true });
-        return;
-      }
-      this.set({ available: true, pending: true, hasRemote: true });
-      if (document.hasFocus()) await this.copyToLocal();
-    });
+    this.queue = this.queue
+      .catch(() => {})
+      .then(async () => {
+        const keys = await clipKeys(got.clip);
+        if (this.dc !== dc) return;
+        if (got.initial) {
+          // 初始内容只用于手动复制，不自动覆盖本地剪贴板。
+          const empty = clipEmpty(got.clip);
+          this.remote = empty ? null : got.clip;
+          this.remoteKeys = empty ? null : keys;
+          this.set({ available: true, pending: false, hasRemote: !empty });
+          return;
+        }
+        this.remote = got.clip;
+        this.remoteKeys = keys;
+        // 本地已经是这份内容（刚写入或刚发出；浏览器与 Host 在同一台机器上时，写入本地会被 Host 再推回来）。
+        if (this.lastLocal?.keys.weak === keys.weak) {
+          this.set({ available: true, pending: false, hasRemote: true });
+          return;
+        }
+        this.set({ available: true, pending: true, hasRemote: true });
+        if (document.hasFocus()) await this.copyToLocal();
+      });
   }
 
   // copyToLocal 把 Host 的当前内容写入本地剪贴板（工具栏按钮，或页面有焦点时自动）。
@@ -411,11 +422,10 @@ export class DesktopClipboard {
     if (!dc || dc.readyState !== "open" || !this.snap.available) return false;
     if (c.png && !isPNG(c.png)) c = { ...c, png: null };
     if (clipEmpty(c)) return true;
-    if (
-      new TextEncoder().encode(c.text).length + (c.png?.length ?? 0) >
-      MAX_CLIP
-    ) {
-      if (!c.png) return false;
+    const textBytes = new TextEncoder().encode(c.text).length;
+    if (textBytes + (c.png?.length ?? 0) > MAX_CLIP) {
+      // 先丢图片只留文字；文字本身也超限时不发（Host 会因此关掉通道）。
+      if (!c.png || textBytes > MAX_CLIP) return false;
       c = { ...c, png: null };
     }
     this.nextID = (this.nextID + 1) >>> 0;
@@ -432,14 +442,19 @@ export class DesktopClipboard {
     }
     // 最后一帧已同步发出，Host 的确认只会在之后的事件里到达。
     const done = new Promise<ErrorCode | null>((resolve) => {
-      this.acks.set(id, resolve);
       // 按 1 MiB/s 估算，至少 5 秒。
-      const ms = 5000 + ((c.png?.length ?? 0) >> 20) * 1000;
-      setTimeout(() => {
+      const ms = 5000 + ((textBytes + (c.png?.length ?? 0)) >> 20) * 1000;
+      const timer = setTimeout(() => {
         if (this.acks.delete(id)) resolve(null);
       }, ms);
+      this.acks.set(id, (code) => {
+        clearTimeout(timer);
+        resolve(code);
+      });
     });
     const ok = (await done) === ErrorCode.UNSPECIFIED;
+    // 等确认期间换了通道：状态属于新连接，不再改。
+    if (this.dc !== dc) return ok;
     if (ok) {
       const keys = await clipKeys(c);
       this.lastLocal = { keys, written: false };
@@ -491,9 +506,14 @@ export class DesktopClipboard {
       remote: this.remoteKeys,
       paste,
     });
+    if (action === "send") {
+      // 只有发送成功才算看过这份内容（send 里会记下）：失败时下次粘贴还要再发。
+      // 图片超限被去掉时 send 记下的是只有文字的版本：按本地原样记，免得每次聚焦都重发。
+      if (await this.send(local)) this.lastLocal = { keys, written: false };
+      return;
+    }
     this.lastLocal = { keys, written: false };
-    if (action === "send") await this.send(local);
-    else if (action === "write") await this.copyToLocal();
+    if (action === "write") await this.copyToLocal();
   }
 }
 
