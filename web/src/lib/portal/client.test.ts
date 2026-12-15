@@ -960,6 +960,22 @@ describe("Opus 立体声", () => {
     expect(enableOpusStereo(video)).toBe(video);
   });
 
+  test("只改音频段：视频段复用同一个 Payload Type 时不动；fmtp 末尾的分号不重复", () => {
+    const sdp = [
+      "v=0",
+      "m=video 9 UDP/TLS/RTP/SAVPF 111",
+      "a=rtpmap:111 H264/90000",
+      "a=fmtp:111 packetization-mode=1",
+      "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+      "a=rtpmap:111 opus/48000/2",
+      "a=fmtp:111 minptime=10;",
+      "",
+    ].join("\r\n");
+    const out = enableOpusStereo(sdp);
+    expect(out).toContain("a=fmtp:111 packetization-mode=1\r\n");
+    expect(out).toContain("a=fmtp:111 minptime=10;stereo=1\r\n");
+  });
+
   test("已经有 stereo（哪怕是 0）时不改", () => {
     const s = answer.replace("useinbandfec=1", "useinbandfec=1;stereo=0");
     expect(enableOpusStereo(s)).toBe(s);

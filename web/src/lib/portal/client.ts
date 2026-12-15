@@ -186,8 +186,21 @@ export async function resolveNameplate(
   if (res.status === 429) return { error: "rateLimited" };
   if (res.status === 404 || res.status === 400) return { error: "joinInvalid" };
   if (!res.ok) return { error: "network" };
-  const body = (await res.json()) as { portalId?: string };
-  return body.portalId ? { portalId: body.portalId } : { error: "network" };
+  // 代理、WAF 或认证门户可能返回 200 的 HTML。
+  let body: { portalId?: unknown };
+  try {
+    body = (await res.json()) as { portalId?: unknown };
+  } catch {
+    return { error: "network" };
+  }
+  return typeof body.portalId === "string" && validPortalId(body.portalId)
+    ? { portalId: body.portalId }
+    : { error: "network" };
+}
+
+// 与 Beacon 生成的 portalId 一致（beacon/src/ids.ts）。地址栏里的值不能原样拼进 URL 路径。
+export function validPortalId(id: string): boolean {
+  return /^[0-9a-hjkmnp-tv-z]{10}$/.test(id);
 }
 
 // 与 Host 的校验一致：1–64 个字母、数字、_ 或 -，不能是 Host 自己的 ID。
@@ -250,6 +263,7 @@ export class PortalClient {
   private resumeDeadline = 0;
   private resumeTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
+  private hostOnline = false;
   private disposeListeners = new Set<() => void>();
 
   constructor(portalId: string, options: Options = {}) {
@@ -287,6 +301,12 @@ export class PortalClient {
 
   // 用链接（sessionStorage 中的 portalKey）进入；存有 resumeToken 时直接续连。
   enter(displayName: string): void {
+    if (this.disposed) return;
+    // 手动重试：续连窗口与 TURN 配额状态从头算。
+    clearTimeout(this.resumeTimer);
+    this.resumeTimer = undefined;
+    this.resumeDeadline = 0;
+    this.turnQuotaExceeded = false;
     const stored = storage.load(this.portalId);
     if (!stored) return this.close("linkInvalid");
     this.displayName = displayName;
@@ -347,13 +367,17 @@ export class PortalClient {
   // ===== Beacon 连接 =====
 
   private wsUrl(): string {
-    const u = new URL(`/api/portals/${this.portalId}/ws`, this.base);
+    const u = new URL(
+      `/api/portals/${encodeURIComponent(this.portalId)}/ws`,
+      this.base,
+    );
     u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
     u.searchParams.set("role", "controller");
     return u.toString();
   }
 
   private connect(join: JoinCode | null) {
+    if (!validPortalId(this.portalId)) return this.close("linkInvalid");
     this.teardown();
     this.pendingJoin = join;
     if (this.state.phase !== "admitted") {
@@ -406,6 +430,8 @@ export class PortalClient {
     }
     switch (frame.frame.case) {
       case "welcome":
+        // 每条连接只有一个 Welcome：重复的会换掉 controllerId，之后的 AAD 全部对不上。
+        if (this.controllerId) return;
         // controllerId 进入 AAD（"portal/v1|kind|from|to"）：分隔符或 "host" 会让身份混淆。
         if (!validControllerId(frame.frame.value.controllerId))
           return this.close("network");
@@ -434,6 +460,7 @@ export class PortalClient {
   }
 
   private async setHostOnline(online: boolean) {
+    this.hostOnline = online;
     if (this.state.phase === "connecting") {
       this.set({ phase: "connecting", hostOnline: online });
     }
@@ -445,7 +472,8 @@ export class PortalClient {
       return this.startJoin(this.pendingJoin);
     if (!this.pendingJoin && !this.helloSent) return this.sendHello();
     // Host 断线又恢复时，重新计算等待回复的时限。
-    if (!this.session) this.armReplyTimer("linkInvalid");
+    if (!this.session)
+      this.armReplyTimer(this.pendingJoin ? "joinInvalid" : "linkInvalid");
   }
 
   private onDisconnected(reason: DisconnectReason) {
@@ -482,7 +510,13 @@ export class PortalClient {
 
   private armReplyTimer(reason: CloseReason) {
     clearTimeout(this.replyTimer);
-    this.replyTimer = setTimeout(() => this.close(reason), this.replyTimeoutMs);
+    // Host 离线期间不计时（await 期间可能刚收到 HostStatus{connected: false}）。
+    if (!this.hostOnline) return;
+    this.replyTimer = setTimeout(() => {
+      // 续连时没有回复：按断线处理，在续连窗口内重试，而不是判定链接无效。
+      if (this.state.phase === "admitted") this.lost("connectionLost");
+      else this.close(reason);
+    }, this.replyTimeoutMs);
   }
 
   // ===== Join Code（CPace）=====
@@ -799,6 +833,12 @@ export class PortalClient {
       if (this.pc !== pc || e.channel.label !== "control") return;
       this.attachControl(e.channel);
     };
+    // Host 发起的 ICE Restart（TURN 升级到直连）不改变 connectionState，选中的候选对变了要重新判断。
+    pc.oniceconnectionstatechange = () => {
+      if (this.pc !== pc) return;
+      const s = pc.iceConnectionState;
+      if (s === "connected" || s === "completed") void this.updateRoute();
+    };
     pc.onconnectionstatechange = () => {
       if (this.pc !== pc) return;
       if (pc.connectionState === "connected") void this.updateRoute();
@@ -828,6 +868,8 @@ export class PortalClient {
     this.control = dc;
     const opened = () => {
       if (this.control !== dc) return;
+      clearTimeout(this.connectTimer);
+      this.connectTimer = undefined;
       this.resumeDeadline = 0;
       this.patchAdmitted({ rtc: "connected" });
       void this.updateRoute();
@@ -837,7 +879,7 @@ export class PortalClient {
       if (this.control === dc) this.lost("connectionLost");
     });
     dc.addEventListener("message", (e) => {
-      if (!(e.data instanceof ArrayBuffer)) return;
+      if (this.control !== dc || !(e.data instanceof ArrayBuffer)) return;
       let m;
       try {
         m = fromBinary(ControlHostMessageSchema, new Uint8Array(e.data));
@@ -988,6 +1030,7 @@ export class PortalClient {
     if (!pc) return;
     try {
       const stats = await pc.getStats();
+      if (this.pc !== pc) return;
       let pairId: string | undefined;
       stats.forEach((s) => {
         if (s.type === "transport" && s.selectedCandidatePairId) {
@@ -995,15 +1038,20 @@ export class PortalClient {
         }
       });
       if (!pairId) {
+        // Firefox 没有 transport.selectedCandidatePairId：优先它标出的 selected，ICE Restart 后旧的 nominated 对可能还在。
         stats.forEach((s) => {
-          if (
-            s.type === "candidate-pair" &&
-            s.nominated &&
-            s.state === "succeeded"
-          ) {
-            pairId = s.id;
-          }
+          if (s.type === "candidate-pair" && s.selected) pairId = s.id;
         });
+        if (!pairId)
+          stats.forEach((s) => {
+            if (
+              s.type === "candidate-pair" &&
+              s.nominated &&
+              s.state === "succeeded"
+            ) {
+              pairId = s.id;
+            }
+          });
       }
       const pair = pairId && stats.get(pairId);
       if (!pair) return;
@@ -1050,6 +1098,7 @@ export class PortalClient {
 
   private teardown() {
     clearTimeout(this.replyTimer);
+    this.hostOnline = false;
     const ws = this.ws;
     this.ws = null;
     try {
@@ -1189,20 +1238,33 @@ export class PortalClient {
 // 没有 Opus 或已经有 stereo 时原样返回。
 export function enableOpusStereo(sdp: string): string {
   const eol = sdp.includes("\r\n") ? "\r\n" : "\n";
-  const lines = sdp.split(eol);
+  // Payload Type 只在各自的 m= 段内有意义：只改音频段，视频段可能复用同一个编号。
+  const sections: string[][] = [[]];
+  for (const l of sdp.split(eol)) {
+    if (l.startsWith("m=")) sections.push([]);
+    sections.at(-1)!.push(l);
+  }
+  return sections
+    .flatMap((s) => (s[0]?.startsWith("m=audio") ? stereoSection(s) : s))
+    .join(eol);
+}
+
+function stereoSection(lines: string[]): string[] {
   const pts = new Set<string>();
   for (const l of lines) {
     const m = /^a=rtpmap:(\d+) opus\/48000\/2$/i.exec(l);
     if (m) pts.add(m[1]);
   }
-  if (pts.size === 0) return sdp;
+  if (pts.size === 0) return lines;
   const out: string[] = [];
   const hasFmtp = new Set<string>();
   for (const l of lines) {
     const m = /^a=fmtp:(\d+) (.*)$/.exec(l);
     if (m && pts.has(m[1])) {
       hasFmtp.add(m[1]);
-      out.push(/(^|;)\s*stereo=/.test(m[2]) ? l : `${l};stereo=1`);
+      out.push(
+        /(^|;)\s*stereo=/.test(m[2]) ? l : `${l.replace(/;\s*$/, "")};stereo=1`,
+      );
       continue;
     }
     out.push(l);
@@ -1215,7 +1277,7 @@ export function enableOpusStereo(sdp: string): string {
     );
     out.splice(i + 1, 0, `a=fmtp:${pt} stereo=1`);
   }
-  return out.join(eol);
+  return out;
 }
 
 // videoTransceivers 按 m-line 顺序返回视频段：第一个是画面，第二个（有的话）是色度辅助轨。
