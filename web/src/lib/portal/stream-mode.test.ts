@@ -415,4 +415,19 @@ describe("低延迟抖动缓冲的两部分", () => {
       playout: true,
     });
   });
+
+  it("HeadlessChrome 不算 WebKit", () => {
+    const headless = chrome.replace("Chrome/", "HeadlessChrome/");
+    expect(headless).toContain("HeadlessChrome/");
+    expect(pickLowJitterParts(null, headless).playout).toBe(true);
+  });
+
+  it("预设返回副本，改了不影响下一次", () => {
+    const e = presetEncode("balanced", NO_CAPS);
+    e.chroma444 = true;
+    expect(presetEncode("balanced", NO_CAPS).chroma444).toBe(false);
+    const r = presetReceive("balanced", NO_CAPS);
+    r.webcodecs = true;
+    expect(presetReceive("balanced", NO_CAPS).webcodecs).toBe(false);
+  });
 });

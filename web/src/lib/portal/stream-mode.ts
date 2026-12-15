@@ -104,7 +104,9 @@ const PRESETS: Record<
   },
 };
 
-export const DEFAULT_RECEIVE: ReceiveSettings = PRESETS.balanced.receive;
+export const DEFAULT_RECEIVE: ReceiveSettings = {
+  ...PRESETS.balanced.receive,
+};
 
 export function presetEncode(
   mode: StreamMode,
@@ -113,7 +115,7 @@ export function presetEncode(
   const e = PRESETS[mode].encode;
   return mode === "highQuality"
     ? { ...e, chroma444: caps.chroma444, hdr: caps.hdr }
-    : e;
+    : { ...e };
 }
 
 export function presetReceive(
@@ -126,7 +128,7 @@ export function presetReceive(
     caps.webcodecs &&
     !(caps.hdr && caps.hdrView)
     ? { ...r, webcodecs: true }
-    : r;
+    : { ...r };
 }
 
 // 把 Host 推送的设置规整为明确的取值：未指定按均衡处理。
@@ -219,6 +221,6 @@ export function pickLowJitterParts(
 function isWebKit(userAgent: string): boolean {
   return (
     /AppleWebKit\//.test(userAgent) &&
-    !/\b(Chrome|Chromium|Edg|OPR)\//.test(userAgent)
+    !/(?:\b|Headless)(?:Chrome|Chromium|Edg|OPR)\//.test(userAgent)
   );
 }
