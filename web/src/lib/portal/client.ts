@@ -797,8 +797,10 @@ export class PortalClient {
       }
       return;
     }
-    // 只在本条信令连接已被接纳时建连：续连等待期间（rtc: reconnecting）state 仍是 admitted。
-    if (this.admitted) return this.createPeer();
+    // 只在本条信令连接已被接纳时建连：续连等待期间（rtc: reconnecting）state 仍是 admitted，
+    // 旧信令连接的 admitted 也还在，等它换成新连接后再建。
+    if (this.admitted && this.resumeTimer === undefined)
+      return this.createPeer();
   }
 
   private async createPeer() {
