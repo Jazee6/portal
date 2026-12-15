@@ -166,15 +166,15 @@ describe("DesktopInput 相对移动", () => {
   });
 });
 
-describe("DesktopInput 按键", () => {
-  const keys = (sent: { label: string; data: Uint8Array }[]) =>
-    sent
-      .filter((s) => s.label === "input")
-      .map((s) => fromBinary(InputEventSchema, s.data).event)
-      .flatMap((e) =>
-        e.case === "key" ? [`${e.value.code}${e.value.down ? "↓" : "↑"}`] : [],
-      );
+const keys = (sent: { label: string; data: Uint8Array }[]) =>
+  sent
+    .filter((s) => s.label === "input")
+    .map((s) => fromBinary(InputEventSchema, s.data).event)
+    .flatMap((e) =>
+      e.case === "key" ? [`${e.value.code}${e.value.down ? "↓" : "↑"}`] : [],
+    );
 
+describe("DesktopInput 按键", () => {
   it("⌘ 与 ⌃ 都发 ControlLeft：两个都松开才松开，先松 ⌃ 也会释放 ⌘ 期间按下的键", () => {
     const { client, sent } = fakeClient();
     const input = new DesktopInput(client);
