@@ -46,6 +46,7 @@ import {
   SidebarMenuItem,
   SidebarProvider,
   SidebarTrigger,
+  useSidebar,
 } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -77,11 +78,54 @@ export function viewAvailable(
   return capability === Capability.DESKTOP || state.access === AccessLevel.FULL;
 }
 
+const noSubscribe = () => () => {};
+
+// 视图导航。手机上侧边栏是抽屉：点选之后收起，不挡住新视图。
+function ViewNav({
+  state,
+  portalId,
+  current,
+}: {
+  state: Admitted;
+  portalId: string;
+  current: View | undefined;
+}) {
+  const { isMobile, setOpenMobile } = useSidebar();
+  return (
+    <SidebarMenu>
+      {views.map(({ view, capability, icon: Icon }) => (
+        <SidebarMenuItem key={view}>
+          <SidebarMenuButton
+            isActive={current === view}
+            tooltip={capabilityName(capability)}
+            className={
+              viewAvailable(state, capability) ? undefined : "opacity-50"
+            }
+            onClick={() => {
+              if (isMobile) setOpenMobile(false);
+            }}
+            render={<Link to={`/p/$portalId/${view}`} params={{ portalId }} />}
+          >
+            <Icon />
+            <span>{capabilityName(capability)}</span>
+          </SidebarMenuButton>
+        </SidebarMenuItem>
+      ))}
+    </SidebarMenu>
+  );
+}
+
 // 连接方式；观看 Desktop 时附带当前的视频编码。点击打开调试信息。
 function ConnectionStatus({ state }: { state: Admitted }) {
   const { client } = usePortal();
-  const store = desktop(client);
-  const { codec } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  // 没开放 Desktop 时不创建它的状态（会探测编解码能力、监听 HDR 屏幕）。
+  const store = state.capabilities.includes(Capability.DESKTOP)
+    ? desktop(client)
+    : null;
+  const codec = useSyncExternalStore(
+    store?.subscribe ?? noSubscribe,
+    () => store?.getSnapshot().codec ?? null,
+  );
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -155,30 +199,11 @@ export function Workspace({ children }: { children: ReactNode }) {
         <SidebarContent>
           <SidebarGroup>
             <SidebarGroupContent>
-              <SidebarMenu>
-                {views.map(({ view, capability, icon: Icon }) => (
-                  <SidebarMenuItem key={view}>
-                    <SidebarMenuButton
-                      isActive={current?.view === view}
-                      tooltip={capabilityName(capability)}
-                      className={
-                        viewAvailable(state, capability)
-                          ? undefined
-                          : "opacity-50"
-                      }
-                      render={
-                        <Link
-                          to={`/p/$portalId/${view}`}
-                          params={{ portalId }}
-                        />
-                      }
-                    >
-                      <Icon />
-                      <span>{capabilityName(capability)}</span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                ))}
-              </SidebarMenu>
+              <ViewNav
+                state={state}
+                portalId={portalId}
+                current={current?.view}
+              />
             </SidebarGroupContent>
           </SidebarGroup>
         </SidebarContent>
