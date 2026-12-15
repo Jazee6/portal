@@ -475,12 +475,13 @@ function TextEditor({
     setSaving(true);
     try {
       // 覆盖时以 Host 上的当前版本为准：仍走版本检查，权限位得以保留；文件已被删除时直接创建。
-      if (force) version.current = await currentVersion(fs, path);
+      // 用局部变量：保存失败时 version.current 仍是打开时的版本，下次普通保存还会检查冲突。
+      const expected = force ? await currentVersion(fs, path) : version.current;
       const entry = await saveFile(
         fs,
         path,
         encodeText(text, load.file),
-        version.current ?? undefined,
+        expected ?? undefined,
       );
       version.current = versionOf(entry);
       // 保存期间又有输入时仍算未保存。
@@ -639,12 +640,21 @@ async function currentVersion(
   fs: ReturnType<typeof fsClient>,
   path: string,
 ): Promise<FileVersion | null> {
+  let entry;
   try {
-    return versionOf(await fs.stat(path));
+    entry = await fs.stat(path);
   } catch (e) {
     if (e instanceof FsError && e.code === ErrorCode.NOT_FOUND) return null;
     throw e;
   }
+  // 换成了目录或符号链接：Host 每次都会回 FILE_CHANGED，覆盖会无限弹回冲突。
+  if (entry.kind !== FileKind.FILE)
+    throw new FsError(
+      entry.kind === FileKind.DIRECTORY
+        ? ErrorCode.IS_A_DIRECTORY
+        : ErrorCode.ALREADY_EXISTS,
+    );
+  return versionOf(entry);
 }
 
 const SVG_MIME = "image/svg+xml";
