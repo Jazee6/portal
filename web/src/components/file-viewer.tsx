@@ -46,6 +46,7 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { startDownload } from "@/lib/download";
@@ -190,8 +191,10 @@ export function FileViewer({
   switch (load.status) {
     case "loading":
       body = (
-        <div className="flex flex-1 items-center justify-center">
-          <Spinner />
+        <div className="flex flex-1 flex-col gap-2 p-4">
+          <Skeleton className="h-4 w-2/3" />
+          <Skeleton className="h-4 w-1/2" />
+          <Skeleton className="flex-1" />
         </div>
       );
       break;
@@ -558,8 +561,9 @@ function TextEditor({
       )}
       <Suspense
         fallback={
-          <div className="flex flex-1 items-center justify-center">
-            <Spinner />
+          <div className="flex flex-1 flex-col gap-2 p-4">
+            <Skeleton className="h-4 w-2/3" />
+            <Skeleton className="flex-1" />
           </div>
         }
       >
