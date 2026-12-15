@@ -58,13 +58,14 @@ export function ShellView({
 }) {
   const { client, state } = usePortal();
   const store = shellSessions(client);
-  const { loaded, sessions } = useSyncExternalStore(
+  const { loaded, failed, sessions } = useSyncExternalStore(
     store.subscribe,
     store.getSnapshot,
   );
   const [creating, setCreating] = useState(false);
   const [ending, setEnding] = useState(false);
-  const [confirmEnd, setConfirmEnd] = useState(false);
+  // 要结束的会话 id：弹窗打开期间它自己退出时，不能改去结束新选中的那个。
+  const [confirmEndId, setConfirmEndId] = useState<string | null>(null);
   const connected = state.rtc === "connected";
 
   const selected =
@@ -101,18 +102,45 @@ export function ShellView({
     }
   };
 
+  const confirmTarget = sessions.find((s) => s.id === confirmEndId);
+  // 目标会话已经不在了：关掉弹窗。
+  useEffect(() => {
+    if (confirmEndId && !confirmTarget) setConfirmEndId(null);
+  }, [confirmEndId, confirmTarget]);
+
   const end = async () => {
-    if (!selected) return;
+    if (!confirmTarget) return;
     setEnding(true);
     try {
-      await store.end(selected.id);
-      setConfirmEnd(false);
+      await store.end(confirmTarget.id);
+      setConfirmEndId(null);
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {
       setEnding(false);
     }
   };
+
+  if (!loaded && failed) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-6">
+        <Empty>
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <TerminalIcon />
+            </EmptyMedia>
+            <EmptyTitle>{m.shell_load_failed()}</EmptyTitle>
+            <EmptyDescription>{m.shell_request_failed()}</EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent>
+            <Button onClick={() => void store.refresh()} disabled={!connected}>
+              {m.retry()}
+            </Button>
+          </EmptyContent>
+        </Empty>
+      </div>
+    );
+  }
 
   if (!loaded) {
     return (
@@ -185,7 +213,7 @@ export function ShellView({
                 size="icon-sm"
                 className="ml-auto"
                 aria-label={m.shell_end()}
-                onClick={() => setConfirmEnd(true)}
+                onClick={() => setConfirmEndId(selected.id)}
                 disabled={!connected}
               />
             }
@@ -196,11 +224,18 @@ export function ShellView({
         </Tooltip>
       </div>
       <ShellTerminal key={selected.id} session={selected} />
-      <AlertDialog open={confirmEnd} onOpenChange={setConfirmEnd}>
+      <AlertDialog
+        open={!!confirmTarget}
+        onOpenChange={(open) => {
+          if (!open) setConfirmEndId(null);
+        }}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {m.shell_end_title({ name: sessionLabel(sessions, selected) })}
+              {m.shell_end_title({
+                name: sessionLabel(sessions, confirmTarget ?? selected),
+              })}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {m.shell_end_description()}
