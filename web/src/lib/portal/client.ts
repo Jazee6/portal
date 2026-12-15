@@ -304,6 +304,9 @@ export class PortalClient {
     this.portalKey = null;
     this.resumeToken = null;
     this.resumeDeadline = 0;
+    this.turnQuotaExceeded = false;
+    // 旧链接留下的凭据已经作废：Join 失败后的“重试”不能拿它去连。
+    storage.forget(this.portalId);
     this.capabilities = [];
     this.hostVersion = "";
     this.hostOs = "";

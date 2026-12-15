@@ -57,19 +57,17 @@ function PortalPage() {
     case "approval":
       content = <Approval {...state} />;
       break;
-    case "closed":
+    case "closed": {
+      const retryName =
+        stored && (stored.displayName || storage.lastDisplayName());
       content = (
         <Closed
           reason={state.reason}
           hostVersion={state.hostVersion}
-          onRetry={
-            stored
-              ? () =>
-                  client.enter(stored.displayName ?? storage.lastDisplayName())
-              : undefined
-          }
+          onRetry={retryName ? () => client.enter(retryName) : undefined}
         />
       );
+    }
   }
   return <CenteredPage>{content}</CenteredPage>;
 }

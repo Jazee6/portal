@@ -778,6 +778,23 @@ describe("SIGNAL 重放与早到的信令", () => {
   });
 });
 
+describe("Join Code 与旧链接", () => {
+  test("Join 清除本标签页旧链接的凭据", async () => {
+    storage.save(PORTAL_ID, {
+      portalKey: randomBytes(32),
+      resumeToken: new Uint8Array(32).fill(1),
+    });
+    host.password = "123456";
+    host.nameplate = "42";
+    const client = newClient();
+    client.join({ nameplate: "42", password: "123456" }, "Bob");
+    expect(storage.load(PORTAL_ID)).toBeNull();
+    await until(client, (s) => s.phase === "admitted");
+    expect(storage.load(PORTAL_ID)?.portalKey).toEqual(host.portalKey);
+    client.dispose();
+  });
+});
+
 describe("TURN 配额", () => {
   test("Beacon 报告超额后，admitted 状态带上 turnQuotaExceeded", async () => {
     const { client } = await connectControl();
