@@ -288,5 +288,6 @@
   "docs": "文档",
   "docs_usage": "使用",
   "docs_self_host": "自部署",
-  "docs_security": "安全"
+  "docs_security": "安全",
+  "files_access_lost": "Access Level 已改为 View，修改无法再保存。离开前请复制需要保留的内容。"
 }

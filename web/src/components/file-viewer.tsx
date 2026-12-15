@@ -88,9 +88,12 @@ type Load =
 export function FileViewer({
   path,
   onClose,
+  onDirtyChange,
 }: {
   path: string;
   onClose: () => void;
+  // 有没有未保存的修改（Access Level 降为 View 时，页面据此决定是否留着编辑器）。
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { client } = usePortal();
   const fs = fsClient(client);
@@ -263,6 +266,7 @@ export function FileViewer({
           onReload={retry}
           onClose={onClose}
           download={download}
+          onDirtyChange={onDirtyChange}
         />
       );
       break;
@@ -429,6 +433,7 @@ function TextEditor({
   onReload,
   onClose,
   download,
+  onDirtyChange,
 }: {
   path: string;
   name: string;
@@ -438,6 +443,7 @@ function TextEditor({
   onReload: () => void;
   onClose: () => void;
   download: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { client } = usePortal();
   const fs = fsClient(client);
@@ -451,6 +457,11 @@ function TextEditor({
   );
   const [previewText, setPreviewText] = useState(load.file.text);
   const editable = load.editable;
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   const blocker = useBlocker({
     shouldBlockFn: () => dirty,

@@ -288,5 +288,6 @@
   "docs": "Docs",
   "docs_usage": "Usage",
   "docs_self_host": "Self-hosting",
-  "docs_security": "Security"
+  "docs_security": "Security",
+  "files_access_lost": "Your Access Level is now View and changes can no longer be saved. Copy anything you want to keep before leaving."
 }
