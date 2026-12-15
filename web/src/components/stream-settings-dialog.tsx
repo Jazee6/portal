@@ -5,8 +5,10 @@ import {
   EncodeBuffer,
   FrameRateCap,
 } from "@portal/proto/control";
+import { InfoIcon } from "lucide-react";
 import { useId, useState } from "react";
 import { toast } from "sonner";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   Dialog,
   DialogContent,
@@ -161,9 +163,14 @@ function StreamSettingsForm({
   const encodeOff = !canSet || busy;
   return (
     <FieldGroup className={className}>
+      {!canSet && (
+        <Alert>
+          <InfoIcon />
+          <AlertDescription>{m.desktop_stream_driver_only()}</AlertDescription>
+        </Alert>
+      )}
       <Choice
         legend={m.desktop_frame_rate_cap()}
-        description={canSet ? undefined : m.desktop_stream_driver_only()}
         disabled={encodeOff}
         value={String(stream.frameRateCap)}
         onChange={(v) => void setEncode({ frameRateCap: Number(v) })}
@@ -174,7 +181,6 @@ function StreamSettingsForm({
       />
       <Choice
         legend={m.desktop_encode_buffer()}
-        description={canSet ? undefined : m.desktop_stream_driver_only()}
         disabled={encodeOff}
         value={String(stream.encodeBuffer)}
         onChange={(v) => void setEncode({ encodeBuffer: Number(v) })}
@@ -194,7 +200,6 @@ function StreamSettingsForm({
       {highQuality && (
         <Choice
           legend={m.desktop_bit_rate_cap()}
-          description={canSet ? undefined : m.desktop_stream_driver_only()}
           disabled={encodeOff}
           value={String(stream.bitRateCap)}
           onChange={(v) => void setEncode({ bitRateCap: Number(v) })}
@@ -207,7 +212,6 @@ function StreamSettingsForm({
       {highQuality && (
         <Choice
           legend={m.desktop_degradation()}
-          description={canSet ? undefined : m.desktop_stream_driver_only()}
           disabled={encodeOff}
           value={String(stream.degradation)}
           onChange={(v) => void setEncode({ degradation: Number(v) })}
@@ -223,7 +227,6 @@ function StreamSettingsForm({
       {(chroma444 || stream.chroma444) && (
         <Choice
           legend={m.desktop_chroma444()}
-          description={canSet ? undefined : m.desktop_stream_driver_only()}
           disabled={encodeOff}
           value={stream.chroma444 ? "on" : "off"}
           onChange={(v) => void setEncode({ chroma444: v === "on" })}
@@ -236,7 +239,6 @@ function StreamSettingsForm({
       {(hdr || stream.hdr) && (
         <Choice
           legend={m.desktop_hdr()}
-          description={canSet ? undefined : m.desktop_stream_driver_only()}
           disabled={encodeOff}
           value={stream.hdr ? "auto" : "off"}
           onChange={(v) => void setEncode({ hdr: v === "auto" })}
@@ -249,7 +251,6 @@ function StreamSettingsForm({
       {audio && (
         <Choice
           legend={m.desktop_audio_bit_rate()}
-          description={canSet ? undefined : m.desktop_stream_driver_only()}
           disabled={encodeOff}
           value={String(audioBitRate)}
           onChange={(v) => void setAudioBitRate(Number(v))}

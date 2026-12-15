@@ -1,6 +1,16 @@
 import { ErrorCode } from "@portal/proto/common";
 import { DownloadIcon, RotateCwIcon, UploadIcon, XIcon } from "lucide-react";
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Item,
@@ -71,6 +81,14 @@ function IconButton({
 // 传输队列：进行中的显示进度，失败的可以重试（目标已存在时可以替换）。
 export function TransferList({ store }: { store: Transfers }) {
   const list = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  // 覆盖 Host 上已有的文件前先确认；任务不再处于“已存在”失败时对话框随之关闭。
+  const [replacingId, setReplacingId] = useState<number | null>(null);
+  const replacing = list.find(
+    (t) =>
+      t.id === replacingId &&
+      t.status === "failed" &&
+      t.error === ErrorCode.ALREADY_EXISTS,
+  );
   if (!list.length) return null;
   const finished = list.some(
     (t) => !["queued", "running", "waiting"].includes(t.status),
@@ -137,7 +155,7 @@ export function TransferList({ store }: { store: Transfers }) {
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => store.retry(t.id, true)}
+                      onClick={() => setReplacingId(t.id)}
                     >
                       {m.transfer_replace()}
                     </Button>
@@ -164,6 +182,33 @@ export function TransferList({ store }: { store: Transfers }) {
           );
         })}
       </ItemGroup>
+      <AlertDialog
+        open={replacing !== undefined}
+        onOpenChange={(o) => !o && setReplacingId(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {m.transfer_replace_title({ name: replacing?.name ?? "" })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {m.transfer_replace_description()}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{m.cancel()}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                if (replacing) store.retry(replacing.id, true);
+                setReplacingId(null);
+              }}
+            >
+              {m.transfer_replace()}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   );
 }
