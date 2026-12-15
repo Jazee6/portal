@@ -686,6 +686,15 @@ const PASTE_HOLD_MAX_MS = 8000;
 
 const noop = () => {};
 
+// PointerEvent.buttons 的位 → 按键。
+const BUTTON_BITS: [number, MouseButton][] = [
+  [1, MouseButton.LEFT],
+  [2, MouseButton.RIGHT],
+  [4, MouseButton.MIDDLE],
+  [8, MouseButton.BACK],
+  [16, MouseButton.FORWARD],
+];
+
 // mediaSize 返回画面元素的固有尺寸：<video> 是解码出的尺寸，canvas（接收路径 B）是最近一帧的尺寸。
 function mediaSize(el: HTMLVideoElement | HTMLCanvasElement): {
   w: number;
@@ -1308,6 +1317,18 @@ function Surface({
     }
   };
 
+  // 非锁定时已按下的鼠标键（PointerEvent.buttons 位掩码）。按住一个键再按另一个只有 pointermove，
+  // 没有第二个 pointerdown / pointerup，要按位掩码的变化补发。
+  const pressed = useRef(0);
+  const syncButtons = (buttons: number, x: number, y: number) => {
+    for (const [bit, button] of BUTTON_BITS) {
+      const want = (buttons & bit) !== 0;
+      if (want !== ((pressed.current & bit) !== 0))
+        input.button(button, want, x, y);
+    }
+    pressed.current = buttons;
+  };
+
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "touch") {
       if (!touched) setTouched(true);
@@ -1324,6 +1345,7 @@ function Surface({
     textRef.current?.focus({ preventScroll: true });
     e.currentTarget.setPointerCapture(e.pointerId);
     input.button(b, true, p.x, p.y);
+    pressed.current = e.buttons;
   };
   const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "touch") {
@@ -1332,8 +1354,14 @@ function Surface({
     }
     if (!inputOn || isLocked()) return;
     const p = point(e, true);
+    // pointercancel 的 button 是 -1：松开所有记下的键。
+    if (e.type === "pointercancel") {
+      syncButtons(0, p?.x ?? 0, p?.y ?? 0);
+      return;
+    }
     const b = mouseButton(e.button);
     if (p && b !== null) input.button(b, false, p.x, p.y);
+    pressed.current = e.buttons;
   };
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "touch") {
@@ -1348,7 +1376,10 @@ function Surface({
     }
     // 按住按键拖到画面外时收到边缘，松开前不会丢失拖动。
     const p = point(e, e.buttons !== 0);
-    if (p) input.move(p.x, p.y);
+    if (p) {
+      if (e.buttons !== pressed.current) syncButtons(e.buttons, p.x, p.y);
+      input.move(p.x, p.y);
+    }
     if (p && !lockPrompt && hiddenTimer.current === null && hostHidden()) {
       hiddenTimer.current = setTimeout(() => {
         hiddenTimer.current = null;
