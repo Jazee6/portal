@@ -70,22 +70,32 @@ export function reportedCodecs(
   return out;
 }
 
+// isMainVideo 判断一条 inbound-rtp 是不是主视频轨（不是 4:4:4 的色度辅助轨）。
+// 优先按主视频段的 mid 比；Firefox 的 inbound-rtp 常常没有 trackIdentifier，按它排除辅助轨会失效。
+export function isMainVideo(
+  s: Record<string, unknown>,
+  skipTrack?: string,
+  mainMid?: string | null,
+): boolean {
+  if (s.type !== "inbound-rtp" || s.kind !== "video") return false;
+  if (mainMid && s.mid !== undefined) return s.mid === mainMid;
+  if (skipTrack !== undefined && s.trackIdentifier !== undefined)
+    return s.trackIdentifier !== skipTrack;
+  return true;
+}
+
 // 正在接收的视频编码（MIME 类型，如 "video/AV1"），没有视频时为 null。
-// skipTrack 是色度辅助轨的 track id：它的 inbound-rtp 不算。
+// skipTrack 是色度辅助轨的 track id，mainMid 是主视频段的 mid：辅助轨的 inbound-rtp 不算。
 export function inboundVideoCodec(
   stats: RTCStatsReport,
   skipTrack?: string,
+  mainMid?: string | null,
 ): string | null {
   let codecId: string | undefined;
+  // 认不出是哪条轨时取第一条（主视频段在前）。
   stats.forEach((s) => {
-    if (
-      s.type === "inbound-rtp" &&
-      s.kind === "video" &&
-      s.codecId &&
-      (skipTrack === undefined || s.trackIdentifier !== skipTrack)
-    ) {
+    if (!codecId && s.codecId && isMainVideo(s, skipTrack, mainMid))
       codecId = s.codecId;
-    }
   });
   const codec = codecId ? stats.get(codecId) : undefined;
   return typeof codec?.mimeType === "string" ? codec.mimeType : null;

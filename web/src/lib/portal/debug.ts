@@ -1,3 +1,4 @@
+import { isMainVideo } from "./codecs";
 // 调试信息：从 RTCPeerConnection.getStats() 汇总连接与视频的关键指标。
 // 码率与帧率要两次采样做差；各浏览器提供的字段不同，缺的字段为 undefined。
 // 不含 IP 地址与任何凭据，可以直接复制进 issue。
@@ -119,11 +120,12 @@ function selectedPair(report: RTCStatsReport): Stat | undefined {
   });
   if (pair) return pair;
   // Firefox 没有 transport.selectedCandidatePairId。
+  // ICE Restart 后旧的 nominated 对可能排在前面：先找 selected。
   report.forEach((s: Stat) => {
-    if (
-      s.type === "candidate-pair" &&
-      (s.selected || (s.nominated && s.state === "succeeded"))
-    )
+    if (s.type === "candidate-pair" && s.selected) pair ??= s;
+  });
+  report.forEach((s: Stat) => {
+    if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded")
       pair ??= s;
   });
   return pair;
@@ -133,15 +135,11 @@ function selectedPair(report: RTCStatsReport): Stat | undefined {
 function inboundVideo(
   report: RTCStatsReport | undefined,
   skipTrack?: string,
+  mainMid?: string | null,
 ): Stat | undefined {
   let found: Stat | undefined;
   report?.forEach((s: Stat) => {
-    if (
-      s.type === "inbound-rtp" &&
-      s.kind === "video" &&
-      (skipTrack === undefined || s.trackIdentifier !== skipTrack)
-    )
-      found = s;
+    if (!found && isMainVideo(s, skipTrack, mainMid)) found = s;
   });
   return found;
 }
@@ -150,6 +148,7 @@ export function summarizeStats(
   report: RTCStatsReport,
   prev?: RTCStatsReport,
   skipTrack?: string,
+  mainMid?: string | null,
 ): StatsSummary {
   const pair = selectedPair(report);
   const network: NetworkStats | null = pair
@@ -161,9 +160,9 @@ export function summarizeStats(
       }
     : null;
 
-  const v = inboundVideo(report, skipTrack);
+  const v = inboundVideo(report, skipTrack, mainMid);
   if (!v) return { network, video: null };
-  const before = inboundVideo(prev, skipTrack);
+  const before = inboundVideo(prev, skipTrack, mainMid);
   const p = before && before.id === v.id ? before : undefined;
   const codec = get(report, v.codecId);
   const video: VideoStats = {

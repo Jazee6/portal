@@ -1151,6 +1151,11 @@ export class PortalClient {
     return (this.pc && videoTransceivers(this.pc)[1]?.receiver) ?? null;
   }
 
+  // 主视频段的 mid（统计里按它找主视频轨的 inbound-rtp）。
+  getVideoMid(): string | null {
+    return (this.pc && videoTransceivers(this.pc)[0]?.mid) ?? null;
+  }
+
   // 视频的抖动缓冲目标（毫秒），null 表示浏览器默认。之后新建的连接也沿用。
   setJitterBufferTarget(ms: number | null): void {
     this.jitterTarget = ms;
@@ -1163,7 +1168,11 @@ export class PortalClient {
   async videoCodec(): Promise<string | null> {
     const stats = await this.stats();
     return stats
-      ? inboundVideoCodec(stats, this.getAuxReceiver()?.track.id)
+      ? inboundVideoCodec(
+          stats,
+          this.getAuxReceiver()?.track.id,
+          this.getVideoMid(),
+        )
       : null;
   }
 

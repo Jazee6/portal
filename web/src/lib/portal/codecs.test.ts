@@ -132,6 +132,17 @@ describe("inboundVideoCodec", () => {
     ).toBe("video/AV1");
   });
 
+  it("Firefox 没有 trackIdentifier：按主视频段的 mid 排除排在后面的辅助轨", () => {
+    const stats = report([
+      { id: "v", type: "inbound-rtp", kind: "video", mid: "0", codecId: "c1" },
+      { id: "x", type: "inbound-rtp", kind: "video", mid: "2", codecId: "c2" },
+      { id: "c1", type: "codec", mimeType: "video/AV1" },
+      { id: "c2", type: "codec", mimeType: "video/H264" },
+    ]);
+    expect(inboundVideoCodec(stats, "aux-track", "0")).toBe("video/AV1");
+    expect(inboundVideoCodec(stats, "aux-track")).toBe("video/AV1");
+  });
+
   it("还没有视频时为 null", () => {
     expect(inboundVideoCodec(report([]))).toBeNull();
     expect(
