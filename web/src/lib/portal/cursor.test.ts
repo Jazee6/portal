@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { CursorUpdateSchema } from "@portal/proto/cursor";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   type CursorImage,
   CursorTracker,
@@ -29,6 +29,19 @@ const update = (seq: number, shapeId: number, x = 0.5) =>
   });
 
 describe("CursorTracker", () => {
+  it("最早的形状正在用时，缓存照样不超过上限", () => {
+    const revoked: string[] = [];
+    vi.stubGlobal("URL", { revokeObjectURL: (u: string) => revoked.push(u) });
+    const t = new CursorTracker();
+    t.addShape(shape(1));
+    t.addUpdate(update(1, 1));
+    for (let id = 2; id <= 201; id++) t.addShape(shape(id));
+    vi.unstubAllGlobals();
+    expect(revoked).toHaveLength(201 - 64);
+    expect(revoked).not.toContain("blob:1");
+    expect(t.state?.shape?.id).toBe(1);
+  });
+
   it("没收到位置之前没有状态", () => {
     const t = new CursorTracker();
     expect(t.addShape(shape(1))).toBe(false);

@@ -60,15 +60,12 @@ export class CursorTracker {
     if (old && old.url !== shape.url) URL.revokeObjectURL?.(old.url);
     this.shapes.delete(shape.id);
     this.shapes.set(shape.id, shape);
-    if (this.shapes.size > MAX_SHAPES) {
-      const [id, first] = this.shapes.entries().next().value as [
-        number,
-        CursorImage,
-      ];
-      if (id !== this.update?.shapeId) {
-        this.shapes.delete(id);
-        URL.revokeObjectURL?.(first.url);
-      }
+    // 从最早的开始丢，跳过正在用的那个（它常常就是最早收到的默认箭头）。
+    for (const [id, s] of this.shapes) {
+      if (this.shapes.size <= MAX_SHAPES) break;
+      if (id === this.update?.shapeId) continue;
+      this.shapes.delete(id);
+      URL.revokeObjectURL?.(s.url);
     }
     if (this.update?.shapeId !== shape.id) return false;
     this.resolve();
