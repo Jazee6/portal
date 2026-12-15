@@ -16,11 +16,39 @@ interface Raw {
 const prefix = "portal:";
 const NAME_KEY = "portal:displayName";
 
+// sessionStorage 被禁用或写满时退回标签页内存：这个标签页照常能连，只是刷新后要重新进入。
+const memory = new Map<string, string>();
+
+function getItem(k: string): string | null {
+  if (memory.has(k)) return memory.get(k)!;
+  try {
+    return sessionStorage.getItem(k);
+  } catch {
+    return null;
+  }
+}
+
+function setItem(k: string, v: string) {
+  try {
+    sessionStorage.setItem(k, v);
+    memory.delete(k);
+  } catch {
+    memory.set(k, v);
+  }
+}
+
+function removeItem(k: string) {
+  memory.delete(k);
+  try {
+    sessionStorage.removeItem(k);
+  } catch {
+    // 不可用。
+  }
+}
+
 export function load(portalId: string): Stored | null {
   try {
-    const raw = JSON.parse(
-      sessionStorage.getItem(prefix + portalId) ?? "null",
-    ) as Raw | null;
+    const raw = JSON.parse(getItem(prefix + portalId) ?? "null") as Raw | null;
     const portalKey = raw && fromBase64Url(raw.key);
     if (!raw || portalKey?.length !== 32) return null;
     const resumeToken = raw.resume ? fromBase64Url(raw.resume) : null;
@@ -40,7 +68,7 @@ export function save(portalId: string, s: Stored): void {
     name: s.displayName,
     resume: s.resumeToken && toBase64Url(s.resumeToken),
   };
-  sessionStorage.setItem(prefix + portalId, JSON.stringify(raw));
+  setItem(prefix + portalId, JSON.stringify(raw));
 }
 
 export function update(portalId: string, patch: Partial<Stored>): void {
@@ -53,7 +81,15 @@ export function takeFragment(portalId: string): void {
   const hash = location.hash.slice(1);
   if (!hash) return;
   const key = fromBase64Url(hash);
-  history.replaceState(history.state, "", location.pathname + location.search);
+  try {
+    history.replaceState(
+      history.state,
+      "",
+      location.pathname + location.search,
+    );
+  } catch {
+    // 某些嵌入环境不允许改地址：至少不能挡住页面加载。
+  }
   if (key?.length !== 32) return;
   const old = load(portalId);
   // 新链接（如 Rotation 后）作废本标签页旧的续连凭据。
@@ -65,7 +101,7 @@ export function takeFragment(portalId: string): void {
 }
 
 export function forget(portalId: string): void {
-  sessionStorage.removeItem(prefix + portalId);
+  removeItem(prefix + portalId);
 }
 
 // 上次使用的显示名，用于预填表单。
