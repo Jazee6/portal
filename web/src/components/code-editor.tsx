@@ -11,6 +11,11 @@ import { tags as t } from "@lezer/highlight";
 import { basicSetup } from "codemirror";
 import { type Ref, useEffect, useImperativeHandle, useRef } from "react";
 
+// 只读时也关掉 contenteditable：否则移动端点一下仍会弹出软键盘。
+function readOnlyExt(readOnly: boolean) {
+  return [EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)];
+}
+
 export interface EditorHandle {
   getText(): string;
   focus(): void;
@@ -128,7 +133,7 @@ export default function CodeEditor({
           theme,
           syntaxHighlighting(highlight),
           EditorView.lineWrapping,
-          editable.current.of(EditorState.readOnly.of(readOnly)),
+          editable.current.of(readOnlyExt(readOnly)),
           language.current.of([]),
           EditorView.updateListener.of((u) => {
             if (u.docChanged) callbacks.current.onDirty();
@@ -156,7 +161,7 @@ export default function CodeEditor({
 
   useEffect(() => {
     view.current?.dispatch({
-      effects: editable.current.reconfigure(EditorState.readOnly.of(readOnly)),
+      effects: editable.current.reconfigure(readOnlyExt(readOnly)),
     });
   }, [readOnly]);
 

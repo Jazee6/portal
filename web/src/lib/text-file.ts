@@ -21,8 +21,9 @@ export function decodeText(bytes: Uint8Array): TextFile | null {
   } catch {
     return null;
   }
-  const crlf = text.split("\r\n").length - 1;
-  const lf = text.split("\n").length - 1 - crlf;
+  // 逐个查找计数：split 会为 5 MiB 的文本一次分配出巨大的数组。
+  const crlf = count(text, "\r\n");
+  const lf = count(text, "\n") - crlf;
   const eol = crlf > 0 && crlf >= lf ? "\r\n" : "\n";
   return { text: text.replace(/\r\n/g, "\n"), eol, bom };
 }
@@ -37,4 +38,11 @@ export function encodeText(text: string, f: Pick<TextFile, "eol" | "bom">) {
   out.set(BOM);
   out.set(body, 3);
   return out;
+}
+
+function count(s: string, sub: string): number {
+  let n = 0;
+  for (let i = s.indexOf(sub); i !== -1; i = s.indexOf(sub, i + sub.length))
+    n++;
+  return n;
 }
