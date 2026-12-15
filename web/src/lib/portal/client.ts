@@ -343,6 +343,9 @@ export class PortalClient {
     clearTimeout(this.resumeTimer);
     this.resumeTimer = undefined;
     this.teardown();
+    // 只断开引用，不清零：这些数组可能与 storage 或下一个实例共享。
+    this.portalKey = null;
+    this.resumeToken = null;
     this.listeners.clear();
     this.controlListeners.clear();
     this.videoListeners.clear();
@@ -682,6 +685,8 @@ export class PortalClient {
     }
     if (this.stale(ws)) return;
     this.session = session;
+    // 临时私钥只用于这一次派生。
+    this.ephemeral = null;
     this.capabilities = ack.capabilities;
   }
 

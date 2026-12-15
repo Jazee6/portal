@@ -172,11 +172,18 @@ export async function deriveSession(
     await crypto.subtle.digest("SHA-256", concat(cPub, hPub)),
   );
   const ikm = concat(portalKey, s);
-  const [c2h, h2c, vc] = await Promise.all([
-    hkdf(ikm, salt, "portal/signal/c2h", KEY_SIZE),
-    hkdf(ikm, salt, "portal/signal/h2c", KEY_SIZE),
-    hkdf(ikm, salt, "portal/vc", 4),
-  ]);
+  let c2h: Bytes, h2c: Bytes, vc: Bytes;
+  try {
+    [c2h, h2c, vc] = await Promise.all([
+      hkdf(ikm, salt, "portal/signal/c2h", KEY_SIZE),
+      hkdf(ikm, salt, "portal/signal/h2c", KEY_SIZE),
+      hkdf(ikm, salt, "portal/vc", 4),
+    ]);
+  } finally {
+    // 尽力清零：共享秘密与 ikm 用完即弃。
+    s.fill(0);
+    ikm.fill(0);
+  }
   const code = new DataView(vc.buffer).getUint32(0) % 10000;
   return { c2h, h2c, verificationCode: String(code).padStart(4, "0") };
 }

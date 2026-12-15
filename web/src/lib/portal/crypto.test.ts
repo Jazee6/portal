@@ -20,12 +20,15 @@ import {
 } from "./cpace";
 import {
   aad,
+  BadPublicKeyError,
+  DecryptError,
   deriveSession,
   ephemeralFromPrivate,
   helloKey,
   joinGrantAad,
   joinKey,
   joinParams,
+  newEphemeral,
   open,
   seal,
 } from "./crypto";
@@ -146,5 +149,45 @@ describe("Portal 共享向量", () => {
     await expect(
       open(k, h(join.sealedGrant), joinGrantAad(join.controllerId)),
     ).rejects.toThrow();
+  });
+});
+
+describe("异常输入", () => {
+  const join = portalVectors.join;
+
+  test("Initiator.finish 遇到无效 Yb 返回 rejected Promise", async () => {
+    const p = joinParams(
+      join.password,
+      join.portalId,
+      join.nameplate,
+      join.controllerId,
+    );
+    const a = await Initiator.start(p, scalarFromBytes(h(join.ya)));
+    const r = a.finish(new Uint8Array(32));
+    expect(r).toBeInstanceOf(Promise);
+    await expect(r).rejects.toThrow(InvalidShareError);
+  });
+
+  test("deriveSession 拒绝全零与截断的 X25519 公钥", async () => {
+    const own = await newEphemeral();
+    const key = new Uint8Array(32).fill(7);
+    await expect(deriveSession(key, own, new Uint8Array(32))).rejects.toThrow(
+      BadPublicKeyError,
+    );
+    await expect(
+      deriveSession(key, own, new Uint8Array(31).fill(9)),
+    ).rejects.toThrow(BadPublicKeyError);
+  });
+
+  test("截断密文与篡改 AAD 解不开", async () => {
+    const k = new Uint8Array(32).fill(3);
+    const ad = aad(EnvelopeKind.HELLO, "a", "b");
+    const sealed = await seal(k, new Uint8Array([1, 2, 3]), ad);
+    await expect(open(k, sealed.subarray(0, 10), ad)).rejects.toThrow(
+      DecryptError,
+    );
+    await expect(
+      open(k, sealed, aad(EnvelopeKind.HELLO, "a", "c")),
+    ).rejects.toThrow(DecryptError);
   });
 });

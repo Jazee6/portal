@@ -141,7 +141,7 @@ export class Initiator {
   }
 
   // 收到响应方的 Yb 后计算 ISK。
-  finish(yb: Uint8Array): Promise<Bytes> {
+  async finish(yb: Uint8Array): Promise<Bytes> {
     const k = scalarMultVfy(this.y, yb);
     return isk(
       this.p.sid,
