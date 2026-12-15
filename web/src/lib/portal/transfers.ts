@@ -39,6 +39,10 @@ interface Job {
   retryAt: number;
   dc: RTCDataChannel | null;
   transferId: string;
+  // 这次运行开始时 Host 那边已有的字节数：之后超过它才算有进展。
+  base?: number;
+  // 运行中取消时打断等待（由 runDownload 设置）。
+  interrupt?: () => void;
 }
 
 interface UploadJob extends Job {
@@ -169,10 +173,16 @@ export class Transfers {
   cancel(id: number): void {
     const j = this.jobs.find((x) => x.t.id === id);
     if (!j || !isActive(j.t.status)) return;
+    const running = j.t.status === "running";
     j.cancelled = true;
     if (j.transferId) this.fs.cancel(j.transferId);
     closeChannel(j.dc);
-    if (j.kind === "download") void j.target.abort();
+    // 正在收数据的下载由 runDownload 等在途写入结束后再中止目标，免得 abort 与 write 同时进行。
+    // 还没开始收数据时没有在途写入，直接中止（abort 可重复调用，打开之后 runDownload 会再中止一次）。
+    if (j.kind === "download") {
+      if (running && j.interrupt) j.interrupt();
+      else void j.target.abort();
+    }
     j.t.status = "cancelled";
     this.changed();
     this.pump();
@@ -183,6 +193,7 @@ export class Transfers {
     const j = this.jobs.find((x) => x.t.id === id);
     if (!j || j.t.status !== "failed") return;
     if (j.kind === "upload" && overwrite) j.overwrite = true;
+    if (j.kind === "upload") j.hash = null;
     // 写入目标已中止：不能续传的目标、目录 zip（Host 不接受 offset）和已变化的文件都从头下载。
     if (
       j.kind === "download" &&
@@ -232,6 +243,7 @@ export class Transfers {
     j.t.status = "running";
     this.changed();
     const before = j.t.bytes;
+    j.base = undefined;
     try {
       if (j.kind === "upload") await this.runUpload(j);
       else await this.runDownload(j);
@@ -243,7 +255,7 @@ export class Transfers {
     } catch (e) {
       if (j.cancelled) return;
       closeChannel(j.dc);
-      if (j.t.bytes > before) j.failures = 0;
+      if (j.t.bytes > (j.base ?? before)) j.failures = 0;
       j.failures++;
       if (this.retryable(j, e) && j.failures <= MAX_FAILURES) {
         j.t.status = "waiting";
@@ -285,9 +297,11 @@ export class Transfers {
   // ===== 上传 =====
 
   private async runUpload(j: UploadJob) {
-    j.hash ??= hashFile(j.file, () => j.cancelled);
-    // 哈希出错（文件读不出来）时尽早失败。
-    j.hash.catch(() => {});
+    const hash = (j.hash ??= hashFile(j.file, () => j.cancelled));
+    // 读不出来时不留着失败的结果：下次运行重新算。
+    hash.catch(() => {
+      if (j.hash === hash) j.hash = null;
+    });
     let opened;
     try {
       opened = await this.fs.uploadOpen({
@@ -311,43 +325,62 @@ export class Transfers {
     }
     j.transferId = opened.transferId;
     let pos = Number(opened.offset);
+    j.base = pos;
     this.progress(j, pos);
-    if (pos < j.file.size) {
-      const dc = await this.fs.openTransfer(j.transferId);
-      j.dc = dc;
-      if (j.cancelled) return closeChannel(dc);
-      const max = this.fs.maxMessageSize();
-      dc.bufferedAmountLowThreshold = LOW_WATER;
-      while (pos < j.file.size) {
-        const block = new Uint8Array(
-          await j.file.slice(pos, pos + READ_BLOCK).arrayBuffer(),
-        );
-        for (let o = 0; o < block.length; o += max) {
-          if (j.cancelled) return;
-          await drain(dc);
-          send(dc, block.subarray(o, o + max));
+    // Host 写入出错（磁盘满等）时推送带错误的 TransferFinished 再关通道：报这个错误，不当断线重试。
+    let hostError: FsError | null = null;
+    const id = j.transferId;
+    this.finishedWaiters.set(id, (f) => {
+      if (!f.error) return;
+      hostError = new FsError(f.error.code, f.error.message);
+      closeChannel(j.dc);
+    });
+    try {
+      if (pos < j.file.size) {
+        const dc = await this.fs.openTransfer(id);
+        j.dc = dc;
+        if (j.cancelled) return closeChannel(dc);
+        const max = this.fs.maxMessageSize();
+        dc.bufferedAmountLowThreshold = LOW_WATER;
+        while (pos < j.file.size) {
+          const block = new Uint8Array(
+            await j.file.slice(pos, pos + READ_BLOCK).arrayBuffer(),
+          );
+          // 本地文件在上传期间变短了：读不到数据，不能原地空转。
+          if (!block.length) {
+            j.hash = null;
+            throw new FsError(ErrorCode.IO, "file changed while uploading");
+          }
+          for (let o = 0; o < block.length; o += max) {
+            if (j.cancelled) return;
+            await drain(dc);
+            send(dc, block.subarray(o, o + max));
+          }
+          pos += block.length;
+          this.progress(j, pos);
         }
-        pos += block.length;
-        this.progress(j, pos);
       }
-    }
-    let sum: Uint8Array;
-    try {
-      sum = await j.hash;
-    } catch {
-      j.hash = null;
-      throw new FsError(ErrorCode.IO, "cannot read file");
-    }
-    if (j.cancelled) return;
-    try {
-      await this.fs.uploadCommit(j.transferId, sum);
+      let sum: Uint8Array;
+      try {
+        sum = await hash;
+      } catch {
+        throw new FsError(ErrorCode.IO, "cannot read file");
+      }
+      if (j.cancelled) return;
+      try {
+        await this.fs.uploadCommit(id, sum);
+      } catch (e) {
+        // 校验失败或目标冲突：Host 已删除 .portal-part 并作废该传输。
+        if (e instanceof FsError && e.code !== ErrorCode.CANCELLED)
+          j.transferId = "";
+        throw e;
+      }
+      this.progress(j, j.file.size);
     } catch (e) {
-      // 校验失败或目标冲突：Host 已删除 .portal-part 并作废该传输。
-      if (e instanceof FsError && e.code !== ErrorCode.CANCELLED)
-        j.transferId = "";
-      throw e;
+      throw (hostError as FsError | null) ?? e;
+    } finally {
+      this.finishedWaiters.delete(id);
     }
-    this.progress(j, j.file.size);
   }
 
   // ===== 下载 =====
@@ -360,8 +393,13 @@ export class Transfers {
       expectedSize: offset > 0 ? j.expected?.size : undefined,
       expectedModifiedAtUnixMs: offset > 0 ? j.expected?.modified : undefined,
     });
-    if (j.cancelled) return this.fs.cancel(opened.transferId);
+    if (j.cancelled) {
+      this.fs.cancel(opened.transferId);
+      await j.target.abort();
+      return;
+    }
     j.transferId = opened.transferId;
+    j.base = offset;
     j.archive = opened.archive;
     if (!j.expected) {
       j.expected = { size: opened.size, modified: opened.modifiedAtUnixMs };
@@ -380,11 +418,17 @@ export class Transfers {
     try {
       await j.target.open(offset, j.t.size);
       j.opened = true;
+      if (j.cancelled) throw new FsError(ErrorCode.CANCELLED);
       const dc = await this.fs.openTransfer(opened.transferId);
       j.dc = dc;
+      if (j.cancelled) {
+        closeChannel(dc);
+        throw new FsError(ErrorCode.CANCELLED);
+      }
       let received = 0;
       let failed: unknown = null;
       await new Promise<void>((resolve, reject) => {
+        j.interrupt = () => reject(new FsError(ErrorCode.CANCELLED));
         let closeTimer: ReturnType<typeof setTimeout> | undefined;
         const check = () => {
           const f = finished as TransferFinished | null;
@@ -422,17 +466,21 @@ export class Transfers {
       });
       await writing;
       if (failed) throw new FsError(ErrorCode.IO, String(failed));
-      if (j.cancelled) return;
+      if (j.cancelled) throw new FsError(ErrorCode.CANCELLED);
       await j.target.close();
     } catch (e) {
-      // 已写入的部分先提交，续传时从这里接着写。
-      if (j.opened && j.target.resumable) {
-        stopped = true;
-        await writing.catch(() => {});
+      stopped = true;
+      await writing.catch(() => {});
+      if (j.cancelled) {
+        // 取消：不留下写了一半的文件。
+        await j.target.abort().catch(() => {});
+      } else if (j.opened && j.target.resumable) {
+        // 已写入的部分先提交，续传时从这里接着写。
         await j.target.close().catch(() => {});
       }
       throw e;
     } finally {
+      j.interrupt = undefined;
       this.finishedWaiters.delete(opened.transferId);
     }
   }

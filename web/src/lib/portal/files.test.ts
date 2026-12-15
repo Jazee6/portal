@@ -523,8 +523,25 @@ test("离开 Portal 时取消进行中的下载并中止写入目标", async () 
   await waitFor(t, 1, "running");
   c.dispose();
   expect(t.getSnapshot()[0]?.status).toBe("cancelled");
+  // 等在途的写入结束后才中止目标。
+  for (let i = 0; i < 100 && !aborted; i++)
+    await new Promise((r) => setTimeout(r, 5));
   expect(aborted).toBe(1);
   expect(fs.isUsable()).toBe(false);
+});
+
+test("上传期间本地文件变短：报错，不空转", async () => {
+  const { c, fs } = setup();
+  new FakeHost(c);
+  const t = new Transfers(fs);
+  const file = {
+    name: "s.bin",
+    size: 1000,
+    slice: () => new Blob([]),
+  } as unknown as File;
+  t.upload([{ file, path: "/s.bin" }]);
+  await waitFor(t, 1, "failed");
+  expect(t.getSnapshot()[0]?.error).toBe(ErrorCode.IO);
 });
 
 describe("readFile / saveFile", () => {
