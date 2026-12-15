@@ -2,6 +2,8 @@ package portal
 
 import (
 	"bytes"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +21,8 @@ type fakeClipboard struct {
 	count  int64
 	clip   desktop.Clip
 	writes int
+	// block 非 nil 时 Write 先通知 entered，再等 block 关闭（模拟写入很慢）。测试开始前设置。
+	block, entered chan struct{}
 }
 
 func (f *fakeClipboard) ChangeCount() int64 {
@@ -34,6 +38,13 @@ func (f *fakeClipboard) Read() (desktop.Clip, int64, error) {
 }
 
 func (f *fakeClipboard) Write(c desktop.Clip) (int64, error) {
+	if f.block != nil {
+		select {
+		case f.entered <- struct{}{}:
+		default:
+		}
+		<-f.block
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.count++
@@ -147,6 +158,20 @@ func (cc *clipConn) sendFrame(f *portalv1.ClipboardFrame) {
 // write 按网页端的方式分块发送内容，返回 ack。
 func (cc *clipConn) write(c desktop.Clip) *portalv1.ClipboardAck {
 	cc.t.Helper()
+	id := cc.send(c)
+	for {
+		if e := cc.next(); e.ack != nil {
+			if e.ack.GetId() != id {
+				cc.t.Fatalf("ack id %d，期望 %d", e.ack.GetId(), id)
+			}
+			return e.ack
+		}
+	}
+}
+
+// send 分块发送内容，不等 ack，返回它的 id。
+func (cc *clipConn) send(c desktop.Clip) uint32 {
+	cc.t.Helper()
 	cc.nextID++
 	cc.sendFrame(&portalv1.ClipboardFrame{Frame: &portalv1.ClipboardFrame_Begin{Begin: &portalv1.ClipboardBegin{
 		Id: cc.nextID, TextSize: uint32(len(c.Text)), PngSize: uint32(len(c.PNG)),
@@ -157,14 +182,7 @@ func (cc *clipConn) write(c desktop.Clip) *portalv1.ClipboardAck {
 		cc.sendFrame(&portalv1.ClipboardFrame{Frame: &portalv1.ClipboardFrame_Data{Data: data[:n]}})
 		data = data[n:]
 	}
-	for {
-		if e := cc.next(); e.ack != nil {
-			if e.ack.GetId() != cc.nextID {
-				cc.t.Fatalf("ack id %d，期望 %d", e.ack.GetId(), cc.nextID)
-			}
-			return e.ack
-		}
-	}
+	return cc.nextID
 }
 
 func (cc *clipConn) waitClosed() {
@@ -311,4 +329,54 @@ func TestClipAssemblerNoPrealloc(t *testing.T) {
 	if cap(a.buf) > clipChunk {
 		t.Fatalf("预先分配了 %d 字节", cap(a.buf))
 	}
+}
+
+// 排队等写的内容在写入前被收回输入权：不再写入系统剪贴板，回 PERMISSION_DENIED。
+func TestClipboardWriteRevokedWhileQueued(t *testing.T) {
+	h, cb := startClipboard(t, nil)
+	cb.block, cb.entered = make(chan struct{}), make(chan struct{}, 1)
+	unblock := sync.OnceFunc(func() { close(cb.block) })
+	t.Cleanup(unblock)
+	a := h.connected("Alice")
+	a.driverChanged()
+	ac := a.openClipboard()
+	ac.next()
+
+	first := ac.send(desktop.Clip{Text: "one"})
+	select {
+	case <-cb.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("第一次写入没有开始")
+	}
+	second := ac.send(desktop.Clip{Text: "two"})
+	time.Sleep(200 * time.Millisecond) // 让第二份到达 Host 并排队
+	h.p.ToggleDriverLock()
+	a.driverChanged()
+	time.Sleep(50 * time.Millisecond)
+	unblock()
+
+	acks := map[uint32]portalv1.ErrorCode{}
+	for len(acks) < 2 {
+		if e := ac.next(); e.ack != nil {
+			acks[e.ack.GetId()] = e.ack.GetError()
+		}
+	}
+	if acks[first] != 0 || acks[second] != portalv1.ErrorCode_ERROR_CODE_PERMISSION_DENIED {
+		t.Fatalf("acks = %v", acks)
+	}
+	if got, n := cb.get(); n != 1 || got.Text != "one" {
+		t.Fatalf("系统剪贴板：%q，写入 %d 次", got.Text, n)
+	}
+}
+
+// Portal 结束后不留下剪贴板订阅的发送 goroutine。
+func TestClipboardSubsEndWithPortal(t *testing.T) {
+	h, _ := startClipboard(t, nil)
+	a := h.connected("Alice")
+	a.openClipboard().next()
+	_ = h.stop() // Run 以 "portal closed" 结束
+	waitFor(t, "clipSub 的 goroutine 结束", func() bool {
+		buf := make([]byte, 1<<20)
+		return !strings.Contains(string(buf[:runtime.Stack(buf, true)]), "(*clipSub).run")
+	})
 }
