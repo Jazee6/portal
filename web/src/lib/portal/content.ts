@@ -60,8 +60,17 @@ export async function readFile(
   });
   let dc: RTCDataChannel | null = null;
   try {
-    if (signal?.aborted) throw signal.reason;
+    // 已中止也要告诉 Host，否则它那边的下载要等超时才释放。
+    if (signal?.aborted) {
+      fs.cancel(id);
+      throw signal.reason;
+    }
     dc = await fs.openTransfer(id);
+    // 打开期间中止了：之后再注册的 abort 监听不会触发。
+    if (signal?.aborted) {
+      fs.cancel(id);
+      throw signal.reason;
+    }
     const ch = dc;
     const bytes = new Uint8Array(size);
     let received = 0;
