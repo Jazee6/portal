@@ -71,6 +71,8 @@ import { m } from "@/paraglide/messages.js";
 const CodeEditor = lazy(() => import("@/components/code-editor"));
 const MarkdownPreview = lazy(() => import("@/components/markdown-preview"));
 
+const REVOKE_DELAY_MS = 60_000;
+
 type Load =
   | { status: "loading" }
   | { status: "error"; message: string }
@@ -171,9 +173,11 @@ export function FileViewer({
 
   // blob URL 跟着 load 走：断线续连不会重新读取，不能在加载 effect 的 cleanup 里回收。
   const mediaUrl = load.status === "media" ? load.url : "";
+  // 晚一分钟回收：刚在新标签页打开的 PDF 等还要用它加载。
   useEffect(
     () => () => {
-      if (mediaUrl.startsWith("blob:")) URL.revokeObjectURL(mediaUrl);
+      if (mediaUrl.startsWith("blob:"))
+        setTimeout(() => URL.revokeObjectURL(mediaUrl), REVOKE_DELAY_MS);
     },
     [mediaUrl],
   );
@@ -473,7 +477,8 @@ function TextEditor({
   });
 
   const save = async (force = false) => {
-    if (!editable || saving || !usable) return;
+    // Mod-s 在没有修改时不保存，免得白白刷新修改时间。
+    if (!editable || saving || !usable || (!force && !dirty)) return;
     const text = editor.current?.getText() ?? load.file.text;
     setSaving(true);
     try {
@@ -509,7 +514,8 @@ function TextEditor({
   const onDirty = useCallback(() => setDirty(true), []);
 
   const switchMode = (v: "preview" | "edit") => {
-    if (v === "preview") setPreviewText(editor.current?.getText() ?? "");
+    if (v === "preview")
+      setPreviewText(editor.current?.getText() ?? load.file.text);
     setMode(v);
     if (v === "edit") requestAnimationFrame(() => editor.current?.focus());
   };
