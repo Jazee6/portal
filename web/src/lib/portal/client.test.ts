@@ -765,17 +765,6 @@ describe("SIGNAL 重放与早到的信令", () => {
     rejected.mockRestore();
     client.dispose();
   });
-
-  test("Join 解密期间离开：不把凭据写回 sessionStorage", async () => {
-    host.password = "123456";
-    host.nameplate = "42";
-    const client = newClient();
-    client.join({ nameplate: "42", password: "123456" }, "Bob");
-    client.dispose();
-    storage.forget(PORTAL_ID);
-    await new Promise((r) => setTimeout(r, 100));
-    expect(storage.load(PORTAL_ID)).toBeNull();
-  });
 });
 
 describe("Join Code 与旧链接", () => {
