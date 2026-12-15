@@ -4,7 +4,7 @@ import { DocsMarkdown } from "@/components/docs-markdown";
 import { Skeleton } from "@/components/ui/skeleton";
 import { docTitle, isDocPage } from "@/lib/docs";
 import { m } from "@/paraglide/messages.js";
-import { getLocale } from "@/paraglide/runtime.js";
+import { baseLocale, getLocale } from "@/paraglide/runtime.js";
 
 // 每页每种语言一个 Markdown 文件，按需加载。
 const sources = import.meta.glob<string>("../../docs/*/*.md", {
@@ -18,8 +18,12 @@ export const Route = createFileRoute("/docs/$page")({
       throw redirect({ to: "/docs/$page", params: { page: "usage" } });
     }
   },
+  // 当前语言缺这一页时退回 baseLocale。
   loader: ({ params }) =>
-    sources[`../../docs/${getLocale()}/${params.page}.md`]!(),
+    (
+      sources[`../../docs/${getLocale()}/${params.page}.md`] ??
+      sources[`../../docs/${baseLocale}/${params.page}.md`]!
+    )(),
   pendingComponent: DocsPending,
   component: DocsPage,
 });
