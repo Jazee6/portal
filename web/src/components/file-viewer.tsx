@@ -641,8 +641,8 @@ const SVG_MIME = "image/svg+xml";
 function dataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
-    r.onload = () => resolve(r.result as string);
-    r.onerror = () => reject(r.error);
+    r.addEventListener("load", () => resolve(r.result as string));
+    r.addEventListener("error", () => reject(r.error));
     r.readAsDataURL(blob);
   });
 }

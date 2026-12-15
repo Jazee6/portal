@@ -127,17 +127,14 @@ async function run(t: ScriptTransformer) {
   const reader = t.readable.getReader();
   const writer = t.writable.getWriter();
   try {
-    await pump(reader, writer);
+    await pump();
   } finally {
     // 读写出错也要释放硬件解码器；关掉端口，主线程那一端随之断开。
     closeDecoder();
     port.close();
   }
 
-  async function pump(
-    reader: ReadableStreamDefaultReader<RTCEncodedVideoFrame>,
-    writer: WritableStreamDefaultWriter<RTCEncodedVideoFrame>,
-  ) {
+  async function pump() {
     for (;;) {
       const { value: f, done } = await reader.read();
       if (done) break;
