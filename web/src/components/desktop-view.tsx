@@ -292,8 +292,18 @@ export function DesktopView() {
   useEffect(() => {
     const kb = keyboard();
     if (!fullscreen || !inputOn || !kb?.lock) return;
-    kb.lock().catch(() => {});
-    return () => kb.unlock?.();
+    let active = true;
+    kb.lock().then(
+      // 锁定决议前已退出全屏或停用输入：cleanup 的 unlock 先跑了，这里补一次。
+      () => {
+        if (!active) kb.unlock?.();
+      },
+      () => {},
+    );
+    return () => {
+      active = false;
+      kb.unlock?.();
+    };
   }, [fullscreen, inputOn]);
 
   const toggleFullscreen = () => {
@@ -964,6 +974,9 @@ function Surface({
         const values = cssCursor(shape, scale, devicePixelRatio);
         if (!values.length) surface.style.cursor = "";
         for (const v of values) surface.style.cursor = v;
+      } else if (surface.style.cursor === "none") {
+        // 刚从隐藏切回可见、新形状还没解码好：先用本地默认光标。
+        surface.style.cursor = "";
       }
     }
     const place = (img: HTMLImageElement | null, x: number, y: number) => {
@@ -1433,9 +1446,11 @@ function Surface({
     );
   };
   const onKeyUp = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return;
-    e.preventDefault();
     const code = hostKeyCode(e.code, mac, hostOs);
+    // 组合中的松开交给输入法，但修饰键要照常松开，否则组合前按下的修饰键会卡住。
+    if (e.nativeEvent.isComposing && !(code && MODIFIER_CODES.has(code)))
+      return;
+    e.preventDefault();
     runKey(() =>
       input.key(code, false, false, mac && isMetaCode(e.code), e.code),
     );
