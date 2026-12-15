@@ -137,6 +137,8 @@ type ControlListener = (
 ) => void;
 
 const RESUME_WINDOW_MS = 60_000;
+// WebSocket.OPEN（测试里的 WebSocket 是替身，不用它的静态常量）。
+const WS_OPEN = 1;
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_MESSAGE = 64 << 10;
 
@@ -216,6 +218,10 @@ export class PortalClient {
   private cpace: Initiator | null = null;
   private ephemeral: Ephemeral | null = null;
   private helloSent = false;
+  // 本条信令连接上已收到 Admitted（teardown 时清除）：之后重放的 Admitted / ApprovalPending / Rejected 一律忽略。
+  private admitted = false;
+  // startJoin 的第一个 await 之前就占住，防止 HostStatus 重复到达时并发发出两份 JoinRequest。
+  private joinStarted = false;
   private session: Session | null = null;
   private replyTimer: ReturnType<typeof setTimeout> | undefined;
   private inbound: Promise<void> = Promise.resolve();
@@ -357,7 +363,9 @@ export class PortalClient {
   }
 
   private send(kind: EnvelopeKind, payload: Bytes) {
-    this.ws?.send(
+    // CONNECTING 时 send 会抛错，CLOSING / CLOSED 时数据被丢弃。
+    if (this.ws?.readyState !== WS_OPEN) return;
+    this.ws.send(
       toBinary(
         ControllerFrameSchema,
         create(ControllerFrameSchema, {
@@ -411,7 +419,7 @@ export class PortalClient {
       clearTimeout(this.replyTimer);
       return;
     }
-    if (this.pendingJoin && !this.cpace)
+    if (this.pendingJoin && !this.joinStarted)
       return this.startJoin(this.pendingJoin);
     if (!this.pendingJoin && !this.helloSent) return this.sendHello();
     // Host 断线又恢复时，重新计算等待回复的时限。
@@ -458,6 +466,8 @@ export class PortalClient {
   // ===== Join Code（CPace）=====
 
   private async startJoin(code: JoinCode) {
+    this.joinStarted = true;
+    const ws = this.ws;
     const a = await Initiator.start(
       joinParams(
         code.password,
@@ -466,6 +476,7 @@ export class PortalClient {
         this.controllerId,
       ),
     );
+    if (this.stale(ws)) return;
     this.cpace = a;
     this.send(
       EnvelopeKind.JOIN,
@@ -500,6 +511,7 @@ export class PortalClient {
     }
     if (m.message.case !== "response") return;
     clearTimeout(this.replyTimer);
+    const ws = this.ws;
     let portalKey: Bytes;
     try {
       const isk = await this.cpace.finish(m.message.value.share);
@@ -514,10 +526,13 @@ export class PortalClient {
       }
       portalKey = copy(grant.portalKey);
     } catch (e) {
+      if (this.stale(ws)) return;
       return this.close(
         e instanceof InvalidShareError ? "joinInvalid" : "joinWrong",
       );
     }
+    // 解密期间离开了（或已重连）：不能把凭据写回已清除的 sessionStorage。
+    if (this.stale(ws)) return;
     this.portalKey = portalKey;
     this.pendingJoin = null;
     storage.save(this.portalId, { portalKey, displayName: this.displayName });
@@ -529,31 +544,35 @@ export class PortalClient {
   private async sendHello() {
     if (!this.portalKey) return;
     this.helloSent = true;
-    this.ephemeral = await newEphemeral();
+    const ws = this.ws;
+    const portalKey = this.portalKey;
+    const ephemeral = await newEphemeral();
+    if (this.stale(ws)) return;
+    this.ephemeral = ephemeral;
     const hello = create(HelloSchema, {
       protocol: { major: PROTOCOL_MAJOR, minor: PROTOCOL_MINOR },
       webVersion: WEB_VERSION,
       displayName: this.displayName,
-      publicKey: this.ephemeral.publicKey,
+      publicKey: ephemeral.publicKey,
       resumeToken: this.resumeToken ?? undefined,
       // 认得出主视频轨，Host 可以多带一个色度辅助视频段（4:4:4）。
       auxVideo: true,
       audio: true,
     });
-    this.send(
-      EnvelopeKind.HELLO,
-      await seal(
-        await helloKey(this.portalKey),
-        toBinary(HelloSchema, hello),
-        aad(EnvelopeKind.HELLO, this.controllerId, HOST_ID),
-      ),
+    const sealed = await seal(
+      await helloKey(portalKey),
+      toBinary(HelloSchema, hello),
+      aad(EnvelopeKind.HELLO, this.controllerId, HOST_ID),
     );
+    if (this.stale(ws)) return;
+    this.send(EnvelopeKind.HELLO, sealed);
     // Host 解不开 Hello 时不回复：多半是链接不完整或已失效。
     this.armReplyTimer("linkInvalid");
   }
 
   private async onHelloReply(payload: Uint8Array) {
     if (!this.portalKey || !this.ephemeral || this.session) return;
+    const ws = this.ws;
     let reply;
     try {
       reply = fromBinary(
@@ -567,6 +586,7 @@ export class PortalClient {
     } catch {
       return;
     }
+    if (this.stale(ws)) return;
     clearTimeout(this.replyTimer);
     if (reply.reply.case === "reject") {
       const r = reply.reply.value;
@@ -593,15 +613,19 @@ export class PortalClient {
     const major = ack.protocol?.major ?? 0;
     if (major > PROTOCOL_MAJOR) return this.close("webOutdated");
     if (major < PROTOCOL_MIN_MAJOR) return this.close("hostOutdated");
+    let session: Session;
     try {
-      this.session = await deriveSession(
+      session = await deriveSession(
         this.portalKey,
         this.ephemeral,
         ack.publicKey,
       );
     } catch {
+      if (this.stale(ws)) return;
       return this.close("network");
     }
+    if (this.stale(ws)) return;
+    this.session = session;
     this.capabilities = ack.capabilities;
   }
 
@@ -611,18 +635,26 @@ export class PortalClient {
     message: MessageInitShape<typeof SignalMessageSchema>["message"],
   ) {
     if (!this.session) return;
-    this.send(
-      EnvelopeKind.SIGNAL,
-      await seal(
-        this.session.c2h,
-        toBinary(SignalMessageSchema, create(SignalMessageSchema, { message })),
-        aad(EnvelopeKind.SIGNAL, this.controllerId, HOST_ID),
-      ),
+    const ws = this.ws;
+    const session = this.session;
+    const sealed = await seal(
+      session.c2h,
+      toBinary(SignalMessageSchema, create(SignalMessageSchema, { message })),
+      aad(EnvelopeKind.SIGNAL, this.controllerId, HOST_ID),
     );
+    // 加密期间重连了：旧会话的密文不能发到新连接上。
+    if (this.stale(ws) || this.session !== session) return;
+    this.send(EnvelopeKind.SIGNAL, sealed);
+  }
+
+  // 异步步骤 await 之后：已离开，或信令连接已换成另一条。
+  private stale(ws: WebSocket | null): boolean {
+    return this.disposed || this.ws !== ws;
   }
 
   private async onSignal(payload: Uint8Array) {
     if (!this.session) return;
+    const ws = this.ws;
     let m: SignalMessage;
     try {
       m = fromBinary(
@@ -636,16 +668,22 @@ export class PortalClient {
     } catch {
       return;
     }
+    if (this.stale(ws)) return;
+    // 威胁模型里 Beacon 不可信：它可以重放本次连接上更早的密文（docs/architecture.md §4.6）。
+    // 接纳之后的 ApprovalPending / Admitted / Rejected 只能是重放。
     switch (m.message.case) {
       case "approvalPending":
+        if (this.admitted) return;
         return this.set({
           phase: "approval",
           verificationCode: this.session.verificationCode,
           timeoutSeconds: m.message.value.timeoutSeconds,
         });
       case "admitted":
+        if (this.admitted) return;
         return this.onAdmitted(m.message.value);
       case "rejected":
+        if (this.admitted) return;
         return this.close(
           m.message.value.code === ErrorCode.APPROVAL_TIMEOUT
             ? "approvalTimeout"
@@ -666,6 +704,7 @@ export class PortalClient {
   }
 
   private onAdmitted(a: { accessLevel: AccessLevel; resumeToken: Uint8Array }) {
+    this.admitted = true;
     this.resumeToken = copy(a.resumeToken);
     // TURN 已被吊销时，重新进入不算恢复：只能中继的连接会一直连不上，续连窗口到期后结束。
     if (!this.turnQuotaExceeded) this.resumeDeadline = 0;
@@ -682,7 +721,7 @@ export class PortalClient {
       turnQuotaExceeded: this.turnQuotaExceeded,
     });
     // IceServers 可能先于 Admitted 被处理（两者经不同路径到达）。
-    if (this.iceServers && !this.pc) this.createPeer();
+    if (this.iceServers && !this.pc) return this.createPeer();
   }
 
   // ===== WebRTC =====
@@ -690,13 +729,18 @@ export class PortalClient {
   private onIceServers(s: IceServers) {
     this.iceServers = s;
     if (this.pc) {
-      this.pc.setConfiguration({ iceServers: toRtc(s) });
+      try {
+        this.pc.setConfiguration({ iceServers: toRtc(s) });
+      } catch {
+        // 连接正在关闭，或 ICE 服务器地址无效：沿用原来的配置。
+      }
       return;
     }
-    if (this.state.phase === "admitted") this.createPeer();
+    // 只在本条信令连接已被接纳时建连：续连等待期间（rtc: reconnecting）state 仍是 admitted。
+    if (this.admitted) return this.createPeer();
   }
 
-  private createPeer() {
+  private async createPeer() {
     const pc = new this.env.RTCPeerConnection({
       iceServers: toRtc(this.iceServers!),
     });
@@ -748,9 +792,13 @@ export class PortalClient {
         this.lost("connectionLost");
       }
     }, this.connectTimeoutMs);
+    // 在 inbound 链里按顺序处理完，之后到达的信令才轮到。
     const early = this.earlySignals;
     this.earlySignals = [];
-    for (const m of early) void this.onRtcSignal(m);
+    for (const m of early) {
+      if (this.pc !== pc) break;
+      await this.onRtcSignal(m);
+    }
   }
 
   private attachControl(dc: RTCDataChannel) {
@@ -869,10 +917,14 @@ export class PortalClient {
         const d = m.message.value;
         if (d.type !== SdpType.OFFER) return;
         await pc.setRemoteDescription({ type: "offer", sdp: d.sdp });
+        if (this.pc !== pc) return;
         const pending = this.remoteCandidates;
         this.remoteCandidates = [];
-        for (const c of pending) await pc.addIceCandidate(c);
+        // 个别候选被拒绝（地址族不支持等）不能耽误应答。
+        for (const c of pending) await pc.addIceCandidate(c).catch(() => {});
+        if (this.pc !== pc) return;
         const answer = await pc.createAnswer();
+        if (this.pc !== pc) return;
         // 不加 stereo=1 时 Chrome 和 Safari 按单声道解码 System Audio（见 protocol.md §7 音频）。
         // 改过的 answer 被拒绝时用原样的，只是声音变成单声道，不能让连接失败。
         const sdp = answer.sdp ?? "";
@@ -886,6 +938,7 @@ export class PortalClient {
             await pc.setLocalDescription(answer);
           }
         }
+        if (this.pc !== pc) return;
         await this.sendSignal({
           case: "description",
           value: { type: SdpType.ANSWER, sdp: pc.localDescription?.sdp ?? "" },
@@ -900,7 +953,7 @@ export class PortalClient {
           usernameFragment: c.usernameFragment ?? null,
         };
         if (!pc.remoteDescription) this.remoteCandidates.push(init);
-        else await pc.addIceCandidate(init);
+        else await pc.addIceCandidate(init).catch(() => {});
       }
     } catch {
       // 无效的 SDP 或候选：等待连接失败后续连。
@@ -985,8 +1038,10 @@ export class PortalClient {
     this.closePeer();
     this.controllerId = "";
     this.cpace = null;
+    this.joinStarted = false;
     this.ephemeral = null;
     this.helloSent = false;
+    this.admitted = false;
     this.session = null;
     this.iceServers = null;
     this.inbound = Promise.resolve();

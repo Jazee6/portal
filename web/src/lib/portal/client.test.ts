@@ -87,6 +87,7 @@ function frame(f: FrameInit) {
 
 class FakeSocket {
   binaryType = "";
+  readyState = 1;
   private messageListener: ((e: { data: ArrayBuffer }) => void) | null = null;
   private closeListener: (() => void) | null = null;
   closed = false;
@@ -113,6 +114,7 @@ class FakeSocket {
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.readyState = 3;
     this.closeListener?.();
   }
 
@@ -702,6 +704,77 @@ describe("TURN 凭证续期", () => {
       phase: "admitted",
       rtc: "connected",
     });
+  });
+});
+
+describe("SIGNAL 重放与早到的信令", () => {
+  test("连通后重放 Admitted / ApprovalPending / Rejected：不改变状态", async () => {
+    const { client } = await connectControl();
+    await admit(sockets[0]!, AccessLevel.VIEW);
+    await sockets[0]!.signal({
+      case: "approvalPending",
+      value: { timeoutSeconds: 60 },
+    });
+    await sockets[0]!.signal({
+      case: "rejected",
+      value: { code: ErrorCode.APPROVAL_DENIED },
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(client.getState()).toMatchObject({
+      phase: "admitted",
+      rtc: "connected",
+      access: AccessLevel.FULL,
+    });
+  });
+
+  test("候选与 Offer 先于 IceServers 到达，个别候选被拒绝也照常应答", async () => {
+    peers = [];
+    storeLink(host.portalKey);
+    const client = newClient({
+      env: {
+        WebSocket: FakeSocket as unknown as typeof WebSocket,
+        RTCPeerConnection: FakePeer as unknown as typeof RTCPeerConnection,
+      },
+    });
+    client.enter("Alice");
+    await until(client, (s) => s.phase === "admitted");
+    const ws = sockets[0]!;
+    // 候选甚至先于 Offer：要等设好远端描述后再加。
+    await ws.signal({
+      case: "iceCandidate",
+      value: { candidate: "bad", sdpMid: "0" },
+    });
+    await ws.signal({
+      case: "iceCandidate",
+      value: { candidate: "good", sdpMid: "0" },
+    });
+    await ws.signal({
+      case: "description",
+      value: { type: SdpType.OFFER, sdp: "first" },
+    });
+    const rejected = vi
+      .spyOn(FakePeer.prototype, "addIceCandidate")
+      .mockImplementation(async (c?: RTCIceCandidateInit) => {
+        if (c?.candidate === "bad") throw new Error("bad candidate");
+      });
+    ws.deliver({ case: "iceServers", value: { servers: [] } });
+    await vi.waitFor(() =>
+      expect(peers[0]?.localDescription?.sdp).toBe("answer to first"),
+    );
+    expect(rejected).toHaveBeenCalledTimes(2);
+    rejected.mockRestore();
+    client.dispose();
+  });
+
+  test("Join 解密期间离开：不把凭据写回 sessionStorage", async () => {
+    host.password = "123456";
+    host.nameplate = "42";
+    const client = newClient();
+    client.join({ nameplate: "42", password: "123456" }, "Bob");
+    client.dispose();
+    storage.forget(PORTAL_ID);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(storage.load(PORTAL_ID)).toBeNull();
   });
 });
 
