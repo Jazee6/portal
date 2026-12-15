@@ -16,7 +16,7 @@
     "deploy": "wrangler deploy -c web/dist/portal_beacon/wrangler.json",
     "lint": "bun run lint:proto && bun run lint:ts && bun run lint:go",
     "lint:proto": "buf lint && buf format --diff --exit-code",
-    "lint:ts": "oxlint && bun run --filter '*' typecheck",
+    "lint:ts": "oxlint && bun run --filter '*' typecheck && tsc -p scripts",
     "lint:go": "go -C host vet ./... && go -C host tool -modfile=golangci-lint.mod golangci-lint run ./...",
     "format": "bun fmt && buf format -w && gofmt -w host",
     "format:check": "bun fmt --check && buf format --diff --exit-code && test -z \"$(gofmt -l host)\"",
@@ -25,6 +25,7 @@
   "devDependencies": {
     "@bufbuild/buf": "^1.75.0",
     "@bufbuild/protoc-gen-es": "^2.17.0",
+    "@types/bun": "^1.4.5",
     "oxlint": "^1.95.0",
     "typescript": "^7.0.2",
     "wrangler": "^4.169.1"
