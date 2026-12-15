@@ -604,12 +604,19 @@ function WebCodecsCanvas({
           }
           const w = s.frame.visibleRect?.width ?? s.frame.codedWidth;
           const h = s.frame.visibleRect?.height ?? s.frame.codedHeight;
-          if (luma?.rtp !== s.rtp) {
-            const plane = await readLuma(s.frame);
-            luma = plane && { rtp: s.rtp, plane };
+          // 读的过程中 draw 或卸载可能 close 掉 shown：读的是自己的克隆。
+          const sf = luma?.rtp !== s.rtp ? s.frame.clone() : null;
+          let c: Awaited<ReturnType<typeof readAux>> = null;
+          try {
+            if (sf) {
+              const plane = await readLuma(sf);
+              luma = plane && { rtp: s.rtp, plane };
+            }
+            c = await readAux(a.frame, w, h);
+          } finally {
+            sf?.close();
+            a.frame.close();
           }
-          const c = await readAux(a.frame, w, h);
-          a.frame.close();
           // 读的时候有了新的主码流帧：辅助帧已经作废。
           if (!luma || !c || disposed || shown !== s || pending) continue;
           renderer.drawChroma({ width: w, height: h, y: luma.plane, ...c });
