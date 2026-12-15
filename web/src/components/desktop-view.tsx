@@ -244,7 +244,8 @@ export function DesktopView() {
   useEffect(() => {
     const a = audioRef.current;
     if (!a) return;
-    a.srcObject = audioStream;
+    // 重新赋值（哪怕是同一条流）会重新加载，打断 unmute 在用户手势里刚开始的 play()。
+    if (a.srcObject !== audioStream) a.srcObject = audioStream;
     if (!audioStream || snap.audioMuted) return;
     void playAudio(a, (b) => setBlockedAudio(b ? audioStream : null));
   }, [audioStream, snap.audioMuted]);
