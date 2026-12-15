@@ -1190,7 +1190,12 @@ function Surface({
       const d = wheelPixels(e);
       input.wheel(p.x, p.y, d.dx, d.dy);
     };
-    const release = () => input.releaseAll();
+    // 系统手势（上滑切应用、下拉控制中心）打断触控时可能收不到 pointerup / pointercancel：
+    // 残留的触点会让手势机一直停在 ignore。
+    const release = () => {
+      input.releaseAll();
+      gesturesRef.current?.reset();
+    };
     const onVisibility = () => {
       if (document.hidden) release();
     };
