@@ -1786,7 +1786,11 @@ function ShortcutControls({
               </DropdownMenuItem>
             ))}
             <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => mods.tap("meta")}>
+            <DropdownMenuItem
+              onClick={() =>
+                winHeld ? mods.clearMod("meta") : mods.tap("meta")
+              }
+            >
               {winHeld
                 ? m.desktop_shortcut_win_cancel()
                 : m.desktop_shortcut_win_next()}

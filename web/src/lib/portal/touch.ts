@@ -378,6 +378,11 @@ export class StickyMods {
     this.set({ ...this.state, [m]: next[this.state[m]] });
   }
 
+  // 关掉一个修饰键（不论是一次还是锁定）。
+  clearMod(m: Mod): void {
+    this.set({ ...this.state, [m]: "off" });
+  }
+
   // 当前生效的修饰键的 KeyboardEvent.code。
   codes(): string[] {
     return MOD_ORDER.filter((m) => this.state[m] !== "off").map(

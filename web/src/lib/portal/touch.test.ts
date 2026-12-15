@@ -230,6 +230,17 @@ describe("视图", () => {
 });
 
 describe("StickyMods", () => {
+  it("clearMod 不论一次还是锁定都关掉", () => {
+    const m = new StickyMods();
+    m.tap("meta");
+    m.clearMod("meta");
+    expect(m.getSnapshot().meta).toBe("off");
+    m.tap("meta");
+    m.tap("meta");
+    m.clearMod("meta");
+    expect(m.getSnapshot().meta).toBe("off");
+  });
+
   it("点一下用一次，点两下锁定，第三下关闭", () => {
     const m = new StickyMods();
     m.tap("ctrl");
