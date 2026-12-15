@@ -1,10 +1,13 @@
-import { create } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { ClipboardFrameSchema } from "@portal/proto/clipboard";
+import { AccessLevel, Capability, ErrorCode } from "@portal/proto/common";
 import { describe, expect, it } from "vitest";
+import type { PortalClient } from "./client";
 import {
   CLIP_CHUNK,
   ClipAssembler,
   clipFrames,
+  DesktopClipboard,
   clipKeys,
   isPasteShortcut,
   isPNG,
@@ -257,5 +260,96 @@ describe("isPNG", () => {
   it("检查文件头", () => {
     expect(isPNG(png(0))).toBe(true);
     expect(isPNG(new TextEncoder().encode("GIF89a"))).toBe(false);
+  });
+});
+
+class FakeChannel extends EventTarget {
+  readyState: RTCDataChannelState = "open";
+  bufferedAmount = 0;
+  bufferedAmountLowThreshold = 0;
+  sent: ReturnType<typeof fromBinary<typeof ClipboardFrameSchema>>[] = [];
+  send(b: Uint8Array) {
+    this.sent.push(fromBinary(ClipboardFrameSchema, b));
+  }
+  close() {
+    this.readyState = "closed";
+  }
+  deliver(frame: FrameInit) {
+    const b = toBinary(
+      ClipboardFrameSchema,
+      create(ClipboardFrameSchema, { frame }),
+    );
+    this.dispatchEvent(new MessageEvent("message", { data: b.slice().buffer }));
+  }
+}
+
+type FrameInit = ReturnType<typeof clipFrames>[number];
+
+function clipboardWith(dc: FakeChannel) {
+  const client = {
+    subscribe: () => () => {},
+    getState: () => ({
+      phase: "admitted",
+      rtc: "connected",
+      access: AccessLevel.FULL,
+      capabilities: [Capability.DESKTOP],
+    }),
+    openChannel: () => dc,
+  } as unknown as PortalClient;
+  const c = new DesktopClipboard(client);
+  // Host 先推一份空的初始内容，之后剪贴板才可用。
+  dc.deliver({
+    case: "begin",
+    value: { id: 0, textSize: 0, pngSize: 0, initial: true },
+  });
+  return c;
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+describe("DesktopClipboard.send", () => {
+  it("并发发送不交错：后一份的 begin 等前一份的帧发完", async () => {
+    const dc = new FakeChannel();
+    const c = clipboardWith(dc);
+    await tick();
+    // 每发一帧缓冲都满，要等 bufferedamountlow 才能发下一帧。
+    const send = dc.send.bind(dc);
+    dc.send = (b: Uint8Array) => {
+      send(b);
+      dc.bufferedAmount = 8 << 20;
+    };
+    const a = c.send({ text: "a".repeat(CLIP_CHUNK * 2), png: null });
+    await tick();
+    const b = c.send({ text: "b", png: null });
+    for (let i = 0; i < 6; i++) {
+      await tick();
+      dc.bufferedAmount = 0;
+      dc.dispatchEvent(new Event("bufferedamountlow"));
+    }
+    await tick();
+    const ids = dc.sent.map((f) =>
+      f.frame.case === "begin" ? `begin:${f.frame.value.id}` : f.frame.case,
+    );
+    expect(ids).toEqual(["begin:1", "data", "data", "begin:2", "data"]);
+    for (const id of [1, 2])
+      dc.deliver({ case: "ack", value: { id, error: ErrorCode.UNSPECIFIED } });
+    expect(await a).toBe(true);
+    expect(await b).toBe(true);
+  });
+
+  it("发送途中通道被本地关闭（不派发 close）时失败，不会一直等待", async () => {
+    const dc = new FakeChannel();
+    const c = clipboardWith(dc);
+    await tick();
+    const send = dc.send.bind(dc);
+    dc.send = (b: Uint8Array) => {
+      send(b);
+      // pc.close() 关掉了通道：缓冲没有清空，也没有 close 事件。
+      dc.readyState = "closed";
+      dc.bufferedAmount = 8 << 20;
+    };
+    expect(await c.send({ text: "a".repeat(CLIP_CHUNK), png: null })).toBe(
+      false,
+    );
   });
 });

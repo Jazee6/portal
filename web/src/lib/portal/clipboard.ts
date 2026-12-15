@@ -286,6 +286,8 @@ export class DesktopClipboard {
   private lastLocal: LocalSeen | null = null;
   // 推送按到达顺序处理（计算摘要是异步的）。
   private queue: Promise<void> = Promise.resolve();
+  // 一次内容的 begin + data 帧必须连续发出，后来的 send 排在后面。
+  private sending: Promise<void> = Promise.resolve();
   private snap: ClipboardSnapshot = CLOSED;
   private listeners = new Set<() => void>();
 
@@ -418,6 +420,17 @@ export class DesktopClipboard {
     }
     this.nextID = (this.nextID + 1) >>> 0;
     const id = this.nextID;
+    const frames = this.sending.then(() => {
+      if (this.dc !== dc) throw new Error("clipboard: channel replaced");
+      return sendFrames(dc, id, c);
+    });
+    this.sending = frames.catch(() => {});
+    try {
+      await frames;
+    } catch {
+      return false;
+    }
+    // 最后一帧已同步发出，Host 的确认只会在之后的事件里到达。
     const done = new Promise<ErrorCode | null>((resolve) => {
       this.acks.set(id, resolve);
       // 按 1 MiB/s 估算，至少 5 秒。
@@ -426,20 +439,6 @@ export class DesktopClipboard {
         if (this.acks.delete(id)) resolve(null);
       }, ms);
     });
-    try {
-      for (const frame of clipFrames(id, c)) {
-        if (dc.bufferedAmount > HIGH_WATER) await drain(dc);
-        dc.send(
-          toBinary(
-            ClipboardFrameSchema,
-            create(ClipboardFrameSchema, { frame }),
-          ) as Uint8Array<ArrayBuffer>,
-        );
-      }
-    } catch {
-      this.acks.delete(id);
-      return false;
-    }
     const ok = (await done) === ErrorCode.UNSPECIFIED;
     if (ok) {
       const keys = await clipKeys(c);
@@ -498,7 +497,24 @@ export class DesktopClipboard {
   }
 }
 
+async function sendFrames(dc: RTCDataChannel, id: number, c: Clip) {
+  for (const frame of clipFrames(id, c)) {
+    if (dc.bufferedAmount > HIGH_WATER) await drain(dc);
+    dc.send(
+      toBinary(
+        ClipboardFrameSchema,
+        create(ClipboardFrameSchema, { frame }),
+      ) as Uint8Array<ArrayBuffer>,
+    );
+  }
+}
+
 function drain(dc: RTCDataChannel): Promise<void> {
+  // 已关闭的通道不会再派发 close 事件。
+  if (dc.readyState !== "open")
+    return Promise.reject(new Error("clipboard: channel closed"));
+  if (dc.bufferedAmount <= dc.bufferedAmountLowThreshold)
+    return Promise.resolve();
   return new Promise((resolve, reject) => {
     const done = () => {
       dc.removeEventListener("bufferedamountlow", low);
