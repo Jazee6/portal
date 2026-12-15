@@ -42,11 +42,28 @@ export async function pickTargets(names: string[]): Promise<SaveTarget[]> {
     ];
   }
   const dir = await w.showDirectoryPicker({ mode: "readwrite" });
+  const local = localNames(names);
   return Promise.all(
-    names.map(
+    local.map(
       async (n) => new FsaTarget(await dir.getFileHandle(n, { create: true })),
     ),
   );
+}
+
+// localNames 把 Host 上的名字换成本机能用的文件名（去掉 Windows 不允许的字符），
+// 重名的加上 " (1)"：目录 foo 打包成 foo.zip 时，和同时选中的文件 foo.zip 不能写进同一个文件。
+export function localNames(names: string[]): string[] {
+  const used = new Set<string>();
+  return names.map((raw) => {
+    // oxlint-disable-next-line no-control-regex -- 控制字符正是要替换掉的
+    let n = raw.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").replace(/[. ]+$/, "");
+    if (!n) n = "_";
+    const dot = n.lastIndexOf(".");
+    const [stem, ext] = dot > 0 ? [n.slice(0, dot), n.slice(dot)] : [n, ""];
+    for (let i = 1; used.has(n.toLowerCase()); i++) n = `${stem} (${i})${ext}`;
+    used.add(n.toLowerCase());
+    return n;
+  });
 }
 
 class FsaTarget implements SaveTarget {

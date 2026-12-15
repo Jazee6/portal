@@ -507,6 +507,8 @@ export function FilesView({
   const selected = rows.filter((r) => rowSelection[r.name]);
 
   const upload = async (picked: Picked) => {
+    if (picked.skipped)
+      toast.warning(m.files_upload_skipped({ count: picked.skipped }));
     for (const d of picked.dirs) {
       await fs.mkdir(joinPath(path, d)).catch(() => {});
     }

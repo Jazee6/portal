@@ -101,6 +101,7 @@
   "files_upload": "Upload",
   "files_upload_files": "Files",
   "files_upload_folder": "Folder",
+  "files_upload_skipped": "Skipped {count} items that could not be read or have unsupported names.",
   "files_download": "Download",
   "files_rename": "Rename",
   "files_delete": "Delete",

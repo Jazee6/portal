@@ -101,6 +101,7 @@
   "files_upload": "上传",
   "files_upload_files": "文件",
   "files_upload_folder": "文件夹",
+  "files_upload_skipped": "有 {count} 项读不出来或名称不受支持，已跳过。",
   "files_download": "下载",
   "files_rename": "重命名",
   "files_delete": "删除",
