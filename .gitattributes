@@ -1,2 +1,4 @@
 # 测试数据按字节比对哈希，Windows 上 checkout 不能改换行符。
 host/internal/openh264/testdata/** -text
+# Windows 上 checkout 默认转成 CRLF，golangci-lint 的 gofmt 检查会报告每个文件。
+*.go text eol=lf
