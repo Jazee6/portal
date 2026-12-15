@@ -30,6 +30,10 @@ describe("模式反推", () => {
   it("未指定按均衡处理", () => {
     expect(normalizeEncode(undefined)).toEqual(balanced);
     expect(encodeMode(normalizeEncode(undefined), NO_CAPS)).toBe("balanced");
+    // Host 运行时 HDR 回落：StreamSettingsChanged.hdr 变为 false，settings.hdr 仍是 true，仍算高画质。
+    const caps = { ...NO_CAPS, hdr: true, chroma444: true };
+    const hq = presetEncode("highQuality", caps);
+    expect(encodeMode(hq, { ...caps, hdr: false })).toBe("highQuality");
   });
   it("编码侧与接收侧都对上预设才显示这个模式，否则为自定义", () => {
     expect(

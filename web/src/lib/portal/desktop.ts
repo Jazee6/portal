@@ -132,6 +132,7 @@ export class Desktop {
   private usable = false;
   // Host 上当前在看的显示器（"" 表示没有）。
   private watching = "";
+  private syncSeq = 0;
   // 本次连通后的编码上报；WatchDisplay 要等它完成，Host 才能一开始就按正确的编码打开采集。
   private reported: Promise<void> = Promise.resolve();
   private readonly av1 = av1Supported();
@@ -274,8 +275,15 @@ export class Desktop {
   // 切换模式（仅 Driver）：自己的接收侧一起改，再把编码侧交给 Host（结果以 StreamSettingsChanged 推送）。
   async setMode(mode: StreamMode): Promise<void> {
     const caps = presetCaps(this.snapshot);
+    const { receive, receiveCustom } = this.snapshot;
     this.setReceiveState(presetReceive(mode, caps), false);
-    await this.setStreamSettings(presetEncode(mode, caps));
+    try {
+      await this.setStreamSettings(presetEncode(mode, caps));
+    } catch (e) {
+      // 失去 Driver、超时：编码侧没变，接收侧也改回去。
+      this.setReceiveState(receive, receiveCustom);
+      throw e;
+    }
   }
 
   // 修改编码侧单项（仅 Driver）。结果以 StreamSettingsChanged 推送。
@@ -490,11 +498,14 @@ export class Desktop {
     const want = this.active > 0 ? this.snapshot.displayId : "";
     if (want === this.watching) return;
     this.watching = want;
+    // 快速连续切屏：只有最后一次请求的结果算数。
+    const seq = ++this.syncSeq;
     this.pollCodec();
     try {
       const r = await this.client.request({
         request: { case: "watchDisplay", value: { displayId: want } },
       });
+      if (seq !== this.syncSeq) return;
       if (r.result.case !== "ack" && this.watching === want) this.watching = "";
       const unsupported =
         r.result.case === "error" &&
@@ -502,7 +513,7 @@ export class Desktop {
       if (unsupported !== this.snapshot.unsupported)
         this.patch({ unsupported });
     } catch {
-      if (this.watching === want) this.watching = "";
+      if (seq === this.syncSeq && this.watching === want) this.watching = "";
     }
     this.pollCodec();
   }

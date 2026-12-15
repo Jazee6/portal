@@ -154,14 +154,19 @@ export function normalizeEncode(s: StreamSettings | undefined): EncodeSettings {
   };
 }
 
-function sameEncode(a: EncodeSettings, b: EncodeSettings): boolean {
+// Host 不支持（或运行时回落掉）的单项不比较：它在 settings 里可能仍是 true，模式不该因此变成“自定义”。
+function sameEncode(
+  a: EncodeSettings,
+  b: EncodeSettings,
+  caps: PresetCaps,
+): boolean {
   return (
     a.frameRateCap === b.frameRateCap &&
     a.encodeBuffer === b.encodeBuffer &&
     a.bitRateCap === b.bitRateCap &&
     a.degradation === b.degradation &&
-    a.chroma444 === b.chroma444 &&
-    a.hdr === b.hdr
+    (!caps.chroma444 || a.chroma444 === b.chroma444) &&
+    (!caps.hdr || a.hdr === b.hdr)
   );
 }
 
@@ -176,7 +181,9 @@ export function encodeMode(
   e: EncodeSettings,
   caps: PresetCaps,
 ): StreamMode | null {
-  return STREAM_MODES.find((m) => sameEncode(e, presetEncode(m, caps))) ?? null;
+  return (
+    STREAM_MODES.find((m) => sameEncode(e, presetEncode(m, caps), caps)) ?? null
+  );
 }
 
 // 显示的模式：编码侧与自己的接收侧都和某个预设一致时为它，否则为“自定义”。
