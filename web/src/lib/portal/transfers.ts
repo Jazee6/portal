@@ -432,10 +432,16 @@ export class Transfers {
         let closeTimer: ReturnType<typeof setTimeout> | undefined;
         const check = () => {
           const f = finished as TransferFinished | null;
-          if (!f || received < Number(f.bytes)) return;
+          if (!f) return;
+          // Host 报错时不必等数据收齐（它可能已经中途关了通道）。
+          if (f.error) {
+            clearTimeout(closeTimer);
+            reject(new FsError(f.error.code, f.error.message));
+            return;
+          }
+          if (received < Number(f.bytes)) return;
           clearTimeout(closeTimer);
-          if (f.error) reject(new FsError(f.error.code, f.error.message));
-          else resolve();
+          resolve();
         };
         onFinished = check;
         dc.addEventListener("message", (e) => {

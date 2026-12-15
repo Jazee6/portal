@@ -88,9 +88,11 @@ export async function readFile(
       };
       check = () => {
         const f = finished as TransferFinished | null;
-        if (!f || received < Number(f.bytes)) return;
-        if (f.error) settle(new FsError(f.error.code, f.error.message));
-        else if (received !== size) settle(new FsError(ErrorCode.FILE_CHANGED));
+        if (!f) return;
+        // Host 报错时不必等数据收齐（它可能已经中途关了通道）。
+        if (f.error) return settle(new FsError(f.error.code, f.error.message));
+        if (received < Number(f.bytes)) return;
+        if (received !== size) settle(new FsError(ErrorCode.FILE_CHANGED));
         else settle();
       };
       signal?.addEventListener("abort", abort, { once: true });

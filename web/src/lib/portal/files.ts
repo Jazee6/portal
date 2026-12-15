@@ -42,6 +42,8 @@ interface Pending {
   resolve: (r: FsResponse) => void;
   reject: (e: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+  // 重新开始计时（分片目录每收到一片就续上）。
+  arm: () => void;
   // 分片目录已收到的条目。
   entries: FileEntry[];
 }
@@ -176,7 +178,11 @@ export class FsClient {
     if (!p) return;
     if (r.result.case === "directory") {
       p.entries.push(...r.result.value.entries);
-      if (r.result.value.partial) return;
+      if (r.result.value.partial) {
+        // 大目录分很多片：只要还在来，就不算超时。
+        p.arm();
+        return;
+      }
       r.result.value.entries = p.entries;
     }
     this.pending.delete(r.id);
@@ -194,11 +200,22 @@ export class FsClient {
     // id 0 留给 Host 的推送。
     this.nextId = id >= 0xffff_ffff ? 1 : id + 1;
     const r = await new Promise<FsResponse>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const expire = () => {
         this.pending.delete(id);
         reject(new RequestError("timeout"));
-      }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer, entries: [] });
+      };
+      const p: Pending = {
+        resolve,
+        reject,
+        timer: setTimeout(expire, timeoutMs),
+        arm: () => {
+          clearTimeout(p.timer);
+          p.timer = setTimeout(expire, timeoutMs);
+        },
+        entries: [],
+      };
+      const timer = p.timer;
+      this.pending.set(id, p);
       try {
         dc.send(
           toBinary(FsRequestSchema, create(FsRequestSchema, { id, request })),
@@ -206,7 +223,12 @@ export class FsClient {
       } catch {
         this.pending.delete(id);
         clearTimeout(timer);
-        reject(new RequestError("disconnected"));
+        // 请求太大（如一次删除很多路径）也会抛错；通道还开着时不能说成断线。
+        reject(
+          dc.readyState === "open"
+            ? new FsError(ErrorCode.INTERNAL, "request too large")
+            : new RequestError("disconnected"),
+        );
       }
     });
     if (r.result.case === "error") {
@@ -242,8 +264,11 @@ export class FsClient {
     await this.expect("ack", { case: "rename", value: { from, to } });
   }
 
+  // 路径多时分几次发，每条请求不超过 SCTP 的消息上限。
   async delete(paths: string[]): Promise<void> {
-    await this.expect("ack", { case: "delete", value: { paths } });
+    for (const batch of deleteBatches(paths, this.maxMessageSize())) {
+      await this.expect("ack", { case: "delete", value: { paths: batch } });
+    }
   }
 
   uploadOpen(value: {
@@ -306,6 +331,26 @@ export class FsClient {
   maxMessageSize(): number {
     return this.client.maxMessageSize();
   }
+}
+
+// deleteBatches 按估算的编码大小（每个路径的 UTF-8 长度加字段开销）把路径分组。
+export function deleteBatches(paths: string[], maxBytes: number): string[][] {
+  const limit = Math.max(1024, maxBytes - 256);
+  const out: string[][] = [];
+  let cur: string[] = [];
+  let size = 0;
+  for (const p of paths) {
+    const n = new TextEncoder().encode(p).length + 8;
+    if (cur.length && size + n > limit) {
+      out.push(cur);
+      cur = [];
+      size = 0;
+    }
+    cur.push(p);
+    size += n;
+  }
+  if (cur.length) out.push(cur);
+  return out;
 }
 
 // shut 关闭通道并保证监听方收到 close 事件：本地 pc.close() 把通道直接置为 closed，

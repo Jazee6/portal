@@ -8,7 +8,7 @@ import { AccessLevel, ErrorCode } from "@portal/proto/common";
 import { FileKind, FsRequestSchema, FsResponseSchema } from "@portal/proto/fs";
 import { describe, expect, test } from "vitest";
 import { type PortalClient, RequestError, type State } from "./client";
-import { FsClient, pathSegments } from "./files";
+import { deleteBatches, FsClient, pathSegments } from "./files";
 import type { SaveTarget } from "./save";
 import { hashFile, Transfers } from "./transfers";
 import { readFile, saveFile, TooLargeError } from "./content";
@@ -542,6 +542,20 @@ test("上传期间本地文件变短：报错，不空转", async () => {
   t.upload([{ file, path: "/s.bin" }]);
   await waitFor(t, 1, "failed");
   expect(t.getSnapshot()[0]?.error).toBe(ErrorCode.IO);
+});
+
+test("批量删除按消息上限分批", () => {
+  const paths = Array.from(
+    { length: 500 },
+    (_, i) => `/dir/${"x".repeat(40)}-${i}`,
+  );
+  const batches = deleteBatches(paths, 16 * 1024);
+  expect(batches.length).toBeGreaterThan(1);
+  expect(batches.flat()).toEqual(paths);
+  for (const b of batches)
+    expect(b.reduce((n, p) => n + p.length + 8, 0)).toBeLessThanOrEqual(
+      16 * 1024,
+    );
 });
 
 describe("readFile / saveFile", () => {
