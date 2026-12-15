@@ -32,6 +32,7 @@ describe("captureTime", () => {
 describe("LatencyMeter", () => {
   it("用时钟差与 RTP 映射算出采集到显示", async () => {
     const client = {
+      onVideo: () => () => {},
       request: async () => ({
         result: {
           case: "videoTiming",
@@ -58,10 +59,14 @@ describe("LatencyMeter", () => {
     expect(Math.abs((s.latency?.p50 ?? 0) - 30)).toBeLessThan(5);
     expect(s.host?.queue).toEqual({ p50: 2, p95: 4, n: 10 });
     expect(s.host?.encode).toBeNull();
+    // RTP 起点变了（换了视频轨）、映射还没更新：几小时的差值丢掉。
+    m.frame(1000 + 2 ** 31, 40);
+    expect(m.snapshot().latency?.n).toBe(1);
   });
 
   it("旧版 Host 返回错误时没有数据", async () => {
     const client = {
+      onVideo: () => () => {},
       request: async () => ({ result: { case: "error", value: {} } }),
     } as unknown as PortalClient;
     const m = new LatencyMeter(client);

@@ -9,6 +9,8 @@ const CLOCK_WINDOW = 30;
 // 延迟样本保留最近 LATENCY_WINDOW 帧。
 const LATENCY_WINDOW = 300;
 const TIMING_TIMEOUT_MS = 3000;
+// 超过这个值的延迟样本当作时钟错配丢弃。
+const MAX_SAMPLE_MS = 60_000;
 
 export interface Spread {
   p50: number;
@@ -94,8 +96,15 @@ export class LatencyMeter {
   private rtpSeen: boolean | null = null;
   private active = 0;
   private frameHandle: number | null = null;
+  private pollGen = 0;
 
-  constructor(private client: PortalClient) {}
+  constructor(private client: PortalClient) {
+    // 换了视频轨（续连、Host 重建 VideoTrack）：RTP 时间戳的起点随之改变，旧的对应关系与样本作废。
+    client.onVideo(() => {
+      this.videoClock = null;
+      this.samples = [];
+    });
+  }
 
   // setVideo 由画面组件调用，传 null 表示画面已卸载。
   setVideo(v: HTMLVideoElement | null) {
@@ -126,6 +135,7 @@ export class LatencyMeter {
 
   // poll 请求一次 GetVideoTiming。旧版 Host 返回错误时清空 Host 数据。
   async poll() {
+    const gen = ++this.pollGen;
     const t0 = performance.now();
     let timing: VideoTiming | undefined;
     try {
@@ -138,6 +148,8 @@ export class LatencyMeter {
       timing = undefined;
     }
     const t1 = performance.now();
+    // 更晚发出的 poll 已经有结果，或测量已停止：这次的结果作废。
+    if (gen !== this.pollGen || this.active === 0) return;
     if (!timing) {
       this.host = null;
       this.videoClock = null;
@@ -183,7 +195,10 @@ export class LatencyMeter {
     const best = this.clock.best();
     if (!best || !this.videoClock) return;
     const captured = captureTime(rtp, this.videoClock) - best.offset;
-    this.samples.push(display - captured);
+    const sample = display - captured;
+    // RTP 起点刚换、新的对应关系还没取到时会算出几小时的差：丢掉。
+    if (!(Math.abs(sample) <= MAX_SAMPLE_MS)) return;
+    this.samples.push(sample);
     if (this.samples.length > LATENCY_WINDOW) this.samples.shift();
   }
 
@@ -196,7 +211,8 @@ export class LatencyMeter {
     }
     const onFrame = (now: number, meta: VideoFrameCallbackMetadata) => {
       if (this.video !== v || this.active === 0) {
-        this.frameHandle = null;
+        // 旧 <video> 迟到的回调不能抹掉新 <video> 的句柄。
+        if (this.video === v) this.frameHandle = null;
         return;
       }
       this.frame(
