@@ -190,8 +190,15 @@ export function Workspace({ children }: { children: ReactNode }) {
         <SidebarHeader>
           <SidebarMenu>
             <SidebarMenuItem>
-              <SidebarMenuButton size="lg" className="font-semibold">
-                {m.app_name()}
+              {/* 只是标题，不是按钮；折叠成图标栏时隐藏文字，免得被裁成半个词。 */}
+              <SidebarMenuButton
+                render={<div />}
+                size="lg"
+                className="font-semibold hover:bg-transparent active:bg-transparent"
+              >
+                <span className="truncate group-data-[collapsible=icon]:hidden">
+                  {m.app_name()}
+                </span>
               </SidebarMenuButton>
             </SidebarMenuItem>
           </SidebarMenu>

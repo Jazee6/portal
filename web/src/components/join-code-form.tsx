@@ -2,7 +2,12 @@ import { useForm } from "@tanstack/react-form";
 import { useRef, useState } from "react";
 import * as v from "valibot";
 import { Button } from "@/components/ui/button";
-import { Field, FieldError, FieldLabel } from "@/components/ui/field";
+import {
+  Field,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+} from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
   InputOTP,
@@ -71,87 +76,89 @@ export function JoinCodeForm({
         {({ errors, submitting }) => {
           const invalid = errors.length > 0 || serverError !== null;
           return (
-            <Field data-invalid={invalid || undefined}>
-              <FieldLabel htmlFor="nameplate">{m.join_title()}</FieldLabel>
-              <div className="flex items-center gap-2">
-                <form.Field name="nameplate">
-                  {(field) => (
-                    <Input
-                      ref={nameplateRef}
-                      id="nameplate"
-                      aria-label={m.join_nameplate()}
-                      aria-invalid={invalid || undefined}
-                      inputMode="numeric"
-                      autoComplete="off"
-                      autoFocus
-                      placeholder="42"
-                      className="w-20 text-center font-mono"
-                      value={field.state.value}
-                      onBlur={field.handleBlur}
-                      onPaste={(e) => {
-                        if (fill(e.clipboardData.getData("text")))
-                          e.preventDefault();
-                      }}
-                      onChange={(e) => {
-                        setServerError(null);
-                        const raw = e.target.value;
-                        if (fill(raw)) return;
-                        const digits = raw.replace(/\D/g, "").slice(0, 4);
-                        field.handleChange(digits);
-                        // 输入分隔符或满 4 位后跳到密码。
-                        if (
-                          digits &&
-                          (/\D$/.test(raw) || digits.length === 4)
-                        ) {
-                          passwordRef.current?.focus();
-                        }
-                      }}
-                    />
-                  )}
-                </form.Field>
-                <InputOTPSeparator />
-                <form.Field name="password">
-                  {(field) => (
-                    <InputOTP
-                      ref={passwordRef}
-                      aria-label={m.join_password()}
-                      maxLength={6}
-                      inputMode="numeric"
-                      pattern="^\d*$"
-                      value={field.state.value}
-                      onChange={(value) => {
-                        setServerError(null);
-                        field.handleChange(value);
-                      }}
-                      onComplete={submit}
-                      pasteTransformer={(text) => {
-                        const full = FULL_CODE.exec(text);
-                        if (!full) return text.replace(/\D/g, "");
-                        form.setFieldValue("nameplate", full[1]!);
-                        return full[2]!;
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Backspace" && !field.state.value) {
-                          nameplateRef.current?.focus();
-                        }
-                      }}
-                    >
-                      <InputOTPGroup>
-                        {[0, 1, 2, 3, 4, 5].map((i) => (
-                          <InputOTPSlot
-                            key={i}
-                            index={i}
-                            aria-invalid={invalid || undefined}
-                          />
-                        ))}
-                      </InputOTPGroup>
-                    </InputOTP>
-                  )}
-                </form.Field>
-              </div>
-              <FieldError
-                errors={serverError ? [{ message: serverError }] : errors}
-              />
+            <FieldGroup>
+              <Field data-invalid={invalid || undefined}>
+                <FieldLabel htmlFor="nameplate">{m.join_title()}</FieldLabel>
+                <div className="flex items-center gap-2">
+                  <form.Field name="nameplate">
+                    {(field) => (
+                      <Input
+                        ref={nameplateRef}
+                        id="nameplate"
+                        aria-label={m.join_nameplate()}
+                        aria-invalid={invalid || undefined}
+                        inputMode="numeric"
+                        autoComplete="off"
+                        autoFocus
+                        placeholder="42"
+                        className="w-20 text-center font-mono"
+                        value={field.state.value}
+                        onBlur={field.handleBlur}
+                        onPaste={(e) => {
+                          if (fill(e.clipboardData.getData("text")))
+                            e.preventDefault();
+                        }}
+                        onChange={(e) => {
+                          setServerError(null);
+                          const raw = e.target.value;
+                          if (fill(raw)) return;
+                          const digits = raw.replace(/\D/g, "").slice(0, 4);
+                          field.handleChange(digits);
+                          // 输入分隔符或满 4 位后跳到密码。
+                          if (
+                            digits &&
+                            (/\D$/.test(raw) || digits.length === 4)
+                          ) {
+                            passwordRef.current?.focus();
+                          }
+                        }}
+                      />
+                    )}
+                  </form.Field>
+                  <InputOTPSeparator />
+                  <form.Field name="password">
+                    {(field) => (
+                      <InputOTP
+                        ref={passwordRef}
+                        aria-label={m.join_password()}
+                        maxLength={6}
+                        inputMode="numeric"
+                        pattern="^\d*$"
+                        value={field.state.value}
+                        onChange={(value) => {
+                          setServerError(null);
+                          field.handleChange(value);
+                        }}
+                        onComplete={submit}
+                        pasteTransformer={(text) => {
+                          const full = FULL_CODE.exec(text);
+                          if (!full) return text.replace(/\D/g, "");
+                          form.setFieldValue("nameplate", full[1]!);
+                          return full[2]!;
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Backspace" && !field.state.value) {
+                            nameplateRef.current?.focus();
+                          }
+                        }}
+                      >
+                        <InputOTPGroup>
+                          {[0, 1, 2, 3, 4, 5].map((i) => (
+                            <InputOTPSlot
+                              key={i}
+                              index={i}
+                              aria-invalid={invalid || undefined}
+                            />
+                          ))}
+                        </InputOTPGroup>
+                      </InputOTP>
+                    )}
+                  </form.Field>
+                </div>
+                <FieldError
+                  errors={serverError ? [{ message: serverError }] : errors}
+                />
+              </Field>
               <Button
                 type="submit"
                 disabled={submitting}
@@ -160,7 +167,7 @@ export function JoinCodeForm({
                 {submitting && <Spinner />}
                 {m.continue()}
               </Button>
-            </Field>
+            </FieldGroup>
           );
         }}
       </form.Subscribe>
