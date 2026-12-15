@@ -12,9 +12,12 @@ export function DriverRequestToasts() {
   const you = state.driver?.you ?? false;
   useEffect(() => {
     if (!you) return;
-    return store.onDriverRequested((r) => {
+    const shown = new Set<string>();
+    const off = store.onDriverRequested((r) => {
+      const id = `driver-request-${r.controllerId}`;
+      shown.add(id);
       toast.info(m.desktop_driver_request({ name: r.displayName }), {
-        id: `driver-request-${r.controllerId}`,
+        id,
         duration: 15_000,
         action: {
           label: m.desktop_give(),
@@ -26,6 +29,11 @@ export function DriverRequestToasts() {
         },
       });
     });
+    // 不再是 Driver：还挂着的申请已经不能交出了，一并收起。
+    return () => {
+      off();
+      for (const id of shown) toast.dismiss(id);
+    };
   }, [store, you]);
   return null;
 }
