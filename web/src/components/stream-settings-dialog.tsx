@@ -80,7 +80,12 @@ export function StreamSettingsDialog({
       hdr={hdr}
       audio={audio}
       audioBitRate={audioBitRate}
-      className={mobile ? "px-4 pb-6" : undefined}
+      // 选项多时（高画质、4:4:4、HDR、System Audio、WebCodecs 都可用）超出屏幕高度：表单自己滚动。
+      className={
+        mobile
+          ? "min-h-0 flex-1 overflow-y-auto px-4 pb-6"
+          : "-mx-6 min-h-0 overflow-y-auto px-6"
+      }
     />
   );
   if (mobile) {
@@ -97,7 +102,7 @@ export function StreamSettingsDialog({
   }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent className="max-h-[85svh] grid-rows-[auto_minmax(0,1fr)]">
         <DialogHeader>
           <DialogTitle>{m.desktop_stream_settings()}</DialogTitle>
         </DialogHeader>
