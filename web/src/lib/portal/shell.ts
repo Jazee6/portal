@@ -7,6 +7,8 @@ import type { PortalClient } from "./client";
 export interface ShellSnapshot {
   // 第一次拉取完成之前为 false。
   loaded: boolean;
+  // 还没拉取成功过、最近一次拉取失败（超时、Host 报错）：页面给出重试。
+  failed: boolean;
   sessions: ShellSession[];
 }
 
@@ -21,7 +23,11 @@ export class ShellError extends Error {
 }
 
 export class ShellSessions {
-  private snapshot: ShellSnapshot = { loaded: false, sessions: [] };
+  private snapshot: ShellSnapshot = {
+    loaded: false,
+    failed: false,
+    sessions: [],
+  };
   private listeners = new Set<() => void>();
   private exitListeners = new Set<ShellExitListener>();
   // 上一次是否可用（P2P 已连通且为 Full）。
@@ -56,7 +62,7 @@ export class ShellSessions {
   }
 
   private set(sessions: ShellSession[]) {
-    this.snapshot = { loaded: true, sessions };
+    this.snapshot = { loaded: true, failed: false, sessions };
     for (const l of this.listeners) l();
   }
 
@@ -72,14 +78,22 @@ export class ShellSessions {
   }
 
   async refresh(): Promise<void> {
+    if (this.snapshot.failed) this.patchFailed(false);
     try {
       const r = await this.client.request({
         request: { case: "listShellSessions", value: {} },
       });
-      if (r.result.case === "shellSessions") this.set(r.result.value.sessions);
+      if (r.result.case === "shellSessions")
+        return this.set(r.result.value.sessions);
     } catch {
-      // 断线：重新连通后再拉取。
+      // 断线时重新连通后会再拉取；仍连通时（超时）交给页面重试。
     }
+    if (!this.snapshot.loaded && this.usable) this.patchFailed(true);
+  }
+
+  private patchFailed(failed: boolean) {
+    this.snapshot = { ...this.snapshot, failed };
+    for (const l of this.listeners) l();
   }
 
   async create(cols: number, rows: number): Promise<ShellSession> {

@@ -91,6 +91,7 @@
   "shell_end_confirm": "结束",
   "shell_empty": "还没有 Shell Session",
   "shell_empty_description": "Shell Session 在你离开后继续运行，其他 Full 等级的人也可以接入。",
+  "shell_load_failed": "无法获取 Shell Session 列表",
   "shell_exited": "Shell Session 已退出（退出码 {code}）",
   "shell_permission": "你没有使用 Shell 的权限。",
   "shell_not_found": "该 Shell Session 已结束。",
