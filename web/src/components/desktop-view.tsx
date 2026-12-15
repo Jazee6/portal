@@ -222,6 +222,24 @@ export function DesktopView() {
     v.srcObject = stream;
   }, [stream, webcodecs]);
 
+  // 切换显示器时 Host 沿用同一条视频轨：<video> 一直在播，不会再有 playing；两台显示器分辨率相同时
+  // 也没有 resize。用下一帧的回调确认新画面已经到了。
+  const displayId = snap.displayId;
+  useEffect(() => {
+    const v = webcodecs ? null : videoRef.current;
+    if (!v || !stream || playing) return;
+    const mark = () => setPlayed({ stream, displayId, webcodecs: false });
+    if (typeof v.requestVideoFrameCallback === "function") {
+      const h = v.requestVideoFrameCallback(mark);
+      return () => v.cancelVideoFrameCallback(h);
+    }
+    const t = setInterval(() => {
+      if (v.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !v.paused)
+        mark();
+    }, 500);
+    return () => clearInterval(t);
+  }, [stream, displayId, webcodecs, playing]);
+
   // System Audio 用单独的 <audio> 播放，两条接收路径都一样；不和画面同步，优先低延迟。
   useEffect(() => {
     const a = audioRef.current;
