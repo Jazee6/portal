@@ -911,13 +911,12 @@ function Surface({
     const box = v?.parentElement;
     const size = v && mediaSize(v);
     if (!v || !box || !size?.w || !size.h) return null;
-    return {
-      video: v,
-      rect: v.getBoundingClientRect(),
-      box: box.getBoundingClientRect(),
-      vw: size.w,
-      vh: size.h,
-    };
+    const rect = v.getBoundingClientRect();
+    const boxRect = box.getBoundingClientRect();
+    // 0×0（切到后台、刚卸载）时之后的除法会把指针位置变成 NaN。
+    if (!rect.width || !rect.height || !boxRect.width || !boxRect.height)
+      return null;
+    return { video: v, rect, box: boxRect, vw: size.w, vh: size.h };
   };
   const boxOf = (g: NonNullable<ReturnType<typeof geometry>>) =>
     contentBox(g.box.width, g.box.height, g.vw, g.vh);

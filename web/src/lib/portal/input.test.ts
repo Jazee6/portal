@@ -199,3 +199,46 @@ describe("DesktopInput 按键", () => {
     expect(keys(sent)).toEqual(["KeyV↓", "KeyV↑"]);
   });
 });
+
+describe("输入边界", () => {
+  it("NaN 坐标与位移被丢弃", () => {
+    const rect = { left: 0, top: 0, width: 100, height: 100 };
+    expect(videoPoint(rect, 100, 100, Number.NaN, 10)).toBeNull();
+    const a = new RelativeAccumulator();
+    a.add(Number.NaN, 1);
+    a.add(2, 3);
+    expect(a.value()).toEqual({ cumX: 2, cumY: 3 });
+  });
+
+  it("通道打开前缓存溢出：换成一条 releaseAll", () => {
+    const { client, sent } = fakeClient();
+    const channels: { readyState: string; listeners: (() => void)[] }[] = [];
+    const c = client as unknown as {
+      openChannel: (label: string) => unknown;
+    };
+    const open = c.openChannel;
+    c.openChannel = (label: string) => {
+      const ch = open(label) as {
+        readyState: string;
+        addEventListener: unknown;
+      };
+      const entry = {
+        readyState: "connecting",
+        listeners: [] as (() => void)[],
+      };
+      Object.defineProperty(ch, "readyState", { get: () => entry.readyState });
+      ch.addEventListener = (_: string, l: () => void) =>
+        entry.listeners.push(l);
+      channels.push(entry);
+      return ch;
+    };
+    const input = new DesktopInput(client);
+    for (let i = 0; i < 300; i++) input.key(`Key${i}`, true);
+    channels[0]!.readyState = "open";
+    for (const l of channels[0]!.listeners) l();
+    const events = sent
+      .filter((s) => s.label === "input")
+      .map((s) => fromBinary(InputEventSchema, s.data).event.case);
+    expect(events).toEqual(["releaseAll"]);
+  });
+});

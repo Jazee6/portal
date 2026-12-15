@@ -37,6 +37,8 @@ export class RelativeAccumulator {
   private y = 0;
 
   add(dx: number, dy: number): void {
+    // 一次 NaN / Infinity 会永久污染累计值。
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
     this.x += dx;
     this.y += dy;
   }
@@ -64,6 +66,8 @@ export class DesktopInput {
   private buttons = new Set<MouseButton>();
   private listeners = new Set<() => void>();
   private active = false;
+  // 通道打开前缓存满了：之后只发一条 releaseAll，免得按下的键等不到松开。
+  private overflowed = false;
 
   constructor(private readonly client: PortalClient) {
     client.subscribe(() => this.sync());
@@ -105,13 +109,14 @@ export class DesktopInput {
     input.addEventListener(
       "open",
       () => {
-        for (const b of this.pending) input.send(b as Uint8Array<ArrayBuffer>);
+        for (const b of this.pending) trySend(input, b);
         this.pending = [];
       },
       { once: true },
     );
     this.input = input;
     this.pointer = pointer;
+    this.overflowed = false;
     this.seq = 0;
     this.rel.reset();
     this.active = true;
@@ -133,24 +138,40 @@ export class DesktopInput {
     const dc = this.input;
     if (!dc) return;
     const b = toBinary(InputEventSchema, create(InputEventSchema, { event }));
-    if (dc.readyState === "open") dc.send(b as Uint8Array<ArrayBuffer>);
-    else if (
-      dc.readyState === "connecting" &&
-      this.pending.length < MAX_PENDING
-    )
-      this.pending.push(b);
+    if (dc.readyState === "open") {
+      trySend(dc, b);
+    } else if (dc.readyState === "connecting" && !this.overflowed) {
+      if (this.pending.length < MAX_PENDING) {
+        this.pending.push(b);
+        return;
+      }
+      // 丢掉中间的 keyup 会卡键：整段换成一条 releaseAll。
+      this.overflowed = true;
+      this.keys.clear();
+      this.sources.clear();
+      this.buttons.clear();
+      this.pending = [
+        toBinary(
+          InputEventSchema,
+          create(InputEventSchema, {
+            event: { case: "releaseAll", value: {} },
+          }),
+        ),
+      ];
+    }
   }
 
   // 坐标是相对画面的归一化值 [0,1]。移动走无序通道，丢了无害。
   move(x: number, y: number): void {
     const dc = this.pointer;
     if (!dc || dc.readyState !== "open") return;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     this.seq = (this.seq + 1) >>> 0;
     const b = toBinary(
       PointerMoveSchema,
       create(PointerMoveSchema, { seq: this.seq, x, y }),
     );
-    dc.send(b as Uint8Array<ArrayBuffer>);
+    trySend(dc, b);
   }
 
   // 锁定鼠标（Pointer Lock）时的相对位移，单位与 movementX / movementY 相同。
@@ -173,7 +194,7 @@ export class DesktopInput {
       PointerMoveSchema,
       create(PointerMoveSchema, { seq: this.seq, rel: this.relative() }),
     );
-    dc.send(b as Uint8Array<ArrayBuffer>);
+    trySend(dc, b);
   }
 
   private clearResend() {
@@ -204,6 +225,7 @@ export class DesktopInput {
 
   wheelHere(dx: number, dy: number): void {
     if (dx === 0 && dy === 0) return;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
     this.send({ case: "wheel", value: { dx, dy, rel: this.relative() } });
   }
 
@@ -215,6 +237,7 @@ export class DesktopInput {
 
   wheel(x: number, y: number, dx: number, dy: number): void {
     if (dx === 0 && dy === 0) return;
+    if (![x, y, dx, dy].every(Number.isFinite)) return;
     this.send({ case: "wheel", value: { x, y, dx, dy } });
   }
 
@@ -270,6 +293,15 @@ export class DesktopInput {
     this.sources.clear();
     this.buttons.clear();
     this.send({ case: "releaseAll", value: {} });
+  }
+}
+
+// 通道正在关闭时 send 会抛错：输入丢了无妨，不能让异常打断事件处理。
+function trySend(dc: RTCDataChannel, b: Uint8Array) {
+  try {
+    dc.send(b as Uint8Array<ArrayBuffer>);
+  } catch {
+    // 已关闭。
   }
 }
 
@@ -338,9 +370,11 @@ export function videoPoint(
   if (clamp) {
     x = Math.min(1, Math.max(0, x));
     y = Math.min(1, Math.max(0, y));
-  } else if (x < 0 || x > 1 || y < 0 || y > 1) {
+  } else if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) {
+    // 写成取反：NaN 的比较都为假。
     return null;
   }
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
   return { x, y };
 }
 
