@@ -98,14 +98,14 @@ export class WebCodecsReceiver {
     const a = this.client.getAuxReceiver();
     if (r === this.receiver && a === this.auxReceiver) return;
     // 新连接上的接收端：旧的 transform 随旧连接一起没了。
+    // 旧端口不主动关：已经投递、还没派发的 VideoFrame 会随之丢失而无法 close。
+    // 旧连接的 worker 读完后会关掉它那一端，在此之前到达的帧在监听里关掉。
     if (r !== this.receiver) {
       this.receiver = r;
-      this.port?.close();
       this.port = null;
     }
     if (a !== this.auxReceiver) {
       this.auxReceiver = a;
-      this.auxPort?.close();
       this.auxPort = null;
     }
     this.apply();
@@ -135,6 +135,7 @@ export class WebCodecsReceiver {
     mode: ReceiveMode,
     aux: boolean,
   ): MessagePort | null {
+    let ch: MessageChannel | null = null;
     try {
       if (!this.worker) {
         const w = new Worker(new URL("./worker.ts", import.meta.url), {
@@ -147,11 +148,16 @@ export class WebCodecsReceiver {
         );
         this.worker = w;
       }
-      const ch = new MessageChannel();
-      ch.port1.addEventListener("message", (e: MessageEvent<ToMain>) =>
-        aux ? this.onAuxMessage(e.data) : this.onMessage(e.data),
-      );
-      ch.port1.start();
+      const port = (ch = new MessageChannel()).port1;
+      port.addEventListener("message", (e: MessageEvent<ToMain>) => {
+        if (port !== (aux ? this.auxPort : this.port)) {
+          if (e.data.type === "frame") e.data.frame.close();
+          return;
+        }
+        if (aux) this.onAuxMessage(e.data);
+        else this.onMessage(e.data);
+      });
+      port.start();
       const options: TransformOptions = {
         port: ch.port2,
         mode,
@@ -161,6 +167,8 @@ export class WebCodecsReceiver {
       r.transform = new RTCRtpScriptTransform(this.worker, options, [ch.port2]);
       return ch.port1;
     } catch (e) {
+      ch?.port1.close();
+      ch?.port2.close();
       if (aux) console.warn("chroma aux transform failed:", e);
       else this.fail(String(e));
       return null;

@@ -104,12 +104,21 @@ async function run(t: ScriptTransformer) {
       (s) => s.supported === true,
       () => false,
     );
+    // 等待期间可能已切回 passthrough（closeDecoder 已执行），不能再建解码器。
+    if (mode !== "decode") return false;
     if (!ok) {
       post({ type: "unsupported", codec: want });
       return false;
     }
     if (!decoder || decoder.state === "closed") decoder = openDecoder();
-    decoder.configure(config);
+    try {
+      decoder.configure(config);
+    } catch (err) {
+      stats.errors++;
+      closeDecoder();
+      post({ type: "error", message: String(err) });
+      return false;
+    }
     codec = want;
     post({ type: "codec", codec: want });
     return true;
@@ -117,73 +126,85 @@ async function run(t: ScriptTransformer) {
 
   const reader = t.readable.getReader();
   const writer = t.writable.getWriter();
-  for (;;) {
-    const { value: f, done } = await reader.read();
-    if (done) break;
-    if (mode === "passthrough") {
-      await writer.write(f);
-      continue;
-    }
-    const meta = f.getMetadata() as RTCEncodedVideoFrameMetadata & {
-      mimeType?: string;
-      frameId?: number;
-      dependencies?: number[];
-      rtpTimestamp?: number;
-    };
-    const payloadType = meta.payloadType ?? -1;
-    const mime =
-      (meta.mimeType ?? codecs[payloadType] ?? "").toLowerCase() || null;
-    const now = performance.now();
-    const r = gate.next(
-      {
-        payloadType,
-        mime,
-        type: f.type,
-        frameId: meta.frameId,
-        dependencies: meta.dependencies,
-      },
-      now,
-    );
-    if (r.askKeyframe) {
-      stats.keyframeRequests++;
-      post({ type: "keyframe" });
-    }
-    if (r.action.kind === "drop") {
-      stats.dropped++;
-    } else {
-      const data = new Uint8Array(f.data);
-      let ok = true;
-      if (r.action.configure || f.type === "key")
-        ok = await configure(mime!, data);
-      if (ok && decoder?.state === "configured") {
-        const rtp = meta.rtpTimestamp ?? f.timestamp;
-        const timestamp = Math.round((clock.unwrap(rtp) * 1e6) / 90_000);
-        pending.set(timestamp, rtp >>> 0);
-        if (pending.size > PENDING_LIMIT)
-          pending.delete(pending.keys().next().value!);
-        try {
-          decoder.decode(
-            new EncodedVideoChunk({
-              type: f.type === "key" ? "key" : "delta",
-              timestamp,
-              data,
-            }),
-          );
-        } catch (err) {
-          stats.errors++;
-          gate.failed();
-          closeDecoder();
-          post({ type: "error", message: String(err) });
-        }
-      } else {
+  try {
+    await pump(reader, writer);
+  } finally {
+    // 读写出错也要释放硬件解码器；关掉端口，主线程那一端随之断开。
+    closeDecoder();
+    port.close();
+  }
+
+  async function pump(
+    reader: ReadableStreamDefaultReader<RTCEncodedVideoFrame>,
+    writer: WritableStreamDefaultWriter<RTCEncodedVideoFrame>,
+  ) {
+    for (;;) {
+      const { value: f, done } = await reader.read();
+      if (done) break;
+      if (mode === "passthrough") {
+        await writer.write(f);
+        continue;
+      }
+      const meta = f.getMetadata() as RTCEncodedVideoFrameMetadata & {
+        mimeType?: string;
+        frameId?: number;
+        dependencies?: number[];
+        rtpTimestamp?: number;
+      };
+      const payloadType = meta.payloadType ?? -1;
+      const mime =
+        (meta.mimeType ?? codecs[payloadType] ?? "").toLowerCase() || null;
+      const now = performance.now();
+      const r = gate.next(
+        {
+          payloadType,
+          mime,
+          type: f.type,
+          frameId: meta.frameId,
+          dependencies: meta.dependencies,
+        },
+        now,
+      );
+      if (r.askKeyframe) {
+        stats.keyframeRequests++;
+        post({ type: "keyframe" });
+      }
+      if (r.action.kind === "drop") {
         stats.dropped++;
-        gate.failed();
+      } else {
+        const data = new Uint8Array(f.data);
+        let ok = true;
+        if (r.action.configure || f.type === "key")
+          ok = await configure(mime!, data);
+        if (ok && decoder?.state === "configured") {
+          const rtp = meta.rtpTimestamp ?? f.timestamp;
+          const timestamp = Math.round((clock.unwrap(rtp) * 1e6) / 90_000);
+          pending.set(timestamp, rtp >>> 0);
+          if (pending.size > PENDING_LIMIT)
+            pending.delete(pending.keys().next().value!);
+          try {
+            decoder.decode(
+              new EncodedVideoChunk({
+                type: f.type === "key" ? "key" : "delta",
+                timestamp,
+                data,
+              }),
+            );
+          } catch (err) {
+            stats.errors++;
+            gate.failed();
+            closeDecoder();
+            post({ type: "error", message: String(err) });
+          }
+        } else {
+          stats.dropped++;
+          gate.failed();
+        }
+      }
+      if (now - lastStats >= STATS_MS) {
+        lastStats = now;
+        post({ type: "stats", ...stats });
       }
     }
-    if (now - lastStats >= STATS_MS) {
-      lastStats = now;
-      post({ type: "stats", ...stats });
-    }
   }
-  closeDecoder();
 }
