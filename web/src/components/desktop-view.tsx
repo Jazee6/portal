@@ -215,19 +215,24 @@ export function DesktopView() {
     return () => window.removeEventListener("focus", onFocus);
   }, [clipboard, inputOn]);
 
+  // 没有显示器（或不支持）时下面提前返回 <Empty>，<video> / <audio> 随之卸载；恢复后是新元素，要重新接上。
+  const blank = snap.unsupported || (snap.loaded && snap.displays.length === 0);
+
   useEffect(() => {
     // 切回路径 A 时是新挂载的 <video>，要重新接上视频轨。
     const v = webcodecs ? null : videoRef.current;
     if (!v) return;
     v.srcObject = stream;
-  }, [stream, webcodecs]);
+    // blank 只用来在 <video> / <audio> 重新挂载后再跑一次。
+    // oxlint-disable-next-line react/exhaustive-deps, react/exhaustive-effect-dependencies
+  }, [stream, webcodecs, blank]);
 
   // 切换显示器时 Host 沿用同一条视频轨：<video> 一直在播，不会再有 playing；两台显示器分辨率相同时
   // 也没有 resize。用下一帧的回调确认新画面已经到了。
   const displayId = snap.displayId;
   useEffect(() => {
     const v = webcodecs ? null : videoRef.current;
-    if (!v || !stream || playing) return;
+    if (!v || !stream || playing || blank) return;
     const mark = () => setPlayed({ stream, displayId, webcodecs: false });
     if (typeof v.requestVideoFrameCallback === "function") {
       const h = v.requestVideoFrameCallback(mark);
@@ -238,7 +243,7 @@ export function DesktopView() {
         mark();
     }, 500);
     return () => clearInterval(t);
-  }, [stream, displayId, webcodecs, playing]);
+  }, [stream, displayId, webcodecs, playing, blank]);
 
   // System Audio 用单独的 <audio> 播放，两条接收路径都一样；不和画面同步，优先低延迟。
   useEffect(() => {
@@ -248,7 +253,9 @@ export function DesktopView() {
     if (a.srcObject !== audioStream) a.srcObject = audioStream;
     if (!audioStream || snap.audioMuted) return;
     void playAudio(a, (b) => setBlockedAudio(b ? audioStream : null));
-  }, [audioStream, snap.audioMuted]);
+    // blank 只用来在 <video> / <audio> 重新挂载后再跑一次。
+    // oxlint-disable-next-line react/exhaustive-deps, react/exhaustive-effect-dependencies
+  }, [audioStream, snap.audioMuted, blank]);
   const unmute = () => {
     store.setAudioMuted(false);
     // 在点击处理函数里同步调用 play，Safari 才算用户手势。
@@ -264,7 +271,9 @@ export function DesktopView() {
     const meter = latencyMeter(client);
     meter.setVideo(webcodecs ? null : videoRef.current);
     return () => meter.setVideo(null);
-  }, [client, webcodecs]);
+    // blank 只用来在 <video> / <audio> 重新挂载后再跑一次。
+    // oxlint-disable-next-line react/exhaustive-deps, react/exhaustive-effect-dependencies
+  }, [client, webcodecs, blank]);
 
   useEffect(
     () =>
