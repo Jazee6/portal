@@ -1,5 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { InstallCommand } from "@/components/install-command";
 import { JoinCodeForm } from "@/components/join-code-form";
 import { NameForm } from "@/components/name-form";
@@ -21,9 +21,18 @@ function Home() {
     portalId: string;
   } | null>(null);
 
+  // 解析过的编号：Beacon 解析一次就作废它，从填名字那步返回改密码时不能再解析。
+  const resolved = useRef(new Map<string, string>());
+
   const resolve = async (code: JoinCode) => {
+    const cached = resolved.current.get(code.nameplate);
+    if (cached) {
+      setJoining({ code, portalId: cached });
+      return null;
+    }
     const r = await resolveNameplate(code.nameplate);
     if ("portalId" in r) {
+      resolved.current.set(code.nameplate, r.portalId);
       setJoining({ code, portalId: r.portalId });
       return null;
     }
