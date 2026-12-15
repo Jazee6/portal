@@ -25,7 +25,8 @@ export interface GateResult {
 // 等关键帧期间，两次请求之间的最短间隔（Host 也会把 250 ms 内的请求合并）。
 export const KEYFRAME_ASK_MS = 500;
 // 记住最近解码过的帧序号，用来发现丢了的参考帧。
-const SEEN_LIMIT = 256;
+// Host 的 GOP 是 10 秒（120 fps 时 1200 帧），长期参考帧可能隔很久才被引用。
+const SEEN_LIMIT = 2048;
 
 // DecodeGate 跟踪当前编码与参考帧：换编码、刚开始、解码出错或参考帧丢失后，丢掉帧直到下一个关键帧，并请求关键帧。
 export class DecodeGate {
@@ -77,7 +78,7 @@ export class DecodeGate {
   }
 
   private remember(id: number | undefined) {
-    if (id === undefined) return;
+    if (id === undefined || this.seen.has(id)) return;
     this.seen.add(id);
     this.order.push(id);
     if (this.order.length > SEEN_LIMIT) this.seen.delete(this.order.shift()!);
@@ -132,20 +133,20 @@ export function decoderCodec(mime: string, key: Uint8Array): string | null {
   }
 }
 
-// RtpClock 把 32 位 RTP 时间戳展开成单调的 64 位值，换成 VideoDecoder 用的微秒时间戳，并能换回原值。
+// RtpClock 把 32 位 RTP 时间戳展开成从 0 开始的单调值（90 kHz 刻度），换成 VideoDecoder 用的微秒时间戳。
+// 从 0 开始：以随机的 RTP 起点为基准时，换成微秒后十几个小时就超出安全整数。
 export class RtpClock {
   private last: number | null = null;
   private base = 0;
 
-  // 返回展开后的时间戳（90 kHz 刻度）。
   unwrap(rtp: number): number {
-    if (this.last !== null) {
-      const d = (rtp - this.last) | 0;
-      this.base += d;
-    } else {
-      this.base = rtp;
-    }
+    if (this.last !== null) this.base += (rtp - this.last) | 0;
     this.last = rtp;
     return this.base;
+  }
+
+  // 展开后的值换成微秒。
+  micros(rtp: number): number {
+    return Math.round((this.unwrap(rtp) * 100) / 9);
   }
 }

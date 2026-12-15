@@ -115,8 +115,11 @@ describe("h264Codec", () => {
 describe("RtpClock", () => {
   it("unwraps 32-bit timestamps monotonically", () => {
     const c = new RtpClock();
-    expect(c.unwrap(0xffff_ff00)).toBe(0xffff_ff00);
-    expect(c.unwrap(0x100)).toBe(0x1_0000_0100);
-    expect(c.unwrap(0x200)).toBe(0x1_0000_0200);
+    expect(c.unwrap(0xffff_ff00)).toBe(0);
+    expect(c.unwrap(0x100)).toBe(0x200);
+    expect(c.unwrap(0x200)).toBe(0x300);
+    expect(c.micros(0x200 + 90_000)).toBe(
+      Math.round(((0x300 + 90_000) * 100) / 9),
+    );
   });
 });

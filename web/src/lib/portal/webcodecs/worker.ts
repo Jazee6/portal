@@ -32,7 +32,7 @@ async function run(t: ScriptTransformer) {
   let mode = t.options.mode;
   let codecs = t.options.codecs;
   const gate = new DecodeGate();
-  const clock = new RtpClock();
+  let clock = new RtpClock();
   // 解码器输入的时间戳（微秒）→ RTP 时间戳。
   const pending = new Map<number, number>();
   // 在回调里也会改，不让 TS 按初值收窄。
@@ -50,8 +50,16 @@ async function run(t: ScriptTransformer) {
     if (m.type === "codecs") codecs = m.codecs;
     if (m.type === "mode" && m.mode !== mode) {
       mode = m.mode;
-      if (mode === "decode") gate.reset();
-      else closeDecoder();
+      if (mode === "decode") {
+        // 重新开始自己解码：时间戳与统计从头算。
+        gate.reset();
+        clock = new RtpClock();
+        stats.decoded =
+          stats.dropped =
+          stats.errors =
+          stats.keyframeRequests =
+            0;
+      } else closeDecoder();
     }
   });
   port.start();
@@ -175,7 +183,7 @@ async function run(t: ScriptTransformer) {
           ok = await configure(mime!, data);
         if (ok && decoder?.state === "configured") {
           const rtp = meta.rtpTimestamp ?? f.timestamp;
-          const timestamp = Math.round((clock.unwrap(rtp) * 1e6) / 90_000);
+          const timestamp = clock.micros(rtp);
           pending.set(timestamp, rtp >>> 0);
           if (pending.size > PENDING_LIMIT)
             pending.delete(pending.keys().next().value!);
