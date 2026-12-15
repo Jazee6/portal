@@ -1,5 +1,5 @@
 // 每个标签页的 Portal 凭据，存于 sessionStorage（docs/architecture.md §4.1、§4.4）。
-import { type Bytes, fromBase64Url, toBase64Url } from "./bytes";
+import { type Bytes, equal, fromBase64Url, toBase64Url } from "./bytes";
 
 export interface Stored {
   portalKey: Bytes;
@@ -98,7 +98,7 @@ export function takeFragment(portalId: string): void {
   if (key?.length !== 32) return;
   const old = load(portalId);
   // 新链接（如 Rotation 后）作废本标签页旧的续连凭据。
-  const same = old && toBase64Url(old.portalKey) === hash;
+  const same = old && equal(old.portalKey, key);
   save(
     portalId,
     same ? old : { portalKey: key, displayName: old?.displayName },

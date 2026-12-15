@@ -43,10 +43,12 @@ export function toHex(b: Uint8Array): string {
 
 // base64url，无填充（与 Host 的 base64.RawURLEncoding 一致）。
 export function toBase64Url(b: Uint8Array): string {
-  return btoa(String.fromCharCode(...b))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "");
+  // 分块拼接：展开整个数组作参数，超过约 64K 元素会栈溢出。
+  let bin = "";
+  for (let i = 0; i < b.length; i += 0x8000) {
+    bin += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  }
+  return btoa(bin).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
 // 非法输入返回 null。
