@@ -40,6 +40,13 @@ export class CursorTracker {
   private update: CursorUpdate | null = null;
   state: HostCursorState | null = null;
 
+  // 释放全部形状（离开 Portal 时）。
+  clear() {
+    for (const s of this.shapes.values()) URL.revokeObjectURL?.(s.url);
+    this.shapes.clear();
+    this.reset();
+  }
+
   // 换了一条通道：Host 的 seq 从 1 重新开始。
   reset() {
     this.seq = 0;
@@ -119,6 +126,10 @@ export class HostCursor {
     private readonly client: PortalClient,
     private readonly decode = decodeShape,
   ) {
+    client.onDispose(() => {
+      this.tracker.clear();
+      this.listeners.clear();
+    });
     client.onControl((m) => {
       if (m.message.case !== "event") return;
       const e = m.message.value.event;

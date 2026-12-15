@@ -48,6 +48,12 @@ export class WebCodecsReceiver {
   private stats: WebCodecsStats = EMPTY_STATS;
 
   constructor(private readonly client: PortalClient) {
+    client.onDispose(() => {
+      this.frameListener = null;
+      this.port = this.auxPort = null;
+      this.worker?.terminate();
+      this.worker = null;
+    });
     client.onVideo(() => this.onVideo());
     // 视频轨可能早于这里就到了（Desktop 之前先打开了别的视图）。
     this.onVideo();

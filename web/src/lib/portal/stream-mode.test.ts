@@ -147,6 +147,7 @@ function fakeClient() {
     },
     setJitterBufferTarget: (ms: number | null) => jitter.push(ms),
     onVideo: () => () => {},
+    onDispose: () => {},
     getVideoReceiver: () => null,
     getAuxReceiver: () => null,
     videoCodec: async () => null,

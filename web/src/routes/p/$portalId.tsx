@@ -6,7 +6,7 @@ import { CenteredPage } from "@/components/page";
 import { PortalContext } from "@/components/portal-context";
 import { Workspace } from "@/components/workspace";
 import { usePortalState } from "@/hooks/use-portal";
-import { getClient } from "@/lib/portal/registry";
+import { getClient, retain } from "@/lib/portal/registry";
 import * as storage from "@/lib/portal/storage";
 
 export const Route = createFileRoute("/p/$portalId")({ component: PortalPage });
@@ -15,6 +15,8 @@ export const Route = createFileRoute("/p/$portalId")({ component: PortalPage });
 function PortalPage() {
   const { portalId } = Route.useParams();
   const client = useMemo(() => getClient(portalId), [portalId]);
+  // 离开这个页面（后退、改地址、“返回首页”）时释放连接、worker 与全局监听。
+  useEffect(() => retain(portalId), [portalId]);
   const state = usePortalState(client);
   // 每次渲染重新读取：PortalClient 会更新 sessionStorage。
   const stored = storage.load(portalId);

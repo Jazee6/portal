@@ -250,6 +250,7 @@ export class PortalClient {
   private resumeDeadline = 0;
   private resumeTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
+  private disposeListeners = new Set<() => void>();
 
   constructor(portalId: string, options: Options = {}) {
     this.portalId = portalId;
@@ -315,14 +316,32 @@ export class PortalClient {
     this.connect(code);
   }
 
-  // 主动离开。
+  // 主动离开（或离开页面后释放）。
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
     clearTimeout(this.resumeTimer);
     this.resumeTimer = undefined;
     this.teardown();
     this.listeners.clear();
     this.controlListeners.clear();
+    this.videoListeners.clear();
+    this.audioListeners.clear();
+    const fns = [...this.disposeListeners];
+    this.disposeListeners.clear();
+    for (const fn of fns) {
+      try {
+        fn();
+      } catch (e) {
+        console.warn("dispose listener failed:", e);
+      }
+    }
+  }
+
+  // 依附于这个实例的模块（Desktop、WebCodecs worker、光标缓存……）在 dispose 时释放全局资源。
+  onDispose(fn: () => void): void {
+    if (this.disposed) fn();
+    else this.disposeListeners.add(fn);
   }
 
   // ===== Beacon 连接 =====

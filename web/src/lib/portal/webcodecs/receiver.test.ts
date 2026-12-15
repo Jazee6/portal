@@ -44,6 +44,7 @@ function setup() {
   const videoListeners: (() => void)[] = [];
   const requests: string[] = [];
   const client = {
+    onDispose: () => {},
     onVideo: (l: () => void) => {
       videoListeners.push(l);
       return () => {};

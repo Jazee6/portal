@@ -147,10 +147,18 @@ export class Desktop {
       this.patch({ hevc });
       this.followPreset();
     });
-    hdrMedia()?.addEventListener("change", (e) => {
+    // 全局监听会一直钉住这个实例（和 PortalClient）：dispose 时摘掉。
+    const onHdr = (e: MediaQueryListEvent) => {
       this.patch({ hdrScreen: e.matches });
       this.followPreset();
       if (this.usable) this.reported = this.reportCodecs();
+    };
+    const media = hdrMedia();
+    media?.addEventListener("change", onHdr);
+    client.onDispose(() => {
+      media?.removeEventListener("change", onHdr);
+      clearInterval(this.codecTimer);
+      this.codecTimer = undefined;
     });
     this.rx = webcodecsReceiver(client);
     void webcodecsSupported().then((ok) => {
