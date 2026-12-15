@@ -81,6 +81,10 @@ export class Transfers {
   constructor(readonly fs: FsClient) {
     fs.onFinished((f) => this.finishedWaiters.get(f.transferId)?.(f));
     fs.onUsable(() => this.pump());
+    // 离开 Portal（含后退离开页面）：进行中的传输取消，写入目标中止（不留下写了一半的文件）。
+    fs.client.onDispose(() => {
+      for (const j of this.jobs) this.cancel(j.t.id);
+    });
   }
 
   subscribe = (listener: () => void): (() => void) => {

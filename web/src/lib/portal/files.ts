@@ -66,6 +66,15 @@ export class FsClient {
   constructor(readonly client: PortalClient) {
     client.subscribe(() => this.onState());
     this.onState();
+    // dispose 不再派发状态变化：在这里按断线处理，关掉 fs 与 file 通道。
+    client.onDispose(() => {
+      if (!this.usable) return;
+      this.usable = false;
+      this.closeChannel();
+      for (const dc of this.transfers) shut(dc);
+      this.transfers.clear();
+      for (const l of this.usableListeners) l();
+    });
   }
 
   // P2P 已连通且为 Full。

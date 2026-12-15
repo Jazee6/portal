@@ -74,6 +74,11 @@ class FakeClient {
   };
   getState = () => this.state;
   maxMessageSize = () => 16 << 10;
+  disposeFns: (() => void)[] = [];
+  onDispose = (fn: () => void) => this.disposeFns.push(fn);
+  dispose() {
+    for (const fn of this.disposeFns) fn();
+  }
   openChannel(label: string) {
     const dc = new FakeChannel(label);
     queueMicrotask(() => {
@@ -503,6 +508,24 @@ class SlowTarget extends MemoryTarget {
     await super.close();
   }
 }
+
+test("离开 Portal 时取消进行中的下载并中止写入目标", async () => {
+  const { c, fs } = setup();
+  const host = new FakeHost(c);
+  host.files.set("/e.bin", sample(300_000));
+  const t = new Transfers(fs);
+  const target = new MemoryTarget();
+  let aborted = 0;
+  target.abort = async () => {
+    aborted++;
+  };
+  t.download([{ path: "/e.bin", name: "e.bin", archive: false, target }]);
+  await waitFor(t, 1, "running");
+  c.dispose();
+  expect(t.getSnapshot()[0]?.status).toBe("cancelled");
+  expect(aborted).toBe(1);
+  expect(fs.isUsable()).toBe(false);
+});
 
 describe("readFile / saveFile", () => {
   test("读进内存：TransferFinished 先于最后的数据到达", async () => {
