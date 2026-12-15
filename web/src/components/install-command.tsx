@@ -21,11 +21,15 @@ export function InstallCommand() {
         <InputGroupButton
           size="icon-xs"
           aria-label={m.copy()}
-          onClick={() =>
-            navigator.clipboard
-              .writeText(command)
-              .then(() => toast.success(m.copied()))
-          }
+          onClick={() => {
+            // 非 HTTPS 的自部署没有 navigator.clipboard；也可能拒绝了剪贴板权限。
+            const clip = navigator.clipboard as Clipboard | undefined;
+            if (!clip) return void toast.error(m.copy_failed());
+            clip.writeText(command).then(
+              () => toast.success(m.copied()),
+              () => toast.error(m.copy_failed()),
+            );
+          }}
         >
           <CopyIcon />
         </InputGroupButton>
