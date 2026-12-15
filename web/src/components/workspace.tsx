@@ -1,5 +1,10 @@
 import { AccessLevel, Capability } from "@portal/proto/common";
-import { Link, useMatchRoute, useNavigate } from "@tanstack/react-router";
+import {
+  Link,
+  useMatchRoute,
+  useNavigate,
+  useRouter,
+} from "@tanstack/react-router";
 import {
   FolderIcon,
   type LucideIcon,
@@ -110,6 +115,7 @@ function ConnectionStatus({ state }: { state: Admitted }) {
 export function Workspace({ children }: { children: ReactNode }) {
   const { portalId, state } = usePortal();
   const navigate = useNavigate();
+  const router = useRouter();
   const matchRoute = useMatchRoute();
 
   // Host 调整 Access Level 时提示。
@@ -182,8 +188,11 @@ export function Workspace({ children }: { children: ReactNode }) {
               <SidebarMenuButton
                 tooltip={m.leave()}
                 onClick={() => {
-                  leave(portalId);
-                  void navigate({ to: "/" });
+                  // 先导航：未保存的修改可能拦下导航，用户选择留下时连接与凭据都还在。
+                  // 被拦下时这个 Promise 不会决议，之后别的导航完成时才决议，所以要再看一眼当前位置。
+                  void navigate({ to: "/" }).then(() => {
+                    if (router.state.location.pathname === "/") leave(portalId);
+                  });
                 }}
               >
                 <LogOutIcon />
