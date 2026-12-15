@@ -19,7 +19,7 @@
   },
   "overrides": [
     {
-      "files": ["web/src/main.tsx"],
+      "files": ["web/src/main.tsx", "web/src/components/shell-terminal.tsx"],
       "rules": {
         "import/no-unassigned-import": "off"
       }

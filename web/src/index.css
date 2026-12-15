@@ -1,7 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@xterm/xterm/css/xterm.css";
 @import "./typeset.css";
 
 @custom-variant dark (&:is(.dark *));
