@@ -21,7 +21,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { DebugSheet } from "@/components/debug-sheet";
-import { DriverRequestToasts } from "@/components/desktop-view";
+import { DriverRequestToasts } from "@/components/driver-request-toasts";
 import { LanguageMenu } from "@/components/language-menu";
 import { type Admitted, usePortal } from "@/components/portal-context";
 import { Badge } from "@/components/ui/badge";
@@ -215,7 +215,9 @@ export function Workspace({ children }: { children: ReactNode }) {
           </div>
         </header>
         <div className="flex min-h-0 flex-1 flex-col">{children}</div>
-        <DriverRequestToasts />
+        {state.capabilities.includes(Capability.DESKTOP) && (
+          <DriverRequestToasts />
+        )}
       </SidebarInset>
     </SidebarProvider>
   );
