@@ -420,7 +420,45 @@ describe("Transfers", () => {
       expect(target2.closed).toBe(2);
     },
   );
+
+  test(
+    "下载：断线时排队中的写入先落盘再提交，续传后内容完整",
+    { timeout: 15_000 },
+    async () => {
+      const { c, fs } = setup();
+      const host = new FakeHost(c);
+      const content = sample(300_000);
+      host.files.set("/c.bin", content);
+      host.cutDownloadAt = 20_000;
+      const t = new Transfers(fs);
+      const target = new SlowTarget();
+      t.download([{ path: "/c.bin", name: "c.bin", archive: false, target }]);
+      await waitFor(t, 1, "done");
+      expect(target.data).toEqual(content);
+    },
+  );
 });
+
+// 前几块写得很慢（慢过 3 秒的断线判定）；提交之后的写入被静默丢弃，模拟已关闭的文件流。
+class SlowTarget extends MemoryTarget {
+  private isOpen = false;
+  private slow = 5;
+  override async open(offset: number) {
+    await super.open(offset);
+    this.isOpen = true;
+  }
+  override async write(chunk: Uint8Array) {
+    if (this.slow > 0) {
+      this.slow--;
+      await new Promise((r) => setTimeout(r, 800));
+    }
+    if (this.isOpen) await super.write(chunk);
+  }
+  override async close() {
+    this.isOpen = false;
+    await super.close();
+  }
+}
 
 describe("readFile / saveFile", () => {
   test("读进内存：TransferFinished 先于最后的数据到达", async () => {

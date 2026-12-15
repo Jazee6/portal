@@ -67,7 +67,9 @@ class FsaTarget implements SaveTarget {
   }
 
   async write(chunk: Uint8Array) {
-    await this.w?.write(chunk as Uint8Array<ArrayBuffer>);
+    // 已提交或已中止：不能当作写入成功，否则进度领先文件内容，续传会留下空洞。
+    if (!this.w) throw new Error("save target is closed");
+    await this.w.write(chunk as Uint8Array<ArrayBuffer>);
   }
 
   async close() {

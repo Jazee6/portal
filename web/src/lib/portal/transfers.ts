@@ -360,13 +360,15 @@ export class Transfers {
       finished = f;
       onFinished?.();
     });
+    // 断线后不再接收新数据块；已排队的写入要先落盘，再提交，进度才与文件内容一致。
+    let stopped = false;
+    let writing = Promise.resolve();
     try {
       await j.target.open(offset, j.t.size);
       j.opened = true;
       const dc = await this.fs.openTransfer(opened.transferId);
       j.dc = dc;
       let received = 0;
-      let writing = Promise.resolve();
       let failed: unknown = null;
       await new Promise<void>((resolve, reject) => {
         let closeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -379,7 +381,7 @@ export class Transfers {
         };
         onFinished = check;
         dc.addEventListener("message", (e) => {
-          if (!(e.data instanceof ArrayBuffer)) return;
+          if (stopped || !(e.data instanceof ArrayBuffer)) return;
           const b = new Uint8Array(e.data);
           received += b.length;
           writing = writing.then(async () => {
@@ -410,8 +412,11 @@ export class Transfers {
       await j.target.close();
     } catch (e) {
       // 已写入的部分先提交，续传时从这里接着写。
-      if (j.opened && j.target.resumable)
+      if (j.opened && j.target.resumable) {
+        stopped = true;
+        await writing.catch(() => {});
         await j.target.close().catch(() => {});
+      }
       throw e;
     } finally {
       this.finishedWaiters.delete(opened.transferId);
