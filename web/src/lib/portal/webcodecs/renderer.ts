@@ -118,12 +118,22 @@ export class GpuRenderer {
   draw(frame: VideoFrame): boolean {
     const w = frame.displayWidth;
     const h = frame.displayHeight;
+    if (!w || !h) return false;
     const resized = this.canvas.width !== w || this.canvas.height !== h;
     if (resized) {
       this.canvas.width = w;
       this.canvas.height = h;
     }
     const mapped = isHDR(frame) ? this.toSDR(frame) : null;
+    try {
+      this.submit(mapped ?? frame);
+    } finally {
+      mapped?.close();
+    }
+    return resized;
+  }
+
+  private submit(source: VideoFrame) {
     const bind = this.device.createBindGroup({
       layout: this.pipeline.getBindGroupLayout(0),
       entries: [
@@ -131,7 +141,7 @@ export class GpuRenderer {
         {
           binding: 1,
           resource: this.device.importExternalTexture({
-            source: mapped ?? frame,
+            source,
           }),
         },
       ],
@@ -152,8 +162,6 @@ export class GpuRenderer {
     pass.draw(3);
     pass.end();
     this.device.queue.submit([enc.finish()]);
-    mapped?.close();
-    return resized;
   }
 
   // toSDR 用 2D canvas 把 HDR 帧映射成 SDR，返回新的 VideoFrame（调用方 close）。
