@@ -147,7 +147,8 @@ async function run(t: ScriptTransformer) {
       const { value: f, done } = await reader.read();
       if (done) break;
       if (mode === "passthrough") {
-        await writer.write(f);
+        // 辅助轨没有 <video> 消费：直通时丢掉，不让原生解码器白白解码。
+        if (!aux) await writer.write(f);
         continue;
       }
       const meta = f.getMetadata() as RTCEncodedVideoFrameMetadata & {

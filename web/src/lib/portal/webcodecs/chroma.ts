@@ -60,7 +60,14 @@ export async function readAux(
 ): Promise<Pick<ChromaPlanes, "u" | "vTop" | "vBottom"> | null> {
   const rect = frame.visibleRect;
   const ah = auxHeight(h);
-  if (!planar(frame) || !rect || rect.width !== w || rect.height !== ah)
+  // 2h < ah（h 很小）时 V 的下半段行数为负，布局不成立。
+  if (
+    !planar(frame) ||
+    !rect ||
+    rect.width !== w ||
+    rect.height !== ah ||
+    2 * h < ah
+  )
     return null;
   const data = new Uint8Array(frame.allocationSize());
   const layout = await frame.copyTo(data);

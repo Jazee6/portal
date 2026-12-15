@@ -592,7 +592,11 @@ function WebCodecsCanvas({
         shown?.frame.close();
         shown = null;
         if (keep) shown = p;
-        else p.frame.close();
+        else {
+          p.frame.close();
+          // 没有辅助轨了：不再留着上一帧的 Y 平面。
+          luma = null;
+        }
       }
       drew.current = true;
       meter.drawn(p.rtp, performance.now());

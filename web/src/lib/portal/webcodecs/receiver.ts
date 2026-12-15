@@ -129,6 +129,7 @@ export class WebCodecsReceiver {
     }
     const a = this.auxReceiver;
     if (a && this.auxPort) {
+      this.sendAux({ type: "codecs", codecs: codecMap(a) });
       this.sendAux({ type: "mode", mode });
     } else if (a && this.enabled && this.port) {
       this.auxPort = this.attach(a, mode, true);

@@ -103,6 +103,10 @@ describe("h264Codec", () => {
 
   it("returns null without an SPS", () => {
     expect(h264Codec(new Uint8Array([0, 0, 1, 0x65, 0x88, 0x84]))).toBeNull();
+    // forbidden_zero_bit 为 1：不是合法的 SPS。
+    expect(
+      h264Codec(new Uint8Array([0, 0, 1, 0xe7, 0x42, 0xe0, 0x33])),
+    ).toBeNull();
   });
 
   it("maps MIME types to codec strings", () => {

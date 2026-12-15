@@ -104,7 +104,8 @@ export function h264Codec(data: Uint8Array): string | null {
   for (let i = 0; i + 3 < data.length; i++) {
     if (data[i] !== 0 || data[i + 1] !== 0 || data[i + 2] !== 1) continue;
     const at = i + 3;
-    if (at + 3 < data.length && (data[at] & 0x1f) === 7) {
+    // 0x9f：forbidden_zero_bit 须为 0，nal_unit_type 为 7（SPS）。
+    if (at + 3 < data.length && (data[at] & 0x9f) === 7) {
       return `avc1.${hex(data[at + 1])}${hex(data[at + 2])}${hex(data[at + 3])}`;
     }
     i = at - 1;
