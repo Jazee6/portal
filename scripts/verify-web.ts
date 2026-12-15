@@ -55,7 +55,7 @@ if (local.commit.endsWith("-dirty")) console.log("! 本地工作区有未提交�
 // 线上公布的清单与本地一致，再逐个文件按线上实际返回的字节核对（不只是相信清单）。
 if (sha256(await get("/SHA256SUMS")) !== local.sha256)
   fail("线上 /SHA256SUMS 与本地不同");
-const lines = sums.trim().split("\n");
+const lines = sums.split("\n").filter(Boolean);
 let ok = 0;
 let next = 0;
 // 8 个并发下载。
