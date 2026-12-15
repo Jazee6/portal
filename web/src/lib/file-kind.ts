@@ -1,5 +1,5 @@
 // 按扩展名决定预览方式。Blob 的 MIME 只从这张白名单里取：blob: URL 与页面同源，
-// HTML 之类能执行脚本的类型绝不能交给 iframe 或新标签页。SVG 只用 <img> 显示（不执行脚本）。
+// HTML 之类能执行脚本的类型绝不能交给 iframe 或新标签页。SVG 能内嵌脚本，预览时改用 data: URL（见 file-viewer）。
 
 export type MediaKind = "image" | "video" | "audio" | "pdf";
 

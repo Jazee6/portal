@@ -127,9 +127,16 @@ export function FileViewer({
       if (ac.signal.aborted) return;
       loaded.current = true;
       if (media) {
-        const url = URL.createObjectURL(
-          new Blob([bytes as Uint8Array<ArrayBuffer>], { type: pk.mime }),
-        );
+        const blob = new Blob([bytes as Uint8Array<ArrayBuffer>], {
+          type: pk.mime,
+        });
+        // SVG 用 data: URL：同源 blob: 在新标签页里打开会作为 SVG 文档执行脚本，
+        // data: 是不透明源，浏览器也不允许页面把它当顶层文档打开。
+        const url =
+          pk.mime === SVG_MIME
+            ? await dataUrl(blob)
+            : URL.createObjectURL(blob);
+        if (ac.signal.aborted) return;
         setLoad({ status: "media", kind: pk.kind, url });
         return;
       }
@@ -162,7 +169,7 @@ export function FileViewer({
   const mediaUrl = load.status === "media" ? load.url : "";
   useEffect(
     () => () => {
-      if (mediaUrl) URL.revokeObjectURL(mediaUrl);
+      if (mediaUrl.startsWith("blob:")) URL.revokeObjectURL(mediaUrl);
     },
     [mediaUrl],
   );
@@ -627,4 +634,15 @@ async function currentVersion(
     if (e instanceof FsError && e.code === ErrorCode.NOT_FOUND) return null;
     throw e;
   }
+}
+
+const SVG_MIME = "image/svg+xml";
+
+function dataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result as string);
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(blob);
+  });
 }
