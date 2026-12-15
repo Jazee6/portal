@@ -119,17 +119,25 @@ export function DebugSheet({
               report,
               prev.current,
               client.getAuxReceiver()?.track.id,
+              client.getVideoMid(),
             )
           : null,
       );
       setLatency(meter.snapshot());
       prev.current = report ?? undefined;
     };
-    void read();
-    const timer = setInterval(() => void read(), REFRESH_MS);
+    // 一次读完再排下一次：getStats / 延迟测量可能超过刷新间隔，重叠时旧结果会盖掉 prev。
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const loop = () =>
+      void read()
+        .catch(() => {})
+        .finally(() => {
+          if (alive) timer = setTimeout(loop, REFRESH_MS);
+        });
+    loop();
     return () => {
       alive = false;
-      clearInterval(timer);
+      clearTimeout(timer);
       meter.stop();
       prev.current = undefined;
     };
