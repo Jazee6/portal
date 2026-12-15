@@ -6,9 +6,11 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"portal.vuiki.com/host/internal/i18n"
 	"portal.vuiki.com/host/internal/portal"
+	"portal.vuiki.com/host/internal/rtc"
 )
 
 // 等待 Approval 时已连接的 Controller 仍然可见，快捷键提示里仍有 Rotation 与踢人。
@@ -45,4 +47,31 @@ func TestApprovalKeyGuard(t *testing.T) {
 	// 显示的还是上一个（Update 还没处理到）：也不接受。
 	m.approvalID, m.approvalAt = "a", time.Now().Add(-time.Second)
 	m.onKey(tea.KeyPressMsg{Code: 'f', Text: "f"})
+}
+
+// 各种连接方式的行宽相同，后面的 Driver 标签对齐（"Connecting" 比旧的 8 列宽）。
+func TestControllerRowsAligned(t *testing.T) {
+	for _, lang := range []string{"en", "zh"} {
+		i18n.Set(lang)
+		m := &model{ready: true, now: time.Now(), view: portal.View{
+			Link: "https://example.test/#k",
+			Controllers: []portal.ControllerView{
+				{ID: "a", Name: "alpha", Connected: true, Route: rtc.RouteDirect, Driver: true},
+				{ID: "b", Name: "beta", Connected: true, Route: rtc.RouteTURN, Driver: true},
+				{ID: "c", Name: "gamma", Driver: true},
+			},
+		}}
+		widths := map[int]bool{}
+		for _, l := range strings.Split(m.View().Content, "\n") {
+			for _, n := range []string{"alpha", "beta", "gamma"} {
+				if strings.Contains(l, n) {
+					widths[lipgloss.Width(l)] = true
+				}
+			}
+		}
+		if len(widths) != 1 {
+			t.Errorf("%s：行宽不一致 %v", lang, widths)
+		}
+	}
+	i18n.Set("en")
 }
