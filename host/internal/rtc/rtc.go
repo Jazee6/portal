@@ -209,6 +209,10 @@ type Peer struct {
 	closed     bool
 	// restartPending：要求 restart 时还在协商中，等 answer 回来后补做。
 	restartPending bool
+	// pendingServers：SetICEServers 时还在收集候选，等收集完成后再更新（serversRestart 是那时是否还要 restart）。
+	// Pion 收集 srflx 候选的 goroutine 无锁读 agent 的 URL 列表，收集中改配置是数据竞争（pion/ice v4.4.9）。
+	pendingServers *[]webrtc.ICEServer
+	serversRestart bool
 }
 
 // ICEServers 把 Beacon 下发的服务器转换为 Pion 的配置；ice 为 nil（没有收到）时用默认 STUN。
@@ -286,6 +290,12 @@ func NewPeer(api *webrtc.API, servers []webrtc.ICEServer, opts Options, h Handle
 		}
 	}
 
+	pc.OnICEGatheringStateChange(func(s webrtc.ICEGatheringState) {
+		if s == webrtc.ICEGatheringStateComplete {
+			// 回调在 ICE agent 的任务循环里，SetConfiguration 要回到这个循环：换个 goroutine 做。
+			go p.applyPendingServers()
+		}
+	})
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
 		m := &portalv1.IceCandidate{}
 		if c != nil {
@@ -352,6 +362,32 @@ func (p *Peer) route() Route {
 // 重新收集候选并发出新的 offer，经 TURN 中继的连接靠它换到新凭证的分配上。
 // 上一轮协商还没完成（不在 stable）时先换配置，等 answer 回来后再 restart。
 func (p *Peer) SetICEServers(servers []webrtc.ICEServer, restart bool) error {
+	p.mu.Lock()
+	if p.pc.ICEGatheringState() == webrtc.ICEGatheringStateGathering {
+		p.pendingServers = &servers
+		p.serversRestart = p.serversRestart || restart
+		p.mu.Unlock()
+		return nil
+	}
+	p.mu.Unlock()
+	return p.setICEServers(servers, restart)
+}
+
+// applyPendingServers 在候选收集完成后应用收集期间收到的 ICE 服务器。
+func (p *Peer) applyPendingServers() {
+	p.mu.Lock()
+	servers, restart := p.pendingServers, p.serversRestart
+	p.pendingServers, p.serversRestart = nil, false
+	closed := p.closed
+	p.mu.Unlock()
+	if servers == nil || closed {
+		return
+	}
+	// 失败只会是 PeerConnection 已关闭或服务器配置无效：后者 SetICEServers 当场也会失败，这里没有调用方可以回报。
+	_ = p.setICEServers(*servers, restart)
+}
+
+func (p *Peer) setICEServers(servers []webrtc.ICEServer, restart bool) error {
 	cfg := p.pc.GetConfiguration()
 	cfg.ICEServers = servers
 	if err := p.pc.SetConfiguration(cfg); err != nil {
