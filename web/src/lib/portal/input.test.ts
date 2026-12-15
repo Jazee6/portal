@@ -165,3 +165,37 @@ describe("DesktopInput 相对移动", () => {
       expect(ev.event.value.rel).toMatchObject({ seq: 4, cumX: 3, cumY: 1 });
   });
 });
+
+describe("DesktopInput 按键", () => {
+  const keys = (sent: { label: string; data: Uint8Array }[]) =>
+    sent
+      .filter((s) => s.label === "input")
+      .map((s) => fromBinary(InputEventSchema, s.data).event)
+      .flatMap((e) =>
+        e.case === "key" ? [`${e.value.code}${e.value.down ? "↓" : "↑"}`] : [],
+      );
+
+  it("⌘ 与 ⌃ 都发 ControlLeft：两个都松开才松开，先松 ⌃ 也会释放 ⌘ 期间按下的键", () => {
+    const { client, sent } = fakeClient();
+    const input = new DesktopInput(client);
+    input.key("ControlLeft", true, false, false, "ControlLeft");
+    input.key("ControlLeft", true, false, true, "MetaLeft");
+    input.key("KeyC", true);
+    input.key("ControlLeft", false, false, false, "ControlLeft");
+    input.key("ControlLeft", false, false, true, "MetaLeft");
+    expect(keys(sent)).toEqual([
+      "ControlLeft↓",
+      "KeyC↓",
+      "ControlLeft↑",
+      "KeyC↑",
+    ]);
+  });
+
+  it("⌘ 的 keydown 丢了：松开 ⌘ 时仍释放其他键", () => {
+    const { client, sent } = fakeClient();
+    const input = new DesktopInput(client);
+    input.key("KeyV", true);
+    input.key("ControlLeft", false, false, true, "MetaLeft");
+    expect(keys(sent)).toEqual(["KeyV↓", "KeyV↑"]);
+  });
+});

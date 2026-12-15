@@ -59,6 +59,8 @@ export class DesktopInput {
   private rel = new RelativeAccumulator();
   private resend: ReturnType<typeof setTimeout>[] = [];
   private keys = new Set<string>();
+  // 发给 Host 的键 → 按着它的本地物理键。
+  private sources = new Map<string, Set<string>>();
   private buttons = new Set<MouseButton>();
   private listeners = new Set<() => void>();
   private active = false;
@@ -122,6 +124,7 @@ export class DesktopInput {
     this.input = this.pointer = null;
     this.pending = [];
     this.keys.clear();
+    this.sources.clear();
     this.buttons.clear();
     this.active = false;
   }
@@ -216,22 +219,44 @@ export class DesktopInput {
   }
 
   // cmd：这是本地的 Cmd 键（可能已经换成 Ctrl 发送，见 hostKeyCode）。
+  // source：本地的物理键；⌘ 与 ⌃ 都发 ControlLeft 时，两个都松开 Host 上的 Ctrl 才松开。
   key(
     code: string,
     down: boolean,
     repeat = false,
     cmd = isMetaCode(code),
+    source = code,
   ): void {
     if (!code) return;
-    if (down) this.keys.add(code);
-    else if (!this.keys.delete(code)) return;
-    this.send({ case: "key", value: { code, down, repeat } });
-    // macOS 上的浏览器在按住 Cmd 时不触发其他键的 keyup：Cmd 松开时一并松开，避免 Host 卡键。
-    if (!down && cmd) {
-      for (const k of this.keys) {
-        if (!MODIFIERS.has(k)) this.key(k, false);
+    let held = this.sources.get(code);
+    if (down) {
+      const other = held !== undefined && held.size > 0 && !held.has(source);
+      if (!held) this.sources.set(code, (held = new Set()));
+      held.add(source);
+      this.keys.add(code);
+      if (!other) this.send({ case: "key", value: { code, down, repeat } });
+      return;
+    }
+    if (held?.delete(source)) {
+      if (held.size === 0) {
+        this.sources.delete(code);
+        this.keys.delete(code);
+        this.send({ case: "key", value: { code, down, repeat } });
       }
     }
+    // macOS 上的浏览器在按住 Cmd 时不触发其他键的 keyup：Cmd 松开时一并松开，避免 Host 卡键。
+    // Cmd 的 keydown 丢了（或已随另一个键松开）时也要做。
+    if (cmd) {
+      for (const k of [...this.keys]) {
+        if (!MODIFIERS.has(k)) this.releaseKey(k);
+      }
+    }
+  }
+
+  private releaseKey(code: string) {
+    this.sources.delete(code);
+    if (this.keys.delete(code))
+      this.send({ case: "key", value: { code, down: false, repeat: false } });
   }
 
   text(text: string): void {
@@ -242,6 +267,7 @@ export class DesktopInput {
   releaseAll(): void {
     if (this.keys.size === 0 && this.buttons.size === 0) return;
     this.keys.clear();
+    this.sources.clear();
     this.buttons.clear();
     this.send({ case: "releaseAll", value: {} });
   }

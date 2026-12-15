@@ -1367,13 +1367,17 @@ function Surface({
       runKey(() => press(code));
       return;
     }
-    runKey(() => input.key(code, true, repeat, mac && isMetaCode(e.code)));
+    runKey(() =>
+      input.key(code, true, repeat, mac && isMetaCode(e.code), e.code),
+    );
   };
   const onKeyUp = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
     e.preventDefault();
     const code = hostKeyCode(e.code, mac, hostOs);
-    runKey(() => input.key(code, false, false, mac && isMetaCode(e.code)));
+    runKey(() =>
+      input.key(code, false, false, mac && isMetaCode(e.code), e.code),
+    );
   };
   const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     e.preventDefault();
