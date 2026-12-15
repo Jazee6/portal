@@ -6,8 +6,8 @@
     "dev": "vite",
     "build": "vite build && bun ../scripts/web-hash.ts dist/client",
     "preview": "vite preview",
-    "typecheck": "paraglide-js compile --project ./project.inlang --outdir ./src/paraglide && tsc --noEmit",
-    "test": "paraglide-js compile --project ./project.inlang --outdir ./src/paraglide && vitest run --passWithNoTests"
+    "typecheck": "paraglide-js compile --project ./project.inlang --outdir ./src/paraglide --strategy localStorage preferredLanguage baseLocale && tsc --noEmit",
+    "test": "paraglide-js compile --project ./project.inlang --outdir ./src/paraglide --strategy localStorage preferredLanguage baseLocale && vitest run --passWithNoTests"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
@@ -32,7 +32,6 @@
     "codemirror": "^6.0.2",
     "input-otp": "^1.5.0",
     "lucide-react": "^1.84.0",
-    "next-themes": "^0.4.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
