@@ -1,5 +1,5 @@
 import { createFileRoute, Outlet } from "@tanstack/react-router";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Approval, Closed, Connecting } from "@/components/entry";
 import { NameForm } from "@/components/name-form";
 import { CenteredPage } from "@/components/page";
@@ -17,6 +17,16 @@ function PortalPage() {
   const client = useMemo(() => getClient(portalId), [portalId]);
   // 离开这个页面（后退、改地址、“返回首页”）时释放连接、worker 与全局监听。
   useEffect(() => retain(portalId), [portalId]);
+  // 已在这个页面时粘贴 Rotation 后的新链接只触发 hashchange：取出 portalKey，从地址栏清掉。
+  const [, refresh] = useState(0);
+  useEffect(() => {
+    const onHash = () => {
+      storage.takeFragment(portalId);
+      refresh((n) => n + 1);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [portalId]);
   const state = usePortalState(client);
   // 每次渲染重新读取：PortalClient 会更新 sessionStorage。
   const stored = storage.load(portalId);

@@ -78,8 +78,13 @@ export function update(portalId: string, patch: Partial<Stored>): void {
 
 // 链接 fragment 中的 portalKey：存入 sessionStorage 后从地址栏清除。
 export function takeFragment(portalId: string): void {
-  const hash = location.hash.slice(1);
+  let hash = location.hash.slice(1);
   if (!hash) return;
+  try {
+    hash = decodeURIComponent(hash);
+  } catch {
+    // 不是合法的百分号编码：按原样解析。
+  }
   const key = fromBase64Url(hash);
   try {
     history.replaceState(
