@@ -103,10 +103,7 @@ export function ShellView({
   };
 
   const confirmTarget = sessions.find((s) => s.id === confirmEndId);
-  // 目标会话已经不在了：关掉弹窗。
-  useEffect(() => {
-    if (confirmEndId && !confirmTarget) setConfirmEndId(null);
-  }, [confirmEndId, confirmTarget]);
+  // 目标会话已经不在了时 confirmTarget 为空，弹窗随之关闭。
 
   const end = async () => {
     if (!confirmTarget) return;
