@@ -366,6 +366,29 @@ describe("链接进入", () => {
     });
   });
 
+  test.each(["host", "a|b", "", "x".repeat(65)])(
+    "拒绝不合法的 controllerId %j",
+    async (id) => {
+      storeLink(host.portalKey);
+      const c = newClient();
+      const ws = FakeSocket.prototype.deliver;
+      FakeSocket.prototype.deliver = function (f: FrameInit) {
+        if (f?.case === "welcome")
+          f = { case: "welcome", value: { ...f.value, controllerId: id } };
+        ws.call(this, f);
+      };
+      try {
+        c.enter("Alice");
+        expect(await until(c, (st) => st.phase === "closed")).toMatchObject({
+          reason: "network",
+        });
+        expect(hello).toBeNull();
+      } finally {
+        FakeSocket.prototype.deliver = ws;
+      }
+    },
+  );
+
   test("Host 离线时等待，恢复后才发 Hello", async () => {
     storeLink(host.portalKey);
     const c = newClient();

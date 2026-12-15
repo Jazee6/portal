@@ -188,6 +188,11 @@ export async function resolveNameplate(
   return body.portalId ? { portalId: body.portalId } : { error: "network" };
 }
 
+// 与 Host 的校验一致：1–64 个字母、数字、_ 或 -，不能是 Host 自己的 ID。
+export function validControllerId(id: string): boolean {
+  return /^[A-Za-z0-9_-]{1,64}$/.test(id) && id !== HOST_ID;
+}
+
 export class PortalClient {
   readonly portalId: string;
   private readonly env: Env;
@@ -371,6 +376,9 @@ export class PortalClient {
     }
     switch (frame.frame.case) {
       case "welcome":
+        // controllerId 进入 AAD（"portal/v1|kind|from|to"）：分隔符或 "host" 会让身份混淆。
+        if (!validControllerId(frame.frame.value.controllerId))
+          return this.close("network");
         this.controllerId = frame.frame.value.controllerId;
         return this.setHostOnline(frame.frame.value.hostConnected);
       case "hostStatus":
