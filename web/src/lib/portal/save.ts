@@ -172,7 +172,11 @@ class StreamTarget implements SaveTarget {
 // Service Worker 多久没确认注册就放弃。
 const REGISTER_TIMEOUT_MS = 5000;
 // 页面里最多压着这么多还没被浏览器拉走的数据，超过时 write 等待（背压）。
+// 注意：DataChannel 不能暂停接收，这里阻塞 write 只是不再往 Service Worker 队列里堆，
+// 收到的数据仍在 runDownload 的写入链上排队；真正的背压要 Host 侧流控。
 const SW_HIGH_WATER = 8 << 20;
+// iframe 打开后多久还没有第一次 pull 就放弃。
+const START_TIMEOUT_MS = 15_000;
 
 // 页面按 Service Worker 的 pull 逐块发送，Service Worker 里只缓存一块。
 class SwTarget implements SaveTarget {
@@ -188,6 +192,7 @@ class SwTarget implements SaveTarget {
   private drained: (() => void)[] = [];
   private finished: { resolve: () => void; reject: (e: Error) => void } | null =
     null;
+  private startTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly sw: ServiceWorker,
@@ -210,6 +215,7 @@ class SwTarget implements SaveTarget {
             clearTimeout(t);
             resolve();
           } else if (e.data.type === "pull") {
+            clearTimeout(this.startTimer);
             this.pulls++;
             this.flush();
           } else if (e.data.type === "cancel") {
@@ -231,6 +237,11 @@ class SwTarget implements SaveTarget {
     frame.src = SW_PREFIX + id;
     document.body.appendChild(frame);
     this.frame = frame;
+    // 浏览器迟迟不来取（Service Worker 换代、被拦截）：不能让 write / close 一直等着。
+    this.startTimer = setTimeout(
+      () => this.stop(new Error("download did not start")),
+      START_TIMEOUT_MS,
+    );
   }
 
   private flush() {
@@ -271,6 +282,7 @@ class SwTarget implements SaveTarget {
   }
 
   private stop(e: Error) {
+    clearTimeout(this.startTimer);
     if (this.stopped) return;
     this.stopped = e;
     this.queue = [];
