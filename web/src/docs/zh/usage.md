@@ -61,7 +61,7 @@ Host 不写配置、日志或凭据：链接、Join Code 和 Host token 只在�
 | `--one-time` | 每有一人进入就自动 Rotation，链接变成一次性的 |
 | `--beacon <url>` | 使用自部署的 Beacon，也可以设置环境变量 `PORTAL_BEACON`，见[自部署](/docs/self-host) |
 | `--no-openh264` | 不下载、不使用 OpenH264 软件编码 |
-| `--no-audio` | 不转发本机的声音 |
+| `--no-audio` | 不转发 System Audio |
 | `--lang zh` / `--lang en` | 终端界面的语言 |
 | `--version` | 打印版本号 |
 | `--licenses` | 打印许可信息（含 OpenH264 的二进制许可） |
@@ -73,9 +73,9 @@ Host 不写配置、日志或凭据：链接、Join Code 和 Host token 只在�
 
 同一时刻只有一个人能操作桌面（输入权）。第一个以 Full 进入的人自动获得输入权，其他人可以申请。
 
-## 声音
+## System Audio
 
-在 macOS 和 Windows 上，观看桌面的人（包括 View）也能听到 Host 的声音，可以在工具栏里静音。终端会显示声音是否正在转发，Host 本机照常出声。
+在 macOS 和 Windows 上，观看桌面的人（包括 View）也能听到 Host 的 System Audio，可以在工具栏里静音。终端会显示 System Audio 是否正在转发，Host 本机照常出声。
 
 ## 输入法
 
@@ -85,7 +85,7 @@ Host 不写配置、日志或凭据：链接、Join Code 和 Host token 只在�
 
 第一次运行时，系统会请求两项权限。在“系统设置 → 隐私与安全性”中允许运行 Portal 的终端：
 
-- **屏幕与系统录音**：用于采集画面和声音。授权后需要重启终端。
+- **屏幕与系统录音**：用于采集画面和 System Audio。授权后需要重启终端。
 - **辅助功能**：用于键鼠操作。授权后立即生效；没有这项权限时，对方只能观看。
 
 权限记在终端 App 的名下，而不是 Portal 名下。这意味着在同一个终端里运行的其他程序也能截屏、操作键鼠。介意的话，用完后在系统设置里关掉。

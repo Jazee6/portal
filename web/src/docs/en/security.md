@@ -16,7 +16,7 @@ Anyone with the link or Join Code can join directly, with the Access Level set b
 
 - The part of the link after `#` is the key. Browsers never send it to any server.
 - Signaling between the Host and the browser is end-to-end encrypted with keys derived from it; the Beacon can neither read nor alter it.
-- Video, input, Shell and files travel over WebRTC, encrypted with DTLS / SRTP. A TURN relay only sees ciphertext.
+- Video, input, Shell and files travel over WebRTC, encrypted with DTLS / SRTP. TURN only sees ciphertext.
 - The Host reveals its network address only after admitting someone.
 - Join Codes are authenticated with CPace: the password never passes through a server and intercepted messages cannot be brute-forced offline. Each code allows one attempt, and the Host pauses Join Codes after 5 failures in a row.
 
@@ -49,7 +49,7 @@ Every Host release also includes `web-build.json` and `web-SHA256SUMS` for the s
 | Beacon eavesdrops | Sees metadata only | End-to-end encrypted signaling |
 | Beacon tampers with signaling | Fails | Authenticated messages; DTLS fingerprints sent over the encrypted channel |
 | Web origin compromised or malicious | Can read the key and impersonate | Trust the origin; reproducible builds; self-host |
-| TURN relay | Sees ciphertext only | — |
+| TURN | Sees ciphertext only | — |
 | Guessing Portal numbers | Cannot join without the key | Rate limits |
 | Guessing a Join Code | One attempt per code; paused after 5 failures in a row | CPace; single use; per-IP rate limits |
 | Someone joins with Full | Has every permission of the current system user | `--access view`, `--no-*`, `--root` |

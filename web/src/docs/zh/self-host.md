@@ -40,7 +40,7 @@ bun run deploy
 | `vars.HOST_GRACE_SECONDS` | Host 断线后保留 Portal 的秒数，默认 60 |
 | `vars.TURN_TTL_SECONDS` | TURN 凭证的有效期，默认 24 小时；到期前自动续期 |
 
-还可以给每个 Portal 的 TURN 中继流量设软配额（默认关闭），见 [beacon/README.md](https://github.com/Jazee6/portal/blob/main/beacon/README.md)。
+还可以给每个 Portal 的 TURN 流量设软配额（默认关闭），见 [beacon/README.md](https://github.com/Jazee6/portal/blob/main/beacon/README.md)。
 
 ## 连接到自部署的 Beacon
 

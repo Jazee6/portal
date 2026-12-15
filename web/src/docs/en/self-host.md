@@ -40,7 +40,7 @@ Both ways use `wrangler.jsonc` in the repository root:
 | `vars.HOST_GRACE_SECONDS` | Seconds a Portal is kept after its Host disconnects; 60 by default |
 | `vars.TURN_TTL_SECONDS` | Lifetime of TURN credentials, 24 hours by default; they are renewed before they expire |
 
-You can also set a soft quota on each Portal's TURN relay traffic (off by default); see [beacon/README.md](https://github.com/Jazee6/portal/blob/main/beacon/README.md).
+You can also set a soft quota on each Portal's TURN traffic (off by default); see [beacon/README.md](https://github.com/Jazee6/portal/blob/main/beacon/README.md).
 
 ## Connect to your Beacon
 

@@ -61,7 +61,7 @@ Keys in the terminal:
 | `--one-time` | Rotate after each person joins, making the link single-use |
 | `--beacon <url>` | Use a self-hosted Beacon; the `PORTAL_BEACON` environment variable also works. See [Self-hosting](/docs/self-host) |
 | `--no-openh264` | Never download or use the OpenH264 software encoder |
-| `--no-audio` | Don't forward this machine's sound |
+| `--no-audio` | Don't forward System Audio |
 | `--lang zh` / `--lang en` | Terminal interface language |
 | `--version` | Print the version |
 | `--licenses` | Print license information (including the OpenH264 binary license) |
@@ -73,9 +73,9 @@ Keys in the terminal:
 
 Only one person controls the desktop at a time. The first person to join with Full gets input; others can request it.
 
-## Sound
+## System Audio
 
-On macOS and Windows, everyone watching the desktop (View included) also hears the Host's sound and can mute it from the toolbar. The terminal shows whether sound is being forwarded. The Host keeps playing sound locally.
+On macOS and Windows, everyone watching the desktop (View included) also hears the Host's System Audio and can mute it from the toolbar. The terminal shows whether System Audio is being forwarded. The Host keeps playing it locally.
 
 ## Input method
 
@@ -85,7 +85,7 @@ With a physical keyboard, Portal uses the Host's input method by default: keys g
 
 On first run macOS asks for two permissions. In System Settings → Privacy & Security, allow the terminal that runs Portal under:
 
-- **Screen & System Audio Recording**, to capture the screen and sound. Restart the terminal after granting it.
+- **Screen & System Audio Recording**, to capture the screen and System Audio. Restart the terminal after granting it.
 - **Accessibility**, for keyboard and mouse. It takes effect immediately; without it, people can only watch.
 
 macOS records these permissions under the terminal app, not under Portal. Other programs run from the same terminal can capture the screen and send input too. If that bothers you, turn them off in System Settings when you are done.
