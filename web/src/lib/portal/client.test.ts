@@ -494,7 +494,11 @@ describe("Join Code", () => {
     expect(storage.load(PORTAL_ID)).toBeNull();
   });
 
-  test("Join Code 已暂停", async () => {
+  test.each([
+    [ErrorCode.JOIN_CODE_PAUSED, "joinPaused"],
+    [ErrorCode.RATE_LIMITED, "rateLimited"],
+    [ErrorCode.JOIN_CODE_INVALID, "joinInvalid"],
+  ] as const)("JoinFailed %s", async (code, reason) => {
     const c = newClient();
     const send = FakeSocket.prototype.send;
     FakeSocket.prototype.send = function () {
@@ -503,10 +507,7 @@ describe("Join Code", () => {
         toBinary(
           JoinMessageSchema,
           create(JoinMessageSchema, {
-            message: {
-              case: "failed",
-              value: { code: ErrorCode.JOIN_CODE_PAUSED },
-            },
+            message: { case: "failed", value: { code } },
           }),
         ),
       );
@@ -514,7 +515,7 @@ describe("Join Code", () => {
     try {
       c.join({ nameplate: "42", password: "718305" }, "Bob");
       expect(await until(c, (st) => st.phase === "closed")).toMatchObject({
-        reason: "joinPaused",
+        reason,
       });
     } finally {
       FakeSocket.prototype.send = send;

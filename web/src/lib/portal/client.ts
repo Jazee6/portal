@@ -483,11 +483,12 @@ export class PortalClient {
       return;
     }
     if (m.message.case === "failed") {
-      return this.close(
-        m.message.value.code === ErrorCode.JOIN_CODE_PAUSED
-          ? "joinPaused"
-          : "joinInvalid",
-      );
+      const failed: Partial<Record<ErrorCode, CloseReason>> = {
+        [ErrorCode.JOIN_CODE_PAUSED]: "joinPaused",
+        // 失败次数已达上限，Join Code 未被消耗：稍后重试即可。
+        [ErrorCode.RATE_LIMITED]: "rateLimited",
+      };
+      return this.close(failed[m.message.value.code] ?? "joinInvalid");
     }
     if (m.message.case !== "response") return;
     clearTimeout(this.replyTimer);
