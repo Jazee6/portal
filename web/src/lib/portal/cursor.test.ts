@@ -109,4 +109,15 @@ describe("cursorBitmap", () => {
     expect(b.width * 2).toBeLessThanOrEqual(128);
     expect(b.hotX).toBeLessThan(b.width);
   });
+
+  it("dpr = 3 与分数缩放取整后也不超过 128", () => {
+    for (const dpr of [3, 1.35, 2.625]) {
+      const b = cursorBitmap(
+        { width: 128, height: 128, hotX: 0, hotY: 0 },
+        1,
+        dpr,
+      );
+      expect(Math.round(b.width * dpr)).toBeLessThanOrEqual(128);
+    }
+  });
 });

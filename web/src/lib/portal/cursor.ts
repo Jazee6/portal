@@ -251,8 +251,10 @@ export function cursorBitmap(
 ): CursorBitmap {
   const limit = MAX_CSS_CURSOR / dpr / Math.max(shape.width, shape.height, 1);
   const s = Math.min(scale, limit);
-  const width = Math.max(1, Math.round(shape.width * s));
-  const height = Math.max(1, Math.round(shape.height * s));
+  // 取整后不能越过上限：dpr = 3 时 128 / 3 四舍五入成 43，乘回去是 129。
+  const max = Math.max(1, Math.floor(MAX_CSS_CURSOR / dpr));
+  const width = Math.min(max, Math.max(1, Math.round(shape.width * s)));
+  const height = Math.min(max, Math.max(1, Math.round(shape.height * s)));
   return {
     width,
     height,
@@ -285,12 +287,19 @@ export function cssCursor(
     ctx.drawImage(shape.image, 0, 0, w, h);
     return canvas.toDataURL("image/png");
   };
-  const values = [
-    `url("${render(b.width, b.height)}") ${b.hotX} ${b.hotY}, default`,
-  ];
+  const lo = render(b.width, b.height);
+  // 画不出来（没有 2d 上下文）：不缓存，用默认光标。
+  if (!lo) return [];
+  const values = [`url("${lo}") ${b.hotX} ${b.hotY}, default`];
   if (dpr > 1) {
-    const hi = render(Math.round(b.width * dpr), Math.round(b.height * dpr));
-    values.push(`image-set(url("${hi}") ${dpr}x) ${b.hotX} ${b.hotY}, default`);
+    const hi = render(
+      Math.min(MAX_CSS_CURSOR, Math.round(b.width * dpr)),
+      Math.min(MAX_CSS_CURSOR, Math.round(b.height * dpr)),
+    );
+    if (hi)
+      values.push(
+        `image-set(url("${hi}") ${dpr}x) ${b.hotX} ${b.hotY}, default`,
+      );
   }
   if (cssCache.size > 32) cssCache.clear();
   cssCache.set(key, values);

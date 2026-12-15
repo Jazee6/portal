@@ -957,8 +957,9 @@ function Surface({
       else if (!cur.visible) surface.style.cursor = "none";
       else if (shape) {
         // 不支持的取值（如 image-set）被忽略，保留上一条。
-        for (const v of cssCursor(shape, scale, devicePixelRatio))
-          surface.style.cursor = v;
+        const values = cssCursor(shape, scale, devicePixelRatio);
+        if (!values.length) surface.style.cursor = "";
+        for (const v of values) surface.style.cursor = v;
       }
     }
     const place = (img: HTMLImageElement | null, x: number, y: number) => {
