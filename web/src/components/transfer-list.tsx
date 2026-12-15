@@ -116,11 +116,13 @@ export function TransferList({ store }: { store: Transfers }) {
                   <Progress
                     value={
                       t.size
-                        ? (t.bytes / t.size) * 100
+                        ? Math.min(100, (t.bytes / t.size) * 100)
                         : t.size === 0
                           ? 100
                           : null
                     }
+                    // 总大小未知（目录 zip）：整条闪动表示进行中。
+                    className="[&_[data-slot=progress-indicator][data-indeterminate]]:w-full [&_[data-slot=progress-indicator][data-indeterminate]]:animate-pulse"
                     aria-label={t.name}
                   />
                 )}
