@@ -59,6 +59,8 @@ jobs:
       - run: go -C host vet ./...
       # 平台原生代码（*_darwin.go、*_windows.go）只有在对应系统上才会被检查。
       - name: golangci-lint
+        # PowerShell 会把 -modfile=golangci-lint.mod 拆成两个参数。
+        shell: bash
         run: go -C host tool -modfile=golangci-lint.mod golangci-lint run ./...
       # Windows 上 -race 需要 cgo 与 gcc，只在 Linux / macOS 开启。
       - name: go test -race
