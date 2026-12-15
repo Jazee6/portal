@@ -179,6 +179,16 @@ export class Transfers {
     const j = this.jobs.find((x) => x.t.id === id);
     if (!j || j.t.status !== "failed") return;
     if (j.kind === "upload" && overwrite) j.overwrite = true;
+    // 写入目标已中止：不能续传的目标、目录 zip（Host 不接受 offset）和已变化的文件都从头下载。
+    if (
+      j.kind === "download" &&
+      (!j.target.resumable || j.archive || j.t.error === ErrorCode.FILE_CHANGED)
+    ) {
+      j.t.bytes = 0;
+      j.t.size = null;
+      j.expected = null;
+      j.opened = false;
+    }
     j.failures = 0;
     j.t.status = "queued";
     j.t.error = undefined;

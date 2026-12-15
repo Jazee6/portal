@@ -372,7 +372,7 @@ async function digest(b: Uint8Array) {
 }
 
 class MemoryTarget implements SaveTarget {
-  readonly resumable = true;
+  readonly resumable: boolean = true;
   data = new Uint8Array(0);
   closed = 0;
   async open(offset: number) {
@@ -455,6 +455,33 @@ describe("Transfers", () => {
     },
   );
 });
+
+test(
+  "下载：不能续传的目标失败后重试，从头下载",
+  { timeout: 15_000 },
+  async () => {
+    const { c, fs } = setup();
+    const host = new FakeHost(c);
+    const content = sample(300_000);
+    host.files.set("/d.bin", content);
+    host.cutDownloadAt = 100_000;
+    const t = new Transfers(fs);
+    const target = new OnceTarget();
+    t.download([{ path: "/d.bin", name: "d.bin", archive: false, target }]);
+    await expect(waitFor(t, 1, "done")).rejects.toThrow("failed");
+    t.retry(1);
+    await waitFor(t, 1, "done");
+    expect(target.data).toEqual(content);
+  },
+);
+
+// 像 Service Worker / Blob 目标一样不能续传：每次 open 都从头开始。
+class OnceTarget extends MemoryTarget {
+  override readonly resumable = false;
+  override async open() {
+    this.data = new Uint8Array(0);
+  }
+}
 
 // 前几块写得很慢（慢过 3 秒的断线判定）；提交之后的写入被静默丢弃，模拟已关闭的文件流。
 class SlowTarget extends MemoryTarget {
