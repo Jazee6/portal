@@ -94,7 +94,7 @@ export class FsClient {
     this.usable = usable;
     if (!usable) {
       this.closeChannel();
-      for (const dc of [...this.transfers]) shut(dc);
+      for (const dc of this.transfers) shut(dc);
       this.transfers.clear();
     }
     for (const l of this.usableListeners) l();

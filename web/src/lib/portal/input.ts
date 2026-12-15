@@ -247,7 +247,7 @@ export class DesktopInput {
     // macOS 上的浏览器在按住 Cmd 时不触发其他键的 keyup：Cmd 松开时一并松开，避免 Host 卡键。
     // Cmd 的 keydown 丢了（或已随另一个键松开）时也要做。
     if (cmd) {
-      for (const k of [...this.keys]) {
+      for (const k of this.keys) {
         if (!MODIFIERS.has(k)) this.releaseKey(k);
       }
     }
