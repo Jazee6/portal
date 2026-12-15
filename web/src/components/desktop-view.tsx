@@ -684,6 +684,8 @@ const FIRST_FRAME_TIMEOUT_MS = 8000;
 // 粘贴快捷键的按键最多为等剪贴板发送扣留这么久。
 const PASTE_HOLD_MAX_MS = 8000;
 
+const noop = () => {};
+
 // mediaSize 返回画面元素的固有尺寸：<video> 是解码出的尺寸，canvas（接收路径 B）是最近一帧的尺寸。
 function mediaSize(el: HTMLVideoElement | HTMLCanvasElement): {
   w: number;
@@ -1107,17 +1109,21 @@ function Surface({
     };
   }, [videoRef]);
 
-  // 容器尺寸变化（旋转屏幕、全屏）时重新限制视图。
+  // 容器尺寸变化（旋转屏幕、全屏）时重新限制视图。回调经 ref 取最新的闭包，观察者只建一次。
+  const onBoxResize = useRef(noop);
+  useLayoutEffect(() => {
+    onBoxResize.current = () => {
+      const g = geometry();
+      if (g) applyView(clampView(view.current, boxOf(g)));
+    };
+  });
   useEffect(() => {
     const box = videoRef.current?.parentElement;
     if (!box) return;
-    const ro = new ResizeObserver(() => {
-      const g = geometry();
-      if (g) applyView(clampView(view.current, boxOf(g)));
-    });
+    const ro = new ResizeObserver(() => onBoxResize.current());
     ro.observe(box);
     return () => ro.disconnect();
-  });
+  }, [videoRef]);
 
   // 光标变化频繁，直接改 DOM，不触发渲染。
   const paintRef = useRef(paintCursor);
@@ -1237,6 +1243,10 @@ function Surface({
   }, [input, videoRef, textRef, inputOn, onKeyboard]);
 
   // 软键盘：文字、回车和退格以 beforeinput 到达（keydown 没有 code）。
+  const softInput = useRef({ press, typeText });
+  useLayoutEffect(() => {
+    softInput.current = { press, typeText };
+  });
   useEffect(() => {
     const t = textRef.current;
     if (!t || !inputOn) return;
@@ -1244,15 +1254,15 @@ function Surface({
       const key = INPUT_KEYS[e.inputType];
       if (key) {
         e.preventDefault();
-        press(key);
+        softInput.current.press(key);
       } else if (e.inputType === "insertText" && e.data) {
         e.preventDefault();
-        typeText(e.data);
+        softInput.current.typeText(e.data);
       }
     };
     t.addEventListener("beforeinput", onBeforeInput);
     return () => t.removeEventListener("beforeinput", onBeforeInput);
-  });
+  }, [textRef, inputOn]);
 
   // 锁定期间只上报。退出锁定时松开锁定期间按下的鼠标按键。
   useEffect(() => {
