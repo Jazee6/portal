@@ -5,7 +5,7 @@
 - Go（版本见 `host/go.mod`）
 - [Bun](https://bun.com)（包管理、脚本、格式化）
 
-buf、protoc-gen-es、oxlint 等由根 `package.json` 锁定版本；protoc-gen-go 和 golangci-lint 以 `go tool` 方式锁定（分别在 `host/go.mod` 和 `host/golangci-lint.mod`）。不需要全局安装它们。
+buf、protoc-gen-es 等由根 `package.json` 锁定版本；protoc-gen-go 和 golangci-lint 以 `go tool` 方式锁定（分别在 `host/go.mod` 和 `host/golangci-lint.mod`）。不需要全局安装它们。
 
 ```sh
 bun install
@@ -17,7 +17,7 @@ bun install
 |---|---|
 | `bun run dev` | 启动 Vite（网页 HMR，Beacon 运行在 workerd 中）和本地 Host |
 | `bun run gen` | 由 `proto/` 生成 Go 与 TS 代码 |
-| `bun run lint` | buf lint、oxlint、TypeScript 类型检查、go vet、golangci-lint |
+| `bun run lint` | buf lint、bun lint（规则见 `.oxlintrc.json`）、bun check 类型检查、go vet、golangci-lint |
 | `bun run format` | 格式化（bun fmt、buf format、gofmt） |
 | `bun run test` | 全部单测 |
 | `bun run build` | 构建网页与 Beacon、Host |
