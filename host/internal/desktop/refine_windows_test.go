@@ -15,8 +15,9 @@ import (
 // probeRefine 按静止补清的实际调度（refiner）在各个硬件 MFT 上重新编码静止画面：先变化 30 帧，静止后补清，再变化 20 帧。
 // 记录每帧大小、补清用时与补清之后变化帧的延迟；码流与原图写进 portal-diag，拿到装了 ffmpeg 的机器上算 PSNR：
 //
-//	ffmpeg -i out.h264 -f rawvideo -pix_fmt yuv420p -s 1920x1080 -i ref.yuv -lavfi "[0:v][1:v]psnr=stats_file=psnr.txt" -f null -
+//	ffmpeg -i out.h264 -f rawvideo -pix_fmt nv12 -s 1920x1080 -i ref.yuv -lavfi "[0:v]settb=1/25,setpts=N[a];[1:v]settb=1/25,setpts=N[b];[a][b]psnr=stats_file=psnr.txt" -f null -
 //
+// ref.yuv 是 NV12。两路都要按帧序号重排时间戳：MFT 的码流带 VUI 帧率，直接比会把第 N 帧和别的帧配对（AMD 上算出约 12 dB）。
 // AV1 的码流是 .obu（用 -f obu -i out.obu）。
 func probeRefine(t *testing.T) {
 	const w, h = 1920, 1080

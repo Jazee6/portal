@@ -267,8 +267,8 @@ func TestVTRefineProbe(t *testing.T) {
 			}
 			_ = os.WriteFile(filepath.Join(sub, "out.h264"), stream, 0o644)
 			_ = os.WriteFile(filepath.Join(sub, "ref.yuv"), ref, 0o644)
-			cmd := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", "out.h264", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", fmt.Sprintf("%dx%d", w, h), "-i", "ref.yuv",
-				"-lavfi", "[0:v][1:v]psnr=stats_file=psnr.txt", "-f", "null", "-")
+			cmd := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", "out.h264", "-f", "rawvideo", "-pix_fmt", "nv12", "-s", fmt.Sprintf("%dx%d", w, h), "-i", "ref.yuv",
+				"-lavfi", "[0:v]settb=1/25,setpts=N[a];[1:v]settb=1/25,setpts=N[b];[a][b]psnr=stats_file=psnr.txt", "-f", "null", "-")
 			cmd.Dir = sub
 			if b, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("ffmpeg: %v %s", err, b)
