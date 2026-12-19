@@ -473,6 +473,22 @@ func TestRateProbingGradualDecline(t *testing.T) {
 	}
 }
 
+// probing 时实际发送不到码率一半（不算静止），估计却跌到实际发送的一半以下：是拥塞，要跟着降。
+func TestRateProbingBelowSent(t *testing.T) {
+	now := time.Now()
+	r := rateState{target: MaxBitRate, probing: true, bitRate: 8_000_000, est: 700_000, sentRate: 3_000_000, sentSince: now}
+	r.follow(now, 560_000, 8_000_000)
+	if r.probing || r.target != 504_000 {
+		t.Fatalf("probing=%v target=%d，期望退出 probing、target=504000", r.probing, r.target)
+	}
+	// 静止（实际发送很小）时估计跌到实际发送附近仍不跟。
+	r = rateState{target: 8_000_000, bitRate: 8_000_000, est: 8_000_000, sentRate: 500_000, sentSince: now}
+	r.follow(now, 400_000, 8_000_000)
+	if r.target != 8_000_000 {
+		t.Fatalf("静止时码率被压到 %d", r.target)
+	}
+}
+
 // probing 时估计达到档位上限：带宽已恢复，退出 probing。
 func TestRateProbingReachesLimit(t *testing.T) {
 	now := time.Now()

@@ -245,9 +245,11 @@ func (r *rateState) follow(now time.Time, est, limit int) {
 	if r.target > 0 && r.bitRate > 0 {
 		sent := r.sent(now, 0)
 		switch {
-		case t < r.target && sent < r.bitRate/2:
+		case t < r.target && sent < r.bitRate/2 && t*2 >= sent:
 			// 画面静止时码流很小，GCC 可能因为几个延迟抖动就把估计压到实际码率附近。
 			// 实际发送不到当前码率一半时不跟着降，等真正跑起流量、出现拥塞再降。
+			// 估计不到实际发送的一半就不是抖动：限速 3 Mbps 时 probing 中发着 2–3.7 Mbps（档位 8 Mbps 的一半以下），
+			// 估计一路跌到 68 kbps，这里一直不跟，按上限发了约 1 分钟、丢了约 4.9 万包（2026-12-19 实测）。
 			return
 		case t < r.target && r.probing && !dropping:
 			// 静止期间的估计偏低（只涨到实际发送的 1.5 倍），刚动起来时还没追上；GCC 降估计才说明带宽不够。
