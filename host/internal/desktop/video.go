@@ -167,6 +167,43 @@ func nalUnits(b []byte) [][]byte {
 	return out
 }
 
+// 填充数据 NALU 的类型：H.264 的 filler data（12）与 H.265 的 FD_NUT（38）。
+const (
+	nalFiller     = 12
+	hevcNALFiller = 38
+)
+
+// dropFiller 去掉 Annex B 码流里的填充数据 NALU。AMD 等编码器在 CBR 下用它补足码率，画面变化少时能占到码流的大半；
+// Pion 打包时本来就丢掉它（不上线），留着会让统计的发送码率（rateState.sent）虚高、误判画面没有静止，
+// 补清按输出字节估算的欠债也还不完（见 Windows 的 capture.setup）。
+// 没有填充时原样返回 b；有时返回新的切片（剩下的 NALU 都换成 4 字节起始码）。AV1 不处理。
+func dropFiller(codec Codec, b []byte) []byte {
+	filler := func(n []byte) bool {
+		switch codec {
+		case CodecH264:
+			return len(n) > 0 && n[0]&0x1f == nalFiller
+		case CodecH265:
+			return hevcNALType(n) == hevcNALFiller
+		}
+		return false
+	}
+	if codec != CodecH264 && codec != CodecH265 {
+		return b
+	}
+	nals := nalUnits(b)
+	if !slices.ContainsFunc(nals, filler) {
+		return b
+	}
+	out := make([]byte, 0, len(b))
+	for _, n := range nals {
+		if !filler(n) {
+			out = append(out, 0, 0, 0, 1)
+			out = append(out, n...)
+		}
+	}
+	return out
+}
+
 // nalTypes 返回码流中出现的 NALU 类型。
 func nalTypes(b []byte) []byte {
 	var t []byte

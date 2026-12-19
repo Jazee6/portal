@@ -84,3 +84,31 @@ func TestClamp01(t *testing.T) {
 		}
 	}
 }
+
+// 填充数据 NALU 被去掉，其余 NALU 原样保留；没有填充时返回原切片。
+func TestDropFiller(t *testing.T) {
+	sc := []byte{0, 0, 0, 1}
+	join := func(nals ...[]byte) []byte {
+		var b []byte
+		for _, n := range nals {
+			b = append(append(b, sc...), n...)
+		}
+		return b
+	}
+	aud, slice, filler := []byte{0x09, 0xf0}, []byte{0x41, 0x9a, 0x02}, []byte{0x0c, 0xff, 0xff, 0xff, 0x80}
+	in := join(aud, slice, filler, filler)
+	if got, want := dropFiller(CodecH264, in), join(aud, slice); !slices.Equal(got, want) {
+		t.Fatalf("H.264：% x，期望 % x", got, want)
+	}
+	plain := join(aud, slice)
+	if got := dropFiller(CodecH264, plain); &got[0] != &plain[0] {
+		t.Fatal("没有填充时应返回原切片")
+	}
+	hevcSlice, hevcFiller := []byte{0x02, 0x01, 0xd0}, []byte{0x4c, 0x01, 0xff, 0x80} // TRAIL_R、FD_NUT（38）
+	if got, want := dropFiller(CodecH265, join(hevcSlice, hevcFiller)), join(hevcSlice); !slices.Equal(got, want) {
+		t.Fatalf("H.265：% x，期望 % x", got, want)
+	}
+	if got := dropFiller(CodecAV1, in); !slices.Equal(got, in) {
+		t.Fatal("AV1 不应改动")
+	}
+}

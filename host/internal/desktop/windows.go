@@ -730,6 +730,13 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), curs
 	}
 	c.clean = make([]byte, c.ow*c.oh*3/2*c.sampleBytes())
 	codec := cmp.Or(cfg.Codec, CodecH264)
+	// CBR 下的填充数据在这里就去掉（见 dropFiller）：补清按输出字节估算的欠债（refiner.output）和
+	// Hub 统计的发送码率都应只算真正上线的字节。AMD 静止时填充能占码流的大半，欠债一直还不完，补清就不会开始。
+	emit := out
+	out = func(smp Sample) {
+		smp.Data = dropFiller(codec, smp.Data)
+		emit(smp)
+	}
 	c.codec, c.buffer, c.auxOK = codec, cfg.Buffer, auxFits(c.ow, c.oh)
 	c.auxOut = func(smp Sample) {
 		smp.Aux = true
