@@ -34,6 +34,21 @@ var (
 	// fpsUpAfter：帧率要升一档时，码率持续高出门槛 fpsUpMargin 这么久才升（降时立即按门槛）。
 	// 估计在门槛附近来回时帧率不会跟着来回切，每次切都要改编码器帧率。
 	fpsUpAfter = 3 * time.Second
+	// sizeResetAfter：这么久没有画面变化帧，就清掉按帧大小限的帧率（见 rateState.frameCap）。
+	sizeResetAfter = 3 * time.Second
+)
+
+// 按帧大小限帧率（见 rateState.frameCap）：画面变化帧的码率连续 overWindows 个统计窗口超过编码码率的 overPercent% 时触发。
+// 限出的帧率先不低于 sizeMinFPS：画面从静止转为变化时 GCC 常把估计塌到 1–2 Mbps（并没有拥塞），按它压到 5 fps 后
+// 只发约 2 Mbps，估计要十几秒才爬回来（2026-12-19 局域网实测，这时估计每 2 秒涨约 17%）。
+// 到了 sizeMinFPS 仍超标、且 overWindows 个窗口里估计涨得不到 deepRisePercent% 时，才降到 keepMinFPS：
+// 真的带宽不够时丢包把估计压在最低（3 Mbps 限速下 68 kbps），15 fps 仍发约 6.7 Mbps；降到 5 fps 后丢包少 6–10 倍、
+// 卡顿从 126 秒降到 32 秒，估计回到约 2.8 Mbps（同日实测）。
+const (
+	overPercent     = 130
+	overWindows     = 2
+	sizeMinFPS      = 15
+	deepRisePercent = 10
 )
 
 // fpsUpMargin 是升帧率时码率要高出门槛的比例（百分比）。
@@ -90,6 +105,20 @@ type rateState struct {
 	sentBytes int
 	sentSince time.Time
 	sentRate  int
+	// 同一窗口里画面变化帧（不含关键帧、辅助帧与补清帧，见 frame）的字节数与帧数；lastChange 是最近一个变化帧的时间。
+	changeBytes, changeFrames int
+	lastChange                time.Time
+	// over 是变化帧码率连续超标的窗口数；capFrame 是触发时这些帧的平均大小（字节），非 0 时按它限帧率（见 frameCap）。
+	over, capFrame int
+	// capTimer：已安排到时检查是否清掉 capFrame。
+	capTimer bool
+	// lastEst 是最近一次的带宽估计（不经 probing 的峰值处理）。在 sizeMinFPS 仍超标时，floorEst 是开始超标时的估计、
+	// floorOver 是连续超标的窗口数；deep：估计一直不涨，按帧大小限的帧率可以降到 keepMinFPS（见 frameCap）。
+	lastEst, floorEst, floorOver int
+	deep                         bool
+	// netLimited：编码码率由带宽估计决定（低于档位上限）。只有这时才按帧大小限帧率：
+	// 码率是档位上限时超出只是比档位多发，带宽够（局域网清晰档的动画 8 Mbps 实发约 15 Mbps，估计 31 Mbps）。
+	netLimited bool
 
 	// est 是上一次的估计；dropAt 是上次因拥塞降码率的时间。
 	est    int
@@ -119,13 +148,78 @@ func (r *rateState) sent(now time.Time, n int) int {
 	r.sentBytes += n
 	if d := now.Sub(r.sentSince); d >= time.Second {
 		r.sentRate = int(float64(r.sentBytes*8) / d.Seconds())
+		change := int(float64(r.changeBytes*8) / d.Seconds())
+		switch {
+		case !r.netLimited:
+			// 估计回到档位上限以上（带宽恢复了）：下次超标重新从 sizeMinFPS 开始。capExpired 靠不住：
+			// 任务栏上的网速监视每 110 ms 重画一次，也算画面变化帧，画面看着静止也不会清。
+			r.over, r.floorEst, r.floorOver, r.deep = 0, 0, 0, false
+		case r.bitRate <= 0 || r.changeFrames == 0 || change*100 <= r.bitRate*overPercent:
+			r.over, r.floorEst, r.floorOver = 0, 0, 0
+		case r.capFrame > 0 && r.fps <= sizeMinFPS && !r.deep:
+			// 已经限到 sizeMinFPS 还超标：看估计在不在涨（见 sizeMinFPS 的说明）。
+			if r.floorEst == 0 || r.lastEst*100 >= r.floorEst*(100+deepRisePercent) {
+				r.floorEst, r.floorOver = r.lastEst, 0
+			}
+			// floorEst 记在第一个窗口，要再过 overWindows 个窗口才比较（局域网回升时每个窗口只涨约 8%）。
+			if r.floorOver++; r.floorOver > overWindows {
+				r.deep = true
+			}
+			r.capFrame = r.changeBytes / r.changeFrames
+		default:
+			if r.over++; r.over >= overWindows {
+				// 编码器压不到码率（AMD 每帧有压不下去的最小大小，见 roadmap 实验 §5）：按这时的帧大小限帧率。
+				// 限过之后仍超标（帧率降了每帧变大，或画面更复杂），按新的帧大小再降。
+				r.capFrame, r.over = r.changeBytes/r.changeFrames, 0
+			}
+		}
 		r.sentBytes, r.sentSince = 0, now
+		r.changeBytes, r.changeFrames = 0, 0
 	}
 	return r.sentRate
 }
 
+// frame 记入一个画面变化帧的 n 字节（在 sent 之前调用）。关键帧、辅助帧与补清帧不算：它们大，但不随帧率出。
+func (r *rateState) frame(now time.Time, n int) {
+	r.changeBytes += n
+	r.changeFrames++
+	r.lastChange = now
+}
+
+// frameCap 返回码率 rate 下按帧大小限的帧率（0 表示不限），取 maxFPS、30、sizeMinFPS 中不超过 rate / 帧大小的最大一档，
+// 都不够时为 sizeMinFPS（deep 时为 keepMinFPS）。
+// 编码器每帧有最小大小时，帧率越高超得越多；限了之后码率升高，上限按比例升回。没有限时返回 0。
+func (r *rateState) frameCap(rate int) int {
+	if r.capFrame <= 0 || !r.netLimited {
+		return 0
+	}
+	fps := rate / (r.capFrame * 8)
+	for _, t := range []int{maxFPS, 30, sizeMinFPS} {
+		if fps >= t {
+			return t
+		}
+	}
+	if r.deep {
+		return keepMinFPS
+	}
+	return sizeMinFPS
+}
+
+// capExpired 在 sizeResetAfter 没有画面变化帧时清掉 capFrame（画面静止过，之后的内容可能不一样），返回还要等多久再查（0 表示不用）。
+func (r *rateState) capExpired(now time.Time) time.Duration {
+	if r.capFrame <= 0 {
+		return 0
+	}
+	if wait := sizeResetAfter - now.Sub(r.lastChange); wait > 0 {
+		return wait
+	}
+	r.capFrame, r.over, r.floorEst, r.floorOver, r.deep = 0, 0, 0, 0, false
+	return 0
+}
+
 // follow 按新的估计 est（0 表示没有）更新 target。limit 是当前档位的码率上限。
 func (r *rateState) follow(now time.Time, est, limit int) {
+	r.lastEst = est
 	if est <= 0 {
 		r.target, r.est, r.probing = 0, 0, false
 		return

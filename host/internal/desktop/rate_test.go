@@ -531,3 +531,136 @@ func TestHubTellsSendRate(t *testing.T) {
 		t.Fatalf("另一个观看者拿到 %d，期望 1800000", got)
 	}
 }
+
+// feedFrames 以 fps 送 d 时长、每帧 n 字节的画面变化帧（按 frame、sent 的顺序，与 Hub.write 相同）。
+func feedFrames(r *rateState, from time.Time, d time.Duration, fps, n int) time.Time {
+	gap := time.Second / time.Duration(fps)
+	now := from
+	for range int(d / gap) {
+		r.frame(now, n)
+		r.sent(now, n)
+		now = now.Add(gap)
+	}
+	return now
+}
+
+// 编码器压不到码率（每帧有最小大小）时，按帧大小限帧率；码率升高后上限按比例升回。
+func TestRateFrameCap(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	r := rateState{bitRate: 1_000_000, fps: 30, netLimited: true}
+	// 30 fps、每帧 25 KB：6 Mbps，超过 1 Mbps 的 1.3 倍。只超一个窗口不触发。
+	now := feedFrames(&r, t0, 1500*time.Millisecond, 30, 25_000)
+	if r.capFrame != 0 {
+		t.Fatalf("只超了一个窗口就触发：capFrame=%d", r.capFrame)
+	}
+	now = feedFrames(&r, now, 1500*time.Millisecond, 30, 25_000)
+	if r.capFrame != 25_000 {
+		t.Fatalf("capFrame = %d，期望 25000", r.capFrame)
+	}
+	for _, c := range []struct{ rate, fps int }{{1_000_000, sizeMinFPS}, {3_000_000, sizeMinFPS}, {6_000_000, 30}, {12_000_000, maxFPS}} {
+		if got := r.frameCap(c.rate); got != c.fps {
+			t.Errorf("frameCap(%d) = %d，期望 %d", c.rate, got, c.fps)
+		}
+	}
+	// 码率升到 3 Mbps、按上限降到 15 fps 后仍是 25 KB 一帧：3 Mbps，不再超标，不再往下压。
+	r.bitRate = 3_000_000
+	now = feedFrames(&r, now, 3*time.Second, 15, 25_000)
+	if r.capFrame != 25_000 || r.over != 0 {
+		t.Fatalf("不超标时不应再变：capFrame=%d over=%d", r.capFrame, r.over)
+	}
+	// 静止 sizeResetAfter 后清掉。
+	if wait := r.capExpired(now); wait <= 0 || r.capFrame == 0 {
+		t.Fatalf("刚停下就清掉了：wait=%v", wait)
+	}
+	if wait := r.capExpired(now.Add(sizeResetAfter)); wait != 0 || r.capFrame != 0 || r.frameCap(1_000_000) != 0 {
+		t.Fatalf("静止后应清掉：wait=%v capFrame=%d", wait, r.capFrame)
+	}
+}
+
+// 码率控制正常（输出贴着码率）的编码器不受影响。
+func TestRateFrameCapNotOver(t *testing.T) {
+	r := rateState{bitRate: 8_000_000, fps: maxFPS, netLimited: true}
+	feedFrames(&r, time.Unix(1000, 0), 5*time.Second, maxFPS, 8_000_000/8/maxFPS*12/10)
+	if r.capFrame != 0 {
+		t.Fatalf("超出不到 1.3 倍不应触发：capFrame=%d", r.capFrame)
+	}
+}
+
+// 关键帧、辅助帧与补清帧不算画面变化帧；按帧大小的上限经 pickFPS 交给 Stream。
+func TestHubFrameCap(t *testing.T) {
+	src := &flakySource{}
+	h := NewHub(src)
+	defer h.Close()
+	h.SetQuality(QualityClear)
+	a := &countWriter{}
+	if err := h.Attach("1", a); err != nil {
+		t.Fatal(err)
+	}
+	h.SetLead(a)
+	eventually(t, "打开", func() bool { s := src.last.Load(); return s != nil && s.rate.Load() > 0 })
+	s := src.last.Load()
+	for _, smp := range []Sample{{Data: make([]byte, 100), Keyframe: true}, {Data: make([]byte, 100), Aux: true}, {Data: make([]byte, 100), Refine: true}} {
+		s.out(smp)
+	}
+	s.out(Sample{Data: make([]byte, 100)})
+	h.mu.Lock()
+	n := h.streams["1"].rate.changeFrames
+	h.streams["1"].rate.capFrame = 25_000
+	h.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("变化帧 %d 个，期望 1", n)
+	}
+	h.sending("1", 6_000_000)
+	h.SetEstimate(a, 3_400_000) // 目标 3.06 Mbps：3.06 Mbps / 25 KB ≈ 15 fps
+	if _, fps := streamRate(s); fps != 15 {
+		t.Fatalf("fps = %d，期望 15", fps)
+	}
+}
+
+// 码率是档位上限（不是带宽估计）时不限：超出档位只是多发，带宽够。
+func TestRateFrameCapTierLimited(t *testing.T) {
+	r := rateState{bitRate: 8_000_000, fps: maxFPS}
+	feedFrames(&r, time.Unix(1000, 0), 3*time.Second, maxFPS, 45_000)
+	if r.capFrame != 0 {
+		t.Fatalf("档位限的码率不应触发：capFrame=%d", r.capFrame)
+	}
+	r.capFrame = 45_000
+	if c := r.frameCap(8_000_000); c != 0 {
+		t.Fatalf("frameCap = %d，期望 0", c)
+	}
+}
+
+// 限到 sizeMinFPS 仍超标：估计一直不涨（丢包压住了）才降到 keepMinFPS；估计在涨（局域网估计塌陷后回升）就停在 sizeMinFPS。
+func TestRateFrameCapDeep(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		rise int // 每个窗口估计涨的百分比
+		deep bool
+	}{{"估计不涨", 0, true}, {"估计在涨", 9, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			r := rateState{bitRate: 300_000, fps: 30, netLimited: true, lastEst: 1_000_000}
+			now := feedFrames(&r, time.Unix(1000, 0), 2500*time.Millisecond, 30, 50_000)
+			if r.capFrame == 0 {
+				t.Fatal("应触发")
+			}
+			r.fps = sizeMinFPS
+			for range 4 {
+				r.lastEst = r.lastEst * (100 + c.rise) / 100
+				now = feedFrames(&r, now, time.Second, sizeMinFPS, 50_000)
+			}
+			want := sizeMinFPS
+			if c.deep {
+				want = keepMinFPS
+			}
+			if r.deep != c.deep || r.frameCap(300_000) != want {
+				t.Fatalf("deep=%v frameCap=%d，期望 %v %d", r.deep, r.frameCap(300_000), c.deep, want)
+			}
+			// 带宽恢复（码率回到档位上限）后清掉 deep。
+			r.netLimited = false
+			feedFrames(&r, now, 1500*time.Millisecond, 30, 1_000)
+			if r.deep {
+				t.Fatal("带宽恢复后应清掉 deep")
+			}
+		})
+	}
+}

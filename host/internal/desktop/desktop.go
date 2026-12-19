@@ -63,6 +63,8 @@ type Sample struct {
 	Fed time.Time
 	// Aux：4:4:4 的色度辅助帧（见 auxstream.go），只写给打开了辅助轨的观看者；Captured 是编码它的时刻，晚于它对应的主码流帧。
 	Aux bool
+	// Refine：静止补清重新编码的帧（见 refiner.output），不算画面变化（见 rateState.frame）。
+	Refine bool
 }
 
 // StreamConfig 是打开采集时的设置。
@@ -342,8 +344,8 @@ func (h *Hub) open(displayID string, st *stream) {
 		return
 	}
 	st.s = s
-	// 新的编码器按档位码率创建，交一次当前的码率与帧率。
-	st.rate.fresh = true
+	// 新的编码器按档位码率创建，交一次当前的码率与帧率；按帧大小限的帧率作废（尺寸或编码器变了）。
+	st.rate.fresh, st.rate.capFrame, st.rate.over, st.rate.floorEst, st.rate.floorOver, st.rate.deep = true, 0, 0, 0, 0, false
 	h.retarget(displayID, st)
 	st.auxOn = false
 	h.reaux(st)
@@ -442,6 +444,9 @@ func (h *Hub) write(st *stream, epoch int, codec Codec, smp Sample) {
 		return
 	}
 	now := time.Now()
+	if !smp.Aux && !smp.Keyframe && !smp.Refine {
+		st.rate.frame(now, len(smp.Data))
+	}
 	st.rate.sent(now, len(smp.Data))
 	if smp.Aux {
 		h.writeAux(st, codec, smp)
@@ -855,7 +860,26 @@ func (h *Hub) retarget(id string, st *stream) {
 		rate = min(st.rate.target, limit)
 	}
 	fpsCap, keep := h.fpsCap(st), h.settings.KeepResolution
-	fps, wait := st.rate.pickFPS(now, rate, func(b int) int { return frameRate(b, fpsCap, ew, eh, keep) })
+	st.rate.netLimited = st.rate.target > 0 && st.rate.target < limit
+	if wait := st.rate.capExpired(now); wait > 0 && !st.rate.capTimer {
+		// 画面静止时没有新的估计回调，到时间再检查一次，帧率才能升回。
+		st.rate.capTimer = true
+		time.AfterFunc(wait, func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			st.rate.capTimer = false
+			if h.streams[id] == st {
+				h.retarget(id, st)
+			}
+		})
+	}
+	fps, wait := st.rate.pickFPS(now, rate, func(b int) int {
+		f := frameRate(b, fpsCap, ew, eh, keep)
+		if c := st.rate.frameCap(b); c > 0 {
+			f = min(f, c)
+		}
+		return f
+	})
 	if wait > 0 && !st.rate.fpsTimer {
 		// 估计不再变化时没有新的回调，到时间再检查一次。
 		st.rate.fpsTimer = true
@@ -870,7 +894,7 @@ func (h *Hub) retarget(id string, st *stream) {
 	}
 	if rateLog != nil {
 		r := &st.rate
-		rateLog.Printf("display=%s est=%d target=%d sent=%d rate=%d fps=%d quality=%v low=%v probing=%v", id, est, r.target, r.sentRate, rate, fps, h.encodeQuality(st), r.low, r.probing)
+		rateLog.Printf("display=%s est=%d target=%d sent=%d rate=%d fps=%d capFrame=%d deep=%v quality=%v low=%v probing=%v", id, est, r.target, r.sentRate, rate, fps, r.capFrame, r.deep, h.encodeQuality(st), r.low, r.probing)
 	}
 	if st.s != nil && (st.rate.fresh || rate != st.rate.bitRate || fps != st.rate.fps) {
 		st.rate.bitRate, st.rate.fps, st.rate.fresh = rate, fps, false

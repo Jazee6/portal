@@ -797,7 +797,7 @@ func (s *macStream) encodeSoft(pb uintptr, pts time.Duration, now time.Time, ref
 		return
 	}
 	smp.Captured, smp.Submitted = s.start.Add(pts), now
-	s.refine.output(smp.Encoded, len(smp.Data))
+	smp.Refine = s.refine.output(smp.Encoded, len(smp.Data))
 	s.out(smp)
 }
 
@@ -881,7 +881,7 @@ func onEncodedFrame(refcon, frameRefcon uintptr, status int32, info uint32, sb u
 	if smp, ok2 := annexB(sb, s.hdr); ok2 {
 		smp.Encoded = time.Now()
 		if s.refine != nil {
-			s.refine.output(smp.Encoded, len(smp.Data))
+			smp.Refine = s.refine.output(smp.Encoded, len(smp.Data))
 		}
 		if ok {
 			smp.Captured, smp.Submitted = s.start.Add(pts), sub

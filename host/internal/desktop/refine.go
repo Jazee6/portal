@@ -154,8 +154,8 @@ func (r *refiner) retry(now, t time.Time) {
 	r.armLocked(now)
 }
 
-// output 记下编码器输出的 n 字节（n 为 0 表示编码器丢掉了这一帧）。
-func (r *refiner) output(now time.Time, n int) {
+// output 记下编码器输出的 n 字节（n 为 0 表示编码器丢掉了这一帧），返回这是不是补清帧的输出。
+func (r *refiner) output(now time.Time, n int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.bitRate > 0 {
@@ -168,7 +168,7 @@ func (r *refiner) output(now time.Time, n int) {
 		r.drain = d
 	}
 	if !r.active || !r.waiting {
-		return
+		return false
 	}
 	// 静止时没有别的帧在编码，这就是补清帧的输出。
 	r.waiting = false
@@ -178,6 +178,7 @@ func (r *refiner) output(now time.Time, n int) {
 	}
 	r.count(now, n)
 	r.armLocked(now)
+	return true
 }
 
 // count 记入一帧补清输出（n 为 0 表示被编码器丢掉），补够了就停下。

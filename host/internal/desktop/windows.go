@@ -590,7 +590,7 @@ func (s *winStream) refineStep(c *capture, frameGap time.Duration) {
 }
 
 func (s *winStream) emit(smp Sample) {
-	s.refine.output(time.Now(), len(smp.Data))
+	smp.Refine = s.refine.output(time.Now(), len(smp.Data))
 	select {
 	case <-s.start:
 		s.out(smp)
