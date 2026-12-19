@@ -1,0 +1,183 @@
+//go:build windows
+
+package desktop
+
+import (
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// TestWinLowRate 查硬件 H.264 编码器在低码率下压不压得住：按生产配置（newEncoder、CBR）以 60 Hz 送合成画面，
+// 中途用 SetRate 逐级降码率，再分别直接以低码率打开，统计每段去掉填充数据后的输出码率。只记录，不判失败：
+//
+//	desktop.test.exe -test.v -test.run TestWinLowRate
+func TestWinLowRate(t *testing.T) {
+	defer comThread()()
+	if err := loadMF(); err != nil {
+		t.Fatalf("Media Foundation: %v", err)
+	}
+	const w, h = 2560, 1440
+	soft := softFrames(w, h, 12)
+	contents := []struct {
+		name   string
+		frames [][]byte
+	}{{"柔和画面", soft}, {"噪点", noiseFrames(w, h, 8)}, {"桌面（静止底图 + 移动的 320×240 方块）", boxFrames(soft[0], w, h, 30)}}
+	steps := []int{16_000_000, 3_000_000, 1_500_000, 800_000, 300_000}
+	for _, ct := range contents {
+		for _, buf := range []EncodeBuffer{BufferDefault, BufferOneFrame} {
+			out := &lowRateOut{}
+			e, err := newEncoder(CodecH264, w, h, rateConfig{bitRate: steps[0], fps: 60, buffer: buf}, encoderPrefer, out.add, nil, 0)
+			if err != nil {
+				t.Fatalf("newEncoder: %v", err)
+			}
+			var lines []string
+			for i, r := range steps {
+				if i > 0 {
+					e.SetRate(r, 60)
+				}
+				lines = append(lines, out.run(e, ct.frames, 3*time.Second, r))
+			}
+			e.Close()
+			t.Logf("%s / buffer=%d / %s / 逐级 SetRate：\n    %s", ct.name, buf, e.info.Name, strings.Join(lines, "\n    "))
+			for _, r := range steps[2:] {
+				out := &lowRateOut{}
+				e, err := newEncoder(CodecH264, w, h, rateConfig{bitRate: r, fps: 60, buffer: buf}, encoderPrefer, out.add, nil, 0)
+				if err != nil {
+					t.Fatalf("newEncoder: %v", err)
+				}
+				line := out.run(e, ct.frames, 3*time.Second, r)
+				e.Close()
+				t.Logf("%s / buffer=%d / 直接以 %.1f Mbps 打开：%s", ct.name, buf, float64(r)/1e6, line)
+			}
+		}
+	}
+}
+
+// boxFrames 在静止底图上画一个逐帧右移的噪点方块，模拟桌面上的局部变化。
+func boxFrames(base []byte, w, h, n int) [][]byte {
+	frames := make([][]byte, n)
+	x := uint32(12345)
+	for i := range frames {
+		f := append([]byte(nil), base...)
+		bx, by := (i*40)%(w-320), h/3
+		for py := by; py < by+240; py++ {
+			for px := bx; px < bx+320; px++ {
+				x ^= x << 13
+				x ^= x >> 17
+				x ^= x << 5
+				f[py*w+px] = byte(x)
+			}
+		}
+		frames[i] = f
+	}
+	return frames
+}
+
+// lowRateOut 记录编码输出：去掉填充数据后的字节与填充字节分开计。
+type lowRateOut struct {
+	mu                 sync.Mutex
+	bytes, filler, max int
+	frames, keys       int
+}
+
+func (o *lowRateOut) add(s Sample) {
+	d := dropFiller(CodecH264, s.Data)
+	o.mu.Lock()
+	o.bytes += len(d)
+	o.filler += len(s.Data) - len(d)
+	o.max = max(o.max, len(d))
+	o.frames++
+	if s.Keyframe {
+		o.keys++
+	}
+	o.mu.Unlock()
+}
+
+// run 以 60 Hz 送 d 时长的帧，只统计后 2/3 的输出（前 1/3 留给码率控制收敛），返回一行结果。
+func (o *lowRateOut) run(e *mfEncoder, frames [][]byte, d time.Duration, target int) string {
+	tick := time.NewTicker(time.Second / 60)
+	defer tick.Stop()
+	n := int(d / (time.Second / 60))
+	var b0, f0, fr0 int
+	for i := range n {
+		if i == n/3 {
+			o.mu.Lock()
+			b0, f0, fr0, o.max = o.bytes, o.filler, o.frames, 0
+			o.mu.Unlock()
+		}
+		e.Encode(frames[i%len(frames)], false)
+		<-tick.C
+	}
+	time.Sleep(200 * time.Millisecond)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	sec := (d - d/3).Seconds()
+	got := float64(o.bytes-b0) * 8 / sec
+	return fmt.Sprintf("目标 %5.2f Mbps：实际 %5.2f Mbps（%.1f 倍），填充 %5.2f Mbps，%d 帧，最大帧 %d KB",
+		float64(target)/1e6, got/1e6, got/float64(target), float64(o.filler-f0)*8/sec/1e6, o.frames-fr0, o.max/1024)
+}
+
+// TestWinLowRateQP 在低码率下比较送帧频率（Host 低码率时降到 30 / 15 fps）与 QP 上限的影响，并读回编码器默认的 QP 范围。
+//
+//	desktop.test.exe -test.v -test.run TestWinLowRateQP
+func TestWinLowRateQP(t *testing.T) {
+	defer comThread()()
+	if err := loadMF(); err != nil {
+		t.Fatalf("Media Foundation: %v", err)
+	}
+	const w, h = 2560, 1440
+	soft := softFrames(w, h, 12)
+	contents := []struct {
+		name   string
+		frames [][]byte
+	}{{"柔和画面", soft}, {"桌面", boxFrames(soft[0], w, h, 30)}}
+	cases := []struct {
+		rate, fps, maxQP int
+	}{{1_500_000, 30, 0}, {800_000, 30, 0}, {300_000, 15, 0}, {300_000, 5, 0}}
+	for _, ct := range contents {
+		for _, c := range cases {
+			out := &lowRateOut{}
+			e, err := newEncoder(CodecH264, w, h, rateConfig{bitRate: c.rate, fps: 60}, encoderPrefer, out.add, nil, 0)
+			if err != nil {
+				t.Fatalf("newEncoder: %v", err)
+			}
+			e.mu.Lock()
+			qp := fmt.Sprintf("默认 MaxQP=%s MinQP=%s", codecValue(e, &codecMaxQP), codecValue(e, &codecMinQP))
+			e.mu.Unlock()
+			if c.maxQP > 0 {
+				qp += fmt.Sprintf("；设 MaxQP=%d %s", c.maxQP, setCodecValue(e, &codecMaxQP, uint32(c.maxQP)))
+			}
+			line := out.runAt(e, ct.frames, 4*time.Second, c.rate, c.fps)
+			e.Close()
+			t.Logf("%s / %d fps / %s：%s", ct.name, c.fps, qp, line)
+		}
+	}
+}
+
+// runAt 与 run 相同，但按 fps 送帧。
+func (o *lowRateOut) runAt(e *mfEncoder, frames [][]byte, d time.Duration, target, fps int) string {
+	tick := time.NewTicker(time.Second / time.Duration(fps))
+	defer tick.Stop()
+	n := int(d / (time.Second / time.Duration(fps)))
+	var b0, fr0 int
+	for i := range n {
+		if i == n/3 {
+			o.mu.Lock()
+			b0, fr0, o.max = o.bytes, o.frames, 0
+			o.mu.Unlock()
+		}
+		e.Encode(frames[i%len(frames)], false)
+		<-tick.C
+	}
+	time.Sleep(200 * time.Millisecond)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	sec := (d - d/3).Seconds()
+	got := float64(o.bytes-b0) * 8 / sec
+	nf := max(o.frames-fr0, 1)
+	return fmt.Sprintf("目标 %.2f Mbps：实际 %.2f Mbps（%.1f 倍），%d 帧，平均每帧 %.1f KB，最大 %d KB",
+		float64(target)/1e6, got/1e6, got/float64(target), o.frames-fr0, float64(o.bytes-b0)/float64(nf)/1024, o.max/1024)
+}
