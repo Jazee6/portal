@@ -1,6 +1,7 @@
 package audio
 
 import (
+	"errors"
 	"runtime"
 	"testing"
 	"unsafe"
@@ -21,6 +22,10 @@ func TestWinAudioPath(t *testing.T) {
 	}
 	defer enum.release()
 	d, err := openDevice(enum)
+	if he := (*hrError)(nil); errors.As(err, &he) && he.hr == 0x80070490 {
+		// HRESULT_FROM_WIN32(ERROR_NOT_FOUND)：没有输出设备（CI 的 Windows runner）。
+		t.Skip("没有默认输出设备")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
