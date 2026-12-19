@@ -151,11 +151,15 @@ func (r *rateState) sent(now time.Time, n int) int {
 		change := int(float64(r.changeBytes*8) / d.Seconds())
 		switch {
 		case !r.netLimited:
-			// 估计回到档位上限以上（带宽恢复了）：下次超标重新从 sizeMinFPS 开始。capExpired 靠不住：
+			// 估计回到档位上限以上（带宽恢复了）：清掉，下次超标重新检测。capExpired 靠不住：
 			// 任务栏上的网速监视每 110 ms 重画一次，也算画面变化帧，画面看着静止也不会清。
-			r.over, r.floorEst, r.floorOver, r.deep = 0, 0, 0, false
+			r.capFrame, r.over, r.floorEst, r.floorOver, r.deep = 0, 0, 0, 0, false
 		case r.bitRate <= 0 || r.changeFrames == 0 || change*100 <= r.bitRate*overPercent:
 			r.over, r.floorEst, r.floorOver = 0, 0, 0
+			// 不超标且帧变小了（画面变轻，比如从动画换成打字）：按新的帧大小放宽上限。
+			if avg := r.changeBytes / max(r.changeFrames, 1); r.changeFrames > 0 && avg < r.capFrame {
+				r.capFrame = avg
+			}
 		case r.capFrame > 0 && r.fps <= sizeMinFPS && !r.deep:
 			// 已经限到 sizeMinFPS 还超标：看估计在不在涨（见 sizeMinFPS 的说明）。
 			if r.floorEst == 0 || r.lastEst*100 >= r.floorEst*(100+deepRisePercent) {

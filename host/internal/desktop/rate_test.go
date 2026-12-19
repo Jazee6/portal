@@ -664,3 +664,23 @@ func TestRateFrameCapDeep(t *testing.T) {
 		})
 	}
 }
+
+// 限过之后画面变轻（网速监视那样的小重画仍不断出变化帧，capExpired 清不掉）：按新的帧大小放宽；带宽恢复后清掉。
+func TestRateFrameCapRelax(t *testing.T) {
+	r := rateState{bitRate: 1_300_000, fps: keepMinFPS, netLimited: true, capFrame: 50_000, deep: true}
+	now := time.Unix(1000, 0)
+	for range 30 {
+		r.frame(now, 1_000)
+		r.sent(now, 1_000)
+		now = now.Add(110 * time.Millisecond)
+	}
+	if c := r.frameCap(1_300_000); c != 0 && c < 30 {
+		t.Fatalf("画面变轻后 frameCap = %d，期望放宽（capFrame=%d）", c, r.capFrame)
+	}
+	r.capFrame = 50_000
+	r.netLimited = false
+	feedFrames(&r, now, 1500*time.Millisecond, 30, 1_000)
+	if r.capFrame != 0 || r.deep {
+		t.Fatalf("带宽恢复后应清掉：capFrame=%d deep=%v", r.capFrame, r.deep)
+	}
+}
