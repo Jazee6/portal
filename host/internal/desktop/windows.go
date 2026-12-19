@@ -45,6 +45,8 @@ const (
 	output1Duplicate     = 22
 	dupGetDesc           = 7
 	dupAcquireNextFrame  = 8
+	dupGetDirtyRects     = 9
+	dupGetMoveRects      = 10
 	dupGetPointerShape   = 11
 	dupReleaseFrame      = 14
 	devCreateTexture2D   = 5
@@ -375,13 +377,16 @@ type capture struct {
 	cur        Cursor
 	curX, curY int
 	shapeBuf   []byte
-	cursorOut  func(Cursor)
-	display    string
-	format     uint32
-	hdrOn      bool // 画面是 FP16，经 hdr 色调映射到 copyTex
-	pq         bool // 编 HEVC Main10：经 hdr 转成 BT.2020 PQ，视频处理器输出 P010（见 hevc_windows.go）
-	hdr        hdrState
-	hdrNote    string
+	// rectBuf 存放取画面时读出的移动、脏矩形；minor：最近取到的画面只有小块变化（见 minorChange）。
+	rectBuf   []byte
+	minor     bool
+	cursorOut func(Cursor)
+	display   string
+	format    uint32
+	hdrOn     bool // 画面是 FP16，经 hdr 色调映射到 copyTex
+	pq        bool // 编 HEVC Main10：经 hdr 转成 BT.2020 PQ，视频处理器输出 P010（见 hevc_windows.go）
+	hdr       hdrState
+	hdrNote   string
 	// zeroCopy：编码器绑定了设备管理器 mgr，纹理池 zc 里的纹理直接送进编码器。
 	mgr          com
 	zc           []*zcSlot
@@ -419,7 +424,8 @@ func (s *winStream) run(ready chan<- error) {
 	var busySince time.Time
 	// emitErrs 是连续出帧失败（不含纹理池占满）的次数。
 	emitErrs := 0
-	pending, key := false, true
+	// major：待出的画面里有大面积变化（见 minorChange）；只有小块变化时补清不重新计时。
+	pending, key, major := false, true, false
 	rate, encFPS := c.enc.bitRate, c.fps
 	s.refine.setRate(rate, encFPS)
 	for {
@@ -466,6 +472,7 @@ func (s *winStream) run(ready chan<- error) {
 		}
 		if changed {
 			pending = true
+			major = major || !c.minor
 			c.capturedAt = time.Now()
 			s.mu.Lock()
 			s.diag.Acquired++
@@ -498,8 +505,14 @@ func (s *winStream) run(ready chan<- error) {
 				busySince = time.Time{}
 			default:
 				emitErrs = 0
-				pending, key, busySince = false, false, time.Time{}
-				s.refine.changed(lastEmit)
+				// 只有小块变化（任务栏上每 110 ms 重画一次的网速监视、闪烁的文字光标，见 minorChange）时不通知补清：
+				// 正在等待或进行的补清照常（补清帧重新编码最近一帧，已含这块变化），已经补完的不重新补。
+				// 2026-12-19 Windows 真机：每次都按 changed 重新计时就永远等不到 refineAfter 的静止，补清一次也不触发；
+				// 补完后的小块变化再重新补，又会每秒补两轮、静止时网卡实发从约 0.5 Mbps 涨到 3.5 Mbps。
+				if key || major {
+					s.refine.changed(lastEmit)
+				}
+				pending, key, major, busySince = false, false, false, time.Time{}
 				s.diag.Emitted++
 				if conv > 0 {
 					s.diag.Convert.add(conv)
@@ -880,6 +893,7 @@ func (c *capture) acquire(wait time.Duration) (bool, error) {
 		vcall(c.ctx, ctxCopyResource, uintptr(dst), uintptr(tex))
 		tex.release()
 		c.haveImage, c.dirty, changed = true, true, true
+		c.minor = c.minorChange(fi.TotalMetadataSize)
 	}
 	moved := false
 	if fi.LastMouseUpdateTime != 0 {
@@ -914,6 +928,34 @@ func (c *capture) acquire(wait time.Duration) (bool, error) {
 		c.cursorOut(c.cur)
 	}
 	return changed, nil
+}
+
+// minorChangeFrac：脏矩形总面积不超过画面的 1/minorChangeFrac 时算小块变化（4K 下约 290×290）。
+const minorChangeFrac = 100
+
+// minorChange 报告刚取到的画面是否只有小块区域变化：没有移动矩形（滚动、拖动窗口），脏矩形总面积不超过 1/minorChangeFrac。
+// 读不到元数据时按大面积变化处理。必须在 ReleaseFrame 之前调用。
+func (c *capture) minorChange(meta uint32) bool {
+	if meta == 0 {
+		return false
+	}
+	if cap(c.rectBuf) < int(meta) {
+		c.rectBuf = make([]byte, meta)
+	}
+	buf := c.rectBuf[:meta]
+	var need uint32
+	if check("GetFrameMoveRects", vcall(c.dup, dupGetMoveRects, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&need)))) != nil || need > 0 {
+		return false
+	}
+	if check("GetFrameDirtyRects", vcall(c.dup, dupGetDirtyRects, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&need)))) != nil {
+		return false
+	}
+	type rect struct{ L, T, R, B int32 }
+	area := 0
+	for _, d := range unsafe.Slice((*rect)(unsafe.Pointer(&buf[0])), need/uint32(unsafe.Sizeof(rect{}))) {
+		area += max(int(min(d.R, int32(c.w))-max(d.L, 0)), 0) * max(int(min(d.B, int32(c.h))-max(d.T, 0)), 0)
+	}
+	return area > 0 && area*minorChangeFrac <= c.w*c.h
 }
 
 // emit 转换（如有新画面）并编码，返回转换耗时。零拷贝时每次都从 copyTex 转换一张纹理；纹理都被占用时返回 errSlotsBusy。
