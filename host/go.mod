@@ -24,6 +24,9 @@ require (
 	google.golang.org/protobuf v1.36.12
 )
 
+// 加大 TWCC 发送记录的 pion/interceptor，见 third_party/README.md。
+replace github.com/pion/interceptor => ./third_party/pion-interceptor
+
 require (
 	filippo.io/edwards25519 v1.1.0 // indirect
 	github.com/charmbracelet/colorprofile v0.4.3 // indirect
