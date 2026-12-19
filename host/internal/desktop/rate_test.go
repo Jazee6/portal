@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -488,5 +489,45 @@ func TestRateFirstEstimateBeforeOpen(t *testing.T) {
 	r.follow(time.Now(), 1_000_000, 10_000_000)
 	if r.dropAt.IsZero() {
 		t.Fatal("没有记下降码率的时间")
+	}
+}
+
+// rateWriter 记下 Hub 告诉它的编码码率。
+type rateWriter struct {
+	countWriter
+	sendRate atomic.Int64
+}
+
+func (w *rateWriter) SetSendRate(bps int) { w.sendRate.Store(int64(bps)) }
+
+// 实现了 RateWriter 的观看者在每次重算码率后拿到编码码率（pacing 用它做下限），不是 lead 的观看者也一样；
+// 画面静止（实际发送不到码率一半）时拿到 0。
+func TestHubTellsSendRate(t *testing.T) {
+	src := &flakySource{}
+	h := NewHub(src)
+	defer h.Close()
+	a, b := &rateWriter{}, &rateWriter{}
+	if err := h.Attach("1", a); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Attach("1", b); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "打开采集", func() bool { return src.last.Load() != nil })
+	eventually(t, "按档位码率打开", func() bool { r, _ := streamRate(src.last.Load()); return r == clearBitRate })
+	a.sendRate.Store(-1)
+	h.SetLead(a)
+	h.sending("1", clearBitRate/4)
+	h.SetEstimate(a, 50_000_000)
+	if got := a.sendRate.Load(); got != 0 {
+		t.Fatalf("静止时拿到 %d，期望 0", got)
+	}
+	h.sending("1", clearBitRate)
+	h.SetEstimate(a, 2_000_000)
+	if got := a.sendRate.Load(); got != 1_800_000 {
+		t.Fatalf("lead 拿到 %d，期望 1800000", got)
+	}
+	if got := b.sendRate.Load(); got != 1_800_000 {
+		t.Fatalf("另一个观看者拿到 %d，期望 1800000", got)
 	}
 }

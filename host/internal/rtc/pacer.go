@@ -43,7 +43,9 @@ type burstPacer struct {
 	interceptor.NoOp
 	factor float64
 
-	mu         sync.Mutex
+	mu sync.Mutex
+	// est 是带宽估计，floor 是 Host 当前的编码码率（见 SetFloor），都是 bps；pacing 按两者中较大的算。
+	est, floor int
 	rate       float64 // 字节/秒
 	burst      float64
 	tokens     float64
@@ -69,12 +71,31 @@ func newBurstPacer(factor float64, startBitRate int) *burstPacer {
 	return p
 }
 
-// SetRate 按带宽估计 bps 设定 pacing 速率（估计的 factor 倍）。
+// SetRate 按带宽估计 bps 设定 pacing 速率（估计与编码码率中较大者的 factor 倍）。
 func (p *burstPacer) SetRate(bps int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.est = bps
+	p.retune()
+}
+
+// SetFloor 设定 Host 当前的编码码率 bps，pacing 速率不低于它的 factor 倍。画面静止时 GCC 的估计会塌到实际发送量附近
+// （发得少，一次延迟超标就降到接收速率的 0.85 倍），Host 这时不跟着降（见 desktop.rateState.follow），
+// 画面一变化就按编码码率发；pacing 若仍按塌掉的估计算，包会排到 pacerMaxDelay，延迟多出几百毫秒。
+func (p *burstPacer) SetFloor(bps int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if bps == p.floor {
+		return
+	}
+	p.floor = bps
+	p.retune()
+}
+
+// retune 按 est 与 floor 重算速率与突发额度；调用方持有 mu。
+func (p *burstPacer) retune() {
 	p.refill(p.now())
-	p.rate = float64(max(bps, pacerMinRate)) * p.factor / 8
+	p.rate = float64(max(p.est, p.floor, pacerMinRate)) * p.factor / 8
 	p.burst = max(p.rate*pacerBurst.Seconds(), pacerMinBurst)
 	p.tokens = min(p.tokens, p.burst)
 }

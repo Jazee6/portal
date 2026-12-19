@@ -262,6 +262,7 @@ func NewPeer(api *webrtc.API, servers []webrtc.ICEServer, opts Options, h Handle
 	if opts.Video {
 		// 每个 Peer 一条自己的轨道：切换显示器或编码只换写入的码流，RTP 序号与时间戳保持连续。
 		p.track = newVideoTrack()
+		p.track.pacer = p.pacer
 		var t *webrtc.RTPTransceiver
 		t, err = pc.AddTransceiverFromTrack(p.track, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionSendonly})
 		if err != nil {

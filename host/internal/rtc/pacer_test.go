@@ -170,3 +170,31 @@ func TestPacingEndToEnd(t *testing.T) {
 		}
 	}
 }
+
+// pacing 速率按带宽估计与编码码率中较大的算：估计塌到 0.5 Mbps、Host 仍按 16 Mbps 编码时按 16 Mbps 算。
+func TestBurstPacerFloor(t *testing.T) {
+	p := newBurstPacer(2, 8_000_000)
+	defer func() { _ = p.Close() }()
+	rate := func() float64 {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.rate
+	}
+	p.SetRate(500_000)
+	if r := rate(); r != 500_000*2/8 {
+		t.Fatalf("没有下限时 rate = %v", r)
+	}
+	p.SetFloor(16_000_000)
+	if r := rate(); r != 16_000_000*2/8 {
+		t.Fatalf("有下限时 rate = %v，应按编码码率算", r)
+	}
+	p.SetRate(50_000_000)
+	if r := rate(); r != 50_000_000*2/8 {
+		t.Fatalf("估计高于编码码率时 rate = %v，应按估计算", r)
+	}
+	p.SetFloor(0)
+	p.SetRate(0)
+	if r := rate(); r != pacerMinRate*2/8 {
+		t.Fatalf("都为 0 时 rate = %v，应取下限", r)
+	}
+}

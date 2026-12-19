@@ -52,6 +52,8 @@ type VideoTrack struct {
 	// 网页可以直接比较两条轨上的时间戳（见 protocol.md §7 4:4:4）。
 	id, streamID string
 	clock        *VideoTrack
+	// pacer 是所在 Peer 的实验性 pacing（PORTAL_PACING），没打开时为 nil；创建后不再改，不需要 mu。
+	pacer *burstPacer
 }
 
 // PlayoutDelayURI 是 playout-delay RTP 扩展头。
@@ -177,6 +179,13 @@ func (t *VideoTrack) Clock() (ts uint32, captured time.Time, ok bool) {
 		return 0, time.Time{}, false
 	}
 	return t.sentTS, t.sentAt, true
+}
+
+// SetSendRate 告诉轨道 Host 当前的编码码率（bps），打开了 pacing 时 pacing 速率不低于它（见 burstPacer.SetFloor）。
+func (t *VideoTrack) SetSendRate(bps int) {
+	if t.pacer != nil {
+		t.pacer.SetFloor(bps)
+	}
 }
 
 func (t *VideoTrack) ID() string                { return t.id }
