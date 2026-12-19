@@ -4,6 +4,7 @@ package desktop
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -13,8 +14,9 @@ import (
 // TestWinLowRate 查硬件 H.264 编码器在低码率下压不压得住：按生产配置（newEncoder、CBR）以 60 Hz 送合成画面，
 // 中途用 SetRate 逐级降码率，再分别直接以低码率打开，统计每段去掉填充数据后的输出码率。只记录，不判失败：
 //
-//	desktop.test.exe -test.v -test.run TestWinLowRate
+//	set PORTAL_DIAG_LOWRATE=1 && desktop.test.exe -test.v -test.run TestWinLowRate
 func TestWinLowRate(t *testing.T) {
+	skipLowRate(t)
 	defer comThread()()
 	if err := loadMF(); err != nil {
 		t.Fatalf("Media Foundation: %v", err)
@@ -53,6 +55,13 @@ func TestWinLowRate(t *testing.T) {
 				t.Logf("%s / buffer=%d / 直接以 %.1f Mbps 打开：%s", ct.name, buf, float64(r)/1e6, line)
 			}
 		}
+	}
+}
+
+// skipLowRate：这两个探针要跑几分钟，结果只对硬件编码器有意义，平时（包括 CI）跳过。
+func skipLowRate(t *testing.T) {
+	if os.Getenv("PORTAL_DIAG_LOWRATE") != "1" {
+		t.Skip("设置 PORTAL_DIAG_LOWRATE=1 后运行（要几分钟）")
 	}
 }
 
@@ -122,8 +131,9 @@ func (o *lowRateOut) run(e *mfEncoder, frames [][]byte, d time.Duration, target 
 
 // TestWinLowRateQP 在低码率下比较送帧频率（Host 低码率时降到 30 / 15 fps）与 QP 上限的影响，并读回编码器默认的 QP 范围。
 //
-//	desktop.test.exe -test.v -test.run TestWinLowRateQP
+//	set PORTAL_DIAG_LOWRATE=1 && desktop.test.exe -test.v -test.run TestWinLowRateQP
 func TestWinLowRateQP(t *testing.T) {
+	skipLowRate(t)
 	defer comThread()()
 	if err := loadMF(); err != nil {
 		t.Fatalf("Media Foundation: %v", err)
