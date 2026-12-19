@@ -6,5 +6,7 @@ host/internal/proto/
 web/src/routeTree.gen.ts
 beacon/worker-configuration.d.ts
 bun.lock
+# 第三方代码（原样保留，见 host/third_party/README.md）
+host/third_party/
 # 测试向量（由草案提取或 Go 生成）
 testdata/vectors/
