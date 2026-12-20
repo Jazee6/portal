@@ -36,6 +36,11 @@ var (
 	// fpsUpAfter：帧率要升一档时，码率持续高出门槛 fpsUpMargin 这么久才升（降时立即按门槛）。
 	// 估计在门槛附近来回时帧率不会跟着来回切，每次切都要改编码器帧率。
 	fpsUpAfter = 3 * time.Second
+	// 升帧率之后不到 fpsUpFail 就因为码率下降又降回来，说明这一档撑不住：下次升之前至少等 fpsBackoffMin，每次加倍，
+	// 最多 fpsBackoffMax（见 rateState.pickFPS）。撑过 fpsUpFail 或带宽回到档位上限时清零。
+	fpsUpFail     = 10 * time.Second
+	fpsBackoffMin = 10 * time.Second
+	fpsBackoffMax = 2 * time.Minute
 	// sizeResetAfter：这么久没有画面变化帧，就清掉按帧大小限的帧率（见 rateState.frameCap）。
 	sizeResetAfter = 3 * time.Second
 	// 按帧大小限了帧率却没有用时（见 rateState.capWorks），这么久之内不再限，每次加倍。
@@ -155,6 +160,9 @@ type rateState struct {
 	// fpsUpSince 是可以升帧率的条件开始成立的时间（见 pickFPS）；fpsTimer：已安排到时再检查。
 	fpsUpSince time.Time
 	fpsTimer   bool
+	// fpsUpAt 是上次升帧率的时间（撑过 fpsUpFail 后清掉）；fpsBackoff 是升帧率失败后的等待时间（0 表示按 fpsUpAfter）。
+	fpsUpAt    time.Time
+	fpsBackoff time.Duration
 
 	// 自动档
 	low bool
@@ -375,11 +383,22 @@ func (r *rateState) probeStuck(now time.Time, t, sent int) bool {
 }
 
 // pickFPS 按码率 rate 选帧率，f 是不带滞回的规则（frameRate）。降帧率立即生效；升帧率要码率高出门槛 fpsUpMargin
-// 并持续 fpsUpAfter，否则保持当前帧率。新打开的 Stream（fresh）直接用 f 的结果。
+// 并持续 fpsUpAfter，否则保持当前帧率；升上去不到 fpsUpFail 又降回来时，下次要持续 fpsBackoff（见 fpsBackoffMin）。
+// 新打开的 Stream（fresh）直接用 f 的结果。
 // 返回帧率，以及还要等多久再检查（0 表示不用）。
 func (r *rateState) pickFPS(now time.Time, rate int, f func(int) int) (int, time.Duration) {
+	if !r.netLimited || (!r.fpsUpAt.IsZero() && now.Sub(r.fpsUpAt) >= fpsUpFail) {
+		// 带宽回到档位上限，或升上去的帧率撑住了。
+		r.fpsUpAt, r.fpsBackoff = time.Time{}, 0
+	}
 	want := f(rate)
 	if r.fresh || r.fps == 0 || want <= r.fps {
+		if want < r.fps && !r.fpsUpAt.IsZero() {
+			// 刚升上去就降回来：3 Mbps 限速下估计一过门槛就升到 30 fps，AMD 实发 2.8–4 Mbps，超过链路，1–3 秒后估计塌掉、
+			// 降回 15；不退避时约 10 秒来一次，60 秒里约 10 次突发丢包（2026-12-20 实测）。
+			r.fpsBackoff = min(max(r.fpsBackoff*2, fpsBackoffMin), fpsBackoffMax)
+			r.fpsUpAt = time.Time{}
+		}
 		r.fpsUpSince = time.Time{}
 		return want, 0
 	}
@@ -391,10 +410,10 @@ func (r *rateState) pickFPS(now time.Time, rate int, f func(int) int) (int, time
 	if r.fpsUpSince.IsZero() {
 		r.fpsUpSince = now
 	}
-	if wait := fpsUpAfter - now.Sub(r.fpsUpSince); wait > 0 {
+	if wait := max(fpsUpAfter, r.fpsBackoff) - now.Sub(r.fpsUpSince); wait > 0 {
 		return r.fps, wait
 	}
-	r.fpsUpSince = time.Time{}
+	r.fpsUpSince, r.fpsUpAt = time.Time{}, now
 	return up, 0
 }
 

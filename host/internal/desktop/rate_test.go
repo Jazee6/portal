@@ -285,6 +285,58 @@ func TestPickFPSHysteresis(t *testing.T) {
 	}
 }
 
+// 升帧率后很快因为码率下降又降回来（3 Mbps 限速下升到 30 fps 后实发超过链路）：下次升要等 fpsBackoffMin，每次加倍；
+// 撑过 fpsUpFail 或带宽回到档位上限时清零。
+func TestPickFPSBackoff(t *testing.T) {
+	f := func(b int) int { return frameRate(b, maxFPS, 1920, 1080, false) }
+	t0 := time.Now()
+	r := rateState{fps: 15, netLimited: true}
+	at := time.Duration(0)
+	pick := func(d time.Duration, rate int) (int, time.Duration) {
+		at += d
+		fps, wait := r.pickFPS(t0.Add(at), rate, f)
+		r.fps = fps
+		return fps, wait
+	}
+	// 码率到了 30 fps 的门槛之上：照常等 fpsUpAfter 后升。
+	pick(0, 1_200_000)
+	if fps, _ := pick(fpsUpAfter, 1_200_000); fps != 30 {
+		t.Fatalf("持续 fpsUpAfter 后应升到 30，得到 %d", fps)
+	}
+	for i, want := range []time.Duration{fpsBackoffMin, 2 * fpsBackoffMin, 4 * fpsBackoffMin} {
+		// 2 秒后估计塌了，降回 15。
+		if fps, _ := pick(2*time.Second, 600_000); fps != 15 {
+			t.Fatalf("码率下降时应降回 15，得到 %d", fps)
+		}
+		// 估计回升：要等退避时间才升。
+		if fps, wait := pick(time.Second, 1_200_000); fps != 15 || wait != want {
+			t.Fatalf("第 %d 次失败后：fps=%d wait=%v，期望等 %v", i+1, fps, wait, want)
+		}
+		if fps, _ := pick(want, 1_200_000); fps != 30 {
+			t.Fatalf("第 %d 次失败后等够 %v 应升到 30，得到 %d", i+1, want, fps)
+		}
+	}
+	// 这次撑过 fpsUpFail：清零，之后再降回来不算升帧率失败，按 fpsUpAfter。
+	pick(fpsUpFail, 1_200_000)
+	pick(time.Second, 600_000)
+	if _, wait := pick(time.Second, 1_200_000); wait != fpsUpAfter {
+		t.Fatalf("撑过 fpsUpFail 之后再降回来应按 %v 升，得到 %v", fpsUpAfter, wait)
+	}
+	// 再升上去、很快失败：从 fpsBackoffMin 重新开始。
+	pick(fpsUpAfter, 1_200_000)
+	pick(time.Second, 600_000)
+	if _, wait := pick(time.Second, 1_200_000); wait != fpsBackoffMin {
+		t.Fatalf("清零后的失败应从 %v 开始退避，得到 %v", fpsBackoffMin, wait)
+	}
+	// 带宽回到档位上限：清零，按 fpsUpAfter。
+	r.netLimited = false
+	pick(time.Second, 600_000)
+	r.netLimited = true
+	if _, wait := pick(time.Second, 1_200_000); wait != fpsUpAfter {
+		t.Fatalf("带宽恢复后应按 %v 升，得到 %v", fpsUpAfter, wait)
+	}
+}
+
 func TestFPSCap(t *testing.T) {
 	for _, c := range []struct {
 		high bool
