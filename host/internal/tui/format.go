@@ -149,6 +149,8 @@ func noticeText(n *portal.Notice, v portal.View) string {
 		return i18n.T("notice.driverRequested", "Name", name(c))
 	case portal.NoticeAV1Fallback:
 		return i18n.T("notice.av1Fallback", "Err", errText(n.Err))
+	case portal.NoticeHEVCFallback:
+		return i18n.T("notice.hevcFallback", "Err", errText(n.Err))
 	case portal.NoticeHDRFallback:
 		return i18n.T("notice.hdrFallback", "Err", errText(n.Err))
 	case portal.NoticeOpenH264:

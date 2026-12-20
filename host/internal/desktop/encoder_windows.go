@@ -111,7 +111,7 @@ type encoderInfo struct {
 }
 
 // enumEncoders 列出 NV12 → codec 的编码器（硬件在前），调用方负责 release。AV1 只列硬件编码器，并跳过 Intel 的 hybrid AV1 MFT；
-// HEVC 只列接受 P010 的硬件编码器（HDR，见 hevc_windows.go）。
+// SDR 的 HEVC 只列硬件编码器；HEVC Main10 只列接受 P010 的硬件编码器（HDR，见 hevc_windows.go）。
 func enumEncoders(codec Codec) []encoderInfo {
 	in := regTypeInfo{mfMediaTypeVideo, mfVideoFormatNV12}
 	out := regTypeInfo{mfMediaTypeVideo, mfVideoFormatH264}
@@ -120,7 +120,10 @@ func enumEncoders(codec Codec) []encoderInfo {
 	case CodecAV1:
 		out.Sub = mfVideoFormatAV1
 		kinds = []bool{true}
-	case CodecH265:
+	case CodecHEVC:
+		out.Sub = mfVideoFormatHEVC
+		kinds = []bool{true}
+	case CodecHEVC10:
 		in.Sub, out.Sub = mfVideoFormatP010, mfVideoFormatHEVC
 		kinds = []bool{true}
 	}
@@ -166,10 +169,10 @@ func intelHybridAV1(act com) bool {
 	return clsid == clsidIntelHybridAV1
 }
 
-// probeAV1 报告本机是否有可用的硬件 AV1 编码器（只看是否列得出来，打开失败由 Hub 回落）。
-func probeAV1() bool {
+// probeEncoder 报告本机是否有 codec 的硬件编码器（只看是否列得出来，打开失败由 Hub 回落）。
+func probeEncoder(codec Codec) bool {
 	defer comThread()()
-	list := enumEncoders(CodecAV1)
+	list := enumEncoders(codec)
 	for _, info := range list {
 		info.act.release()
 	}
@@ -533,7 +536,7 @@ func (e *mfEncoder) commonType(t com) {
 	_ = setUINT64(t, &mfMTPixelAspectRatio, 1<<32|1)
 	_ = setUINT32(t, &mfMTInterlaceMode, mfVideoInterlaceProgr)
 	_ = setUINT32(t, &mfMTVideoNominalRange, mfNominalRange16235)
-	if e.kind == CodecH265 {
+	if e.kind == CodecHEVC10 {
 		_ = setUINT32(t, &mfMTYUVMatrix, mfVideoTransferBT2020)
 		_ = setUINT32(t, &mfMTVideoPrimaries, mfVideoPrimariesBT2020)
 		_ = setUINT32(t, &mfMTTransferFunction, mfVideoTransFunc2084)
@@ -546,23 +549,27 @@ func (e *mfEncoder) commonType(t com) {
 
 // inputFormat 是输入的像素格式：HEVC Main10 是 P010，其余是 NV12。
 func (e *mfEncoder) inputFormat() windows.GUID {
-	if e.kind == CodecH265 {
+	if e.kind == CodecHEVC10 {
 		return mfVideoFormatP010
 	}
 	return mfVideoFormatNV12
 }
 
 // setOutputType 设置输出。H.264 优先 Constrained Baseline（与 SDP 的 profile-level-id 42e01f 一致），不支持时用 Baseline；
-// AV1 不指定 profile，硬件编码器默认 Main（8 bit 4:2:0）；HEVC 只用 Main10（profile-id=2）。
+// AV1 不指定 profile，硬件编码器默认 Main（8 bit 4:2:0）；HEVC 是 Main（profile-id=1，SDR）或 Main10（profile-id=2，HDR）。
 func (e *mfEncoder) setOutputType() error {
-	if e.kind == CodecAV1 || e.kind == CodecH265 {
+	if e.kind == CodecAV1 || e.kind.hevc() {
 		t, err := newMediaType()
 		if err != nil {
 			return err
 		}
 		e.commonType(t)
 		sub := mfVideoFormatAV1
-		if e.kind == CodecH265 {
+		switch e.kind {
+		case CodecHEVC:
+			sub = mfVideoFormatHEVC
+			_ = setUINT32(t, &mfMTMPEG2Profile, hevcProfileMain)
+		case CodecHEVC10:
 			sub = mfVideoFormatHEVC
 			_ = setUINT32(t, &mfMTMPEG2Profile, hevcProfileMain10)
 		}
@@ -860,7 +867,7 @@ func (e *mfEncoder) errLocked(err error) {
 		e.gpuFailed = e.gpuFailed || e.errRun >= zeroCopyFailAfter
 		return
 	}
-	if (e.kind == CodecAV1 || e.kind == CodecH265) && e.fail != nil && !e.failed && e.errRun >= av1FailAfter {
+	if e.kind != CodecH264 && e.fail != nil && !e.failed && e.errRun >= av1FailAfter {
 		e.failed = true
 		go e.fail(err)
 	}
@@ -874,7 +881,7 @@ func (e *mfEncoder) fatalLocked(err error) {
 		e.gpuFailed = true
 		return
 	}
-	if (e.kind == CodecAV1 || e.kind == CodecH265) && e.fail != nil && !e.failed {
+	if e.kind != CodecH264 && e.fail != nil && !e.failed {
 		e.failed = true
 		go e.fail(err)
 	}
@@ -925,7 +932,7 @@ func (e *mfEncoder) emitLocked(smp Sample) {
 	switch e.kind {
 	case CodecAV1:
 		e.emitAV1Locked(smp)
-	case CodecH265:
+	case CodecHEVC, CodecHEVC10:
 		e.emitH265Locked(smp)
 	default:
 		e.emitH264Locked(smp)

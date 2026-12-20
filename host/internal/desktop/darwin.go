@@ -316,8 +316,9 @@ type macStream struct {
 	// 所以 macOS 上沿用编码器的默认缓冲。
 	fpsCap   int
 	lowDelay bool
-	// hdr：HEVC Main10、BT.2020 PQ（StreamConfig.Codec 为 CodecH265，见 hdr_darwin.go）。
-	hdr bool
+	// hevc：编 HEVC（StreamConfig.Codec 为 CodecHEVC 或 CodecHEVC10，见 hevc_darwin.go）；
+	// hdr：HEVC Main10、BT.2020 PQ（CodecHEVC10，见 hdr_darwin.go），否则是 Main（8 bit，420v 采集）。
+	hevc, hdr bool
 
 	mu      sync.Mutex
 	session uintptr
@@ -347,7 +348,7 @@ type macStream struct {
 	// cursor 轮询光标并推送；为 nil 时光标由 showsCursor 画进画面。
 	cursor *cursorWatch
 
-	// fail 是 StreamConfig.Fail：VideoToolbox 运行中出错时调用一次（HEVC 时 Hub 据此回落到 H.264）。
+	// fail 是 StreamConfig.Fail：VideoToolbox 运行中出错时调用一次（HEVC 时 Hub 据此改用其他编码）。
 	fail     func(error)
 	failOnce sync.Once
 	stopping atomic.Bool
@@ -368,7 +369,7 @@ func (s *macStream) failed(err error) {
 	s.failOnce.Do(func() { go s.fail(err) })
 }
 
-// Open 编码 H.264，或 HDR 时编码 HEVC Main10：macOS 没有 AV1 编码器，macSource 不实现 AV1Source，cfg.Codec 不会是 CodecAV1。
+// Open 编码 H.264、HEVC Main，或 HDR 时编码 HEVC Main10：macOS 没有 AV1 编码器，macSource 不实现 AV1Source，cfg.Codec 不会是 CodecAV1。
 func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Stream, error) {
 	var id uint32
 	if _, err := fmt.Sscan(displayID, &id); err != nil {
@@ -379,7 +380,12 @@ func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 	if w == 0 || h == 0 {
 		return nil, fmt.Errorf("desktop: display %q not found", displayID)
 	}
-	hdr := cfg.Codec == CodecH265
+	hevc, hdr := cfg.Codec.hevc(), cfg.Codec == CodecHEVC10
+	if hevc {
+		if err := loadHEVC(); err != nil {
+			return nil, err
+		}
+	}
 	if hdr {
 		if err := loadHDR(); err != nil {
 			return nil, err
@@ -392,7 +398,7 @@ func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 	// 编码器打不开时也要释放（SCContentFilter 自己 retain 了显示器）。
 	defer withPool(func() { display.Send(sel("release")) })
 	s := &macStream{out: out, start: time.Now(), forceKey: true, cursor: watchCursor(id, cfg.Cursor),
-		fpsCap: refreshCap(cmp.Or(cfg.FPS, maxFPS), refreshRate(id)), lowDelay: cfg.Buffer == BufferOneFrame, hdr: hdr}
+		fpsCap: refreshCap(cmp.Or(cfg.FPS, maxFPS), refreshRate(id)), lowDelay: cfg.Buffer == BufferOneFrame, hevc: hevc, hdr: hdr}
 	s.wantFPS.Store(int32(s.fpsCap))
 	s.fail = cfg.Fail
 	s.keyPTS.Store(-1)
@@ -403,10 +409,10 @@ func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 	byRefcon[s.refcon] = s
 	streamsMu.Unlock()
 	switch {
-	case !hdr && softForced && softAllowed():
+	case !hevc && softForced && softAllowed():
 		w, h, err = s.createSoft(w, h, rate)
 	default:
-		if err = s.createEncoder(w, h, rate); err != nil && !hdr && softAllowed() {
+		if err = s.createEncoder(w, h, rate); err != nil && !hevc && softAllowed() {
 			// VideoToolbox 打不开 H.264（如某些虚拟机）：改用 OpenH264。
 			w, h, err = s.createSoft(w, h, rate)
 		}
@@ -513,8 +519,11 @@ func (s *macStream) createEncoder(w, h, bitRate int) error {
 	withPool(func() {
 		spec := class("NSDictionary").Send(sel("dictionaryWithObject:forKey:"), objc.ID(kCFBooleanTrue), objc.ID(vtKeys["kVTVideoEncoderSpecification_EnableLowLatencyRateControl"]))
 		codec, profile := uint32(codecH264), vtKeys["profile"]
-		if s.hdr {
-			spec, codec, profile = hdrEncoderSpec(), codecHEVC, hdrKeys["kVTProfileLevel_HEVC_Main10_AutoLevel"]
+		if s.hevc {
+			spec, codec, profile = hevcEncoderSpec(), codecHEVC, hevcKeys["kVTProfileLevel_HEVC_Main_AutoLevel"]
+			if s.hdr {
+				profile = hdrKeys["kVTProfileLevel_HEVC_Main10_AutoLevel"]
+			}
 		}
 		var session uintptr
 		if st := vtCompressionSessionCreate(0, int32(w), int32(h), codec, uintptr(spec), 0, 0, vtCallback, s.refcon, &session); st != 0 {
@@ -523,11 +532,11 @@ func (s *macStream) createEncoder(w, h, bitRate int) error {
 		}
 		set := func(key string, v uintptr) { vtSessionSetProperty(session, vtKeys[key], v) }
 		set("kVTCompressionPropertyKey_RealTime", kCFBooleanTrue)
-		if st := vtSessionSetProperty(session, vtKeys["kVTCompressionPropertyKey_ProfileLevel"], profile); st != 0 && s.hdr {
-			// 不接受 Main10：这台机器编不了 HDR。
+		if st := vtSessionSetProperty(session, vtKeys["kVTCompressionPropertyKey_ProfileLevel"], profile); st != 0 && s.hevc {
+			// 不接受 Main / Main10：这台机器编不了这种 HEVC。
 			vtCompressionSessionInvalidate(session)
 			cfRelease(session)
-			err = fmt.Errorf("desktop: HEVC Main10 profile: %d", st)
+			err = fmt.Errorf("desktop: HEVC profile (Main10 %v): %d", s.hdr, st)
 			return
 		}
 		if s.hdr {
@@ -542,7 +551,7 @@ func (s *macStream) createEncoder(w, h, bitRate int) error {
 			vtSessionSetProperty(session, vtKeys["kVTCompressionPropertyKey_DataRateLimits"], dataRateLimits(bitRate, s.fpsCap))
 			s.limitFPS = s.fpsCap
 		}
-		// 硬件编码器常在这一步才真正分配：失败时打开失败（H.264 改用 OpenH264，HEVC 不当作支持 HDR）。
+		// 硬件编码器常在这一步才真正分配：失败时打开失败（H.264 改用 OpenH264，HEVC 不当作支持）。
 		if st := vtCompressionSessionPrepare(session); st != 0 {
 			vtCompressionSessionInvalidate(session)
 			cfRelease(session)
@@ -878,7 +887,7 @@ func onEncodedFrame(refcon, frameRefcon uintptr, status int32, info uint32, sb u
 	sub, ok := s.submitted[pts]
 	delete(s.submitted, pts)
 	s.tmu.Unlock()
-	if smp, ok2 := annexB(sb, s.hdr); ok2 {
+	if smp, ok2 := annexB(sb, s.hevc); ok2 {
 		smp.Encoded = time.Now()
 		if s.refine != nil {
 			smp.Refine = s.refine.output(smp.Encoded, len(smp.Data))

@@ -71,7 +71,7 @@ func (winSource) HDR() bool {
 			return
 		}
 		defer comThread()()
-		list := enumEncoders(CodecH265)
+		list := enumEncoders(CodecHEVC10)
 		for _, info := range list {
 			info.act.release()
 		}

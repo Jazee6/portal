@@ -163,7 +163,10 @@ func New(cfg Config) *Portal {
 		p.desktop = desktop.NewHub(cfg.Desktop)
 		p.desktop.OnFallback(func(codec desktop.Codec, err error) {
 			kind := NoticeAV1Fallback
-			if codec == desktop.CodecH265 {
+			switch codec {
+			case desktop.CodecHEVC:
+				kind = NoticeHEVCFallback
+			case desktop.CodecHEVC10:
 				kind = NoticeHDRFallback
 			}
 			p.post(func() {
@@ -491,8 +494,7 @@ func (p *Portal) remove(id string) *controller {
 	if p.desktop != nil {
 		p.unwatch(c)
 		if c.peer != nil && c.peer.Video() != nil {
-			p.desktop.SetAV1(c.peer.Video(), false)
-			p.desktop.SetH265(c.peer.Video(), false)
+			p.desktop.SetCodecs(c.peer.Video(), nil, "")
 			p.desktop.SetAux(c.peer.Video(), nil)
 		}
 	}

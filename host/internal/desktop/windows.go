@@ -138,8 +138,19 @@ var (
 
 // AV1 报告本机是否有硬件 AV1 编码器（第一次调用时探测）。
 func (winSource) AV1() bool {
-	av1Once.Do(func() { av1Avail = loadMF() == nil && probeAV1() })
+	av1Once.Do(func() { av1Avail = loadMF() == nil && probeEncoder(CodecAV1) })
 	return av1Avail
+}
+
+var (
+	sdrHEVCOnce  sync.Once
+	sdrHEVCAvail bool
+)
+
+// HEVC 报告本机是否有接受 NV12 的硬件 HEVC 编码器（SDR 的 HEVC Main，见 ADR-0012；第一次调用时探测）。
+func (winSource) HEVC() bool {
+	sdrHEVCOnce.Do(func() { sdrHEVCAvail = loadMF() == nil && probeEncoder(CodecHEVC) })
+	return sdrHEVCAvail
 }
 
 var (
@@ -650,7 +661,7 @@ func (s *winStream) rebuild(c *capture) bool {
 			return true
 		}
 		s.setErr(err)
-		if (s.cfg.Codec == CodecAV1 || s.cfg.Codec == CodecH265) && (errors.Is(err, errNoEncoder) || errors.Is(err, errHDRConvert)) && !failed && s.cfg.Fail != nil {
+		if cmp.Or(s.cfg.Codec, CodecH264) != CodecH264 && (errors.Is(err, errNoEncoder) || errors.Is(err, errHDRConvert)) && !failed && s.cfg.Fail != nil {
 			failed = true
 			s.cfg.Fail(err)
 		}
@@ -704,7 +715,7 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), curs
 	}
 	c.format = dd.Format
 	c.hdrOn = dup1 && dd.Format == dxgiFormatRGBA16F
-	c.pq = cfg.Codec == CodecH265
+	c.pq = cfg.Codec == CodecHEVC10
 	if c.pq {
 		// HDR 码流只走视频处理器；不支持时由 Hub 改用 H.264。
 		if err := c.setupPQ(display); err != nil {

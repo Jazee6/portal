@@ -6,7 +6,6 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 )
 
@@ -27,10 +26,9 @@ var errHDRUnsupported = errors.New("desktop: HDR capture needs macOS 15")
 var (
 	hdrOnce sync.Once
 	hdrErr  error
-	// hdrKeys 是 HDR 用到的 CFString 常量；cmHEVCParameterSet 同 H.264 的版本。
-	hdrKeys            map[string]uintptr
-	cmHEVCParameterSet func(fd, index uintptr, ptr *uintptr, size *uintptr, count *uintptr, nalHeaderLen *int32) int32
-	hdrProbe           struct {
+	// hdrKeys 是 HDR 用到的 CFString 常量（HEVC 共用的在 hevcKeys）。
+	hdrKeys  map[string]uintptr
+	hdrProbe struct {
 		once sync.Once
 		ok   bool
 	}
@@ -43,7 +41,7 @@ func loadHDR() error {
 }
 
 func doLoadHDR() error {
-	if err := loadMac(); err != nil {
+	if err := loadHEVC(); err != nil {
 		return err
 	}
 	if _, err := framework("AppKit"); err != nil {
@@ -53,8 +51,7 @@ func doLoadHDR() error {
 	for lib, names := range map[string][]string{
 		"CoreGraphics": {"kCGColorSpaceITUR_2100_PQ"},
 		"VideoToolbox": {"kVTProfileLevel_HEVC_Main10_AutoLevel", "kVTCompressionPropertyKey_ColorPrimaries",
-			"kVTCompressionPropertyKey_TransferFunction", "kVTCompressionPropertyKey_YCbCrMatrix",
-			"kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder", "kVTVideoEncoderSpecification_EnableLowLatencyRateControl"},
+			"kVTCompressionPropertyKey_TransferFunction", "kVTCompressionPropertyKey_YCbCrMatrix"},
 		"CoreVideo": {"kCVImageBufferColorPrimaries_ITU_R_2020", "kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ", "kCVImageBufferYCbCrMatrix_ITU_R_2020"},
 	} {
 		h, err := framework(lib)
@@ -69,11 +66,6 @@ func doLoadHDR() error {
 			hdrKeys[n] = v
 		}
 	}
-	cm, err := framework("CoreMedia")
-	if err != nil {
-		return err
-	}
-	purego.RegisterLibFunc(&cmHEVCParameterSet, cm, "CMVideoFormatDescriptionGetHEVCParameterSetAtIndex")
 	// captureDynamicRange 从 macOS 15 起才有。
 	if !objc.Send[bool](class("SCStreamConfiguration"), sel("instancesRespondToSelector:"), sel("setCaptureDynamicRange:")) {
 		return errHDRUnsupported
@@ -87,7 +79,7 @@ func (macSource) HDR() bool {
 		if loadHDR() != nil {
 			return
 		}
-		s := &macStream{hdr: true, fpsCap: maxFPS}
+		s := &macStream{hevc: true, hdr: true, fpsCap: maxFPS}
 		if s.createEncoder(640, 360, 1_000_000) == nil {
 			hdrProbe.ok = true
 			vtCompressionSessionInvalidate(s.session)
@@ -117,13 +109,6 @@ func (macSource) HDRDisplay(displayID string) bool {
 		}
 	})
 	return hdr
-}
-
-// hdrEncoderSpec 返回 HEVC Main10 编码会话的编码器规格：要求硬件编码，并开低延迟码率控制。
-func hdrEncoderSpec() objc.ID {
-	keys := [2]objc.ID{objc.ID(hdrKeys["kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder"]), objc.ID(hdrKeys["kVTVideoEncoderSpecification_EnableLowLatencyRateControl"])}
-	vals := [2]objc.ID{objc.ID(kCFBooleanTrue), objc.ID(kCFBooleanTrue)}
-	return class("NSDictionary").Send(sel("dictionaryWithObjects:forKeys:count:"), &vals[0], &keys[0], uintptr(len(keys)))
 }
 
 // setHDRProperties 把编码会话设为 HEVC Main10、BT.2020 PQ。

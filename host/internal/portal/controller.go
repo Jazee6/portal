@@ -54,8 +54,9 @@ type controller struct {
 	watching string
 	// webcodecs：接收路径 B（SetReceiveOptions.webcodecs），忽略这个 Controller 的 PLI / FIR。只对当前 P2P 连接有效。
 	webcodecs bool
-	// av1、h265 表示 Controller 上报愿意接收 AV1、HEVC Main10（SetVideoCodecs）。
-	av1, h265 bool
+	// codecs、preferred 是 Controller 上报的除 H.264 之外愿意接收的编码与偏好（SetVideoCodecs）。
+	codecs    []portalv1.VideoCodec
+	preferred portalv1.VideoCodec
 	// auxVideo：Hello.aux_video，网页能处理第二个视频段（4:4:4 的色度辅助轨）。
 	auxVideo bool
 	// audio：Hello.audio，网页能播放 System Audio，offer 里加音频段。

@@ -28,8 +28,10 @@ const (
 	NoticeJoinPaused
 	// NoticeDriverRequested：有 Controller 申请输入权。
 	NoticeDriverRequested
-	// NoticeAV1Fallback：AV1 编码器打不开或运行中出错，之后只用 H.264（见 Notice.Err）。
+	// NoticeAV1Fallback：AV1 编码器打不开或运行中出错，之后不再用 AV1（见 Notice.Err）。
 	NoticeAV1Fallback
+	// NoticeHEVCFallback：SDR 的 HEVC 编码器打不开或运行中出错，之后不再用 SDR 的 HEVC（HDR 不受影响，见 Notice.Err）。
+	NoticeHEVCFallback
 	// NoticeHDRFallback：HEVC Main10 编码器打不开或运行中出错，之后不再用 HDR（见 Notice.Err）。
 	NoticeHDRFallback
 	// NoticeOpenH264：没有硬件编码器，Desktop 用上了 OpenH264；Err 非空时是加载（下载）失败。

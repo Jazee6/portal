@@ -35,7 +35,7 @@ func TestCaptureDarwin(t *testing.T) {
 	if os.Getenv("PORTAL_DESKTOP_HDR") != "" {
 		hs := src.(HDRSource)
 		t.Logf("HDR()=%v HDRDisplay(%s)=%v", hs.HDR(), ds[0].ID, hs.HDRDisplay(ds[0].ID))
-		codec = CodecH265
+		codec = CodecHEVC10
 	}
 	s, err := src.Open(ds[0].ID, StreamConfig{Quality: QualityClear, Codec: codec}, func(smp Sample) {
 		mu.Lock()

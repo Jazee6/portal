@@ -324,9 +324,9 @@ func (p *Portal) handleDesktop(c *controller, id uint32, req any) *portalv1.Cont
 		p.setDriver(t)
 		return ack
 	case *portalv1.ControlRequest_SetVideoCodecs:
-		c.av1 = slices.Contains(r.SetVideoCodecs.GetCodecs(), portalv1.VideoCodec_VIDEO_CODEC_AV1)
-		c.h265 = slices.Contains(r.SetVideoCodecs.GetCodecs(), portalv1.VideoCodec_VIDEO_CODEC_H265_MAIN10)
-		p.syncAV1(c)
+		c.codecs = r.SetVideoCodecs.GetCodecs()
+		c.preferred = r.SetVideoCodecs.GetPreferred()
+		p.syncCodecs(c)
 		return ack
 	case *portalv1.ControlRequest_GetVideoTiming:
 		return controlResponse(&portalv1.ControlResponse{Id: id, Result: &portalv1.ControlResponse_VideoTiming{VideoTiming: p.videoTiming(c)}})
@@ -415,13 +415,33 @@ func durationStats(p desktop.Percentiles) *portalv1.DurationStats {
 	return &portalv1.DurationStats{P50Us: uint32(p.P50.Microseconds()), P95Us: uint32(p.P95.Microseconds()), Frames: uint32(p.N)}
 }
 
-// syncAV1 把 c 能否接收 AV1 与 HEVC Main10 交给 Hub：Controller 上报了愿意接收，并且 answer 中协商出了这种编码。
-func (p *Portal) syncAV1(c *controller) {
+// syncCodecs 把 c 能接收的编码与偏好交给 Hub：Controller 上报了愿意接收，并且 answer 中协商出了这种编码（见 ADR-0012）。
+func (p *Portal) syncCodecs(c *controller) {
 	if c.peer == nil || c.peer.Video() == nil {
 		return
 	}
-	p.desktop.SetAV1(c.peer.Video(), c.av1 && c.peer.AV1())
-	p.desktop.SetH265(c.peer.Video(), c.h265 && c.peer.H265())
+	var codecs []desktop.Codec
+	for _, x := range []struct {
+		proto      portalv1.VideoCodec
+		codec      desktop.Codec
+		negotiated bool
+	}{
+		{portalv1.VideoCodec_VIDEO_CODEC_AV1, desktop.CodecAV1, c.peer.AV1()},
+		{portalv1.VideoCodec_VIDEO_CODEC_H265_MAIN, desktop.CodecHEVC, c.peer.H265Main()},
+		{portalv1.VideoCodec_VIDEO_CODEC_H265_MAIN10, desktop.CodecHEVC10, c.peer.H265()},
+	} {
+		if x.negotiated && slices.Contains(c.codecs, x.proto) {
+			codecs = append(codecs, x.codec)
+		}
+	}
+	var prefer desktop.Codec
+	switch c.preferred {
+	case portalv1.VideoCodec_VIDEO_CODEC_AV1:
+		prefer = desktop.CodecAV1
+	case portalv1.VideoCodec_VIDEO_CODEC_H265_MAIN:
+		prefer = desktop.CodecHEVC
+	}
+	p.desktop.SetCodecs(c.peer.Video(), codecs, prefer)
 }
 
 // syncAux 把 c 的色度辅助轨交给 Hub：走接收路径 B，并且协商出了辅助视频段时打开。

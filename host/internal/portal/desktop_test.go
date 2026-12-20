@@ -15,8 +15,9 @@ import (
 
 // fakeSource 每 20 ms 输出一帧假的 H.264，记录打开次数与关键帧请求。
 type fakeSource struct {
-	// av1 为 true 时假装有硬件 AV1 编码器；codecs 记录每次打开的编码。
+	// av1、hevc 为 true 时假装有硬件 AV1、HEVC Main 编码器；codecs 记录每次打开的编码。
 	av1       atomic.Bool
+	hevc      atomic.Bool
 	codecs    []desktop.Codec
 	opens     atomic.Int32
 	keyframes atomic.Int32
@@ -42,7 +43,8 @@ type fakeStream struct {
 	key  atomic.Bool
 }
 
-func (f *fakeSource) AV1() bool { return f.av1.Load() }
+func (f *fakeSource) AV1() bool  { return f.av1.Load() }
+func (f *fakeSource) HEVC() bool { return f.hevc.Load() }
 
 func (f *fakeSource) Aux() bool { return f.aux.Load() }
 
@@ -63,7 +65,7 @@ func (f *fakeSource) Open(id string, cfg desktop.StreamConfig, out func(desktop.
 	f.mu.Unlock()
 	s := &fakeStream{f: f, stop: make(chan struct{})}
 	frame := []byte{0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x33}
-	if cfg.Codec == desktop.CodecH265 {
+	if cfg.Codec == desktop.CodecHEVC10 || cfg.Codec == desktop.CodecHEVC {
 		frame = []byte{0, 0, 0, 1, 0x26, 0x01, 0xaf, 0x00, 0x10} // IDR_W_RADL
 	}
 	go func() {
@@ -510,6 +512,42 @@ func setCodecs(t *testing.T, s *sim, codecs ...portalv1.VideoCodec) {
 	}
 }
 
+func setPreferred(t *testing.T, s *sim, preferred portalv1.VideoCodec, codecs ...portalv1.VideoCodec) {
+	t.Helper()
+	if r := s.request(&portalv1.ControlRequest{Request: &portalv1.ControlRequest_SetVideoCodecs{SetVideoCodecs: &portalv1.SetVideoCodecs{Codecs: codecs, Preferred: preferred}}}); r.GetAck() == nil {
+		t.Fatalf("SetVideoCodecs: %v", r)
+	}
+}
+
+// SDR 的 HEVC（ADR-0012）：默认 AV1 优先；Driver 选“HEVC 优先”时用 HEVC，其他观看者的偏好不起作用；
+// 任一观看者选“仅 H.264”时整路用 H.264。模拟浏览器（Pion 默认编码表）的 H265 没有 fmtp，按 profile-id=1 协商出 Main。
+func TestDesktopHEVC(t *testing.T) {
+	h, src := startDesktop(t, nil)
+	src.av1.Store(true)
+	src.hevc.Store(true)
+	both := []portalv1.VideoCodec{portalv1.VideoCodec_VIDEO_CODEC_AV1, portalv1.VideoCodec_VIDEO_CODEC_H265_MAIN}
+	a := h.connected("Alice") // 第一个 Full，成为 Driver
+	setPreferred(t, a, portalv1.VideoCodec_VIDEO_CODEC_UNSPECIFIED, both...)
+	watch(t, a, "1")
+	waitFor(t, "默认按 AV1 打开", func() bool { return src.lastCodec() == desktop.CodecAV1 })
+
+	b := h.connected("Bob")
+	setPreferred(t, b, portalv1.VideoCodec_VIDEO_CODEC_H265_MAIN, both...)
+	watch(t, b, "1")
+	time.Sleep(100 * time.Millisecond)
+	if c := src.lastCodec(); c != desktop.CodecAV1 {
+		t.Fatalf("非 Driver 的偏好不应起作用，实际 %q", c)
+	}
+
+	setPreferred(t, a, portalv1.VideoCodec_VIDEO_CODEC_H265_MAIN, both...)
+	waitFor(t, "Driver 选 HEVC 优先", func() bool { return src.lastCodec() == desktop.CodecHEVC })
+	before := b.rtp.Load()
+	waitFor(t, "Bob 收到 HEVC 的 RTP", func() bool { return b.rtp.Load() > before+5 })
+
+	setCodecs(t, b) // Bob 选“仅 H.264”
+	waitFor(t, "仅 H.264", func() bool { return src.lastCodec() == desktop.CodecH264 })
+}
+
 // 显示器的所有观看者都上报能接收 AV1 时用 AV1；没有上报的观看者（旧版网页）进入时整路改用 H.264，离开后切回。
 func TestDesktopAV1(t *testing.T) {
 	h, src := startDesktop(t, nil)
@@ -704,7 +742,7 @@ func TestDesktopHDR(t *testing.T) {
 		t.Fatalf("没上报 H265 时应用 H.264，实际 %q", c)
 	}
 	setCodecs(t, s, portalv1.VideoCodec_VIDEO_CODEC_H265_MAIN10)
-	waitFor(t, "按 H265 打开", func() bool { return src.lastCodec() == desktop.CodecH265 })
+	waitFor(t, "按 H265 打开", func() bool { return src.lastCodec() == desktop.CodecHEVC10 })
 	before := s.rtp.Load()
 	waitFor(t, "收到 H265 的 RTP", func() bool { return s.rtp.Load() > before+5 })
 

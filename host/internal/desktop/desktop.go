@@ -46,12 +46,18 @@ const (
 	CodecH264 Codec = "video/H264"
 	// CodecAV1 只在 Host 有硬件 AV1 编码器、且显示器的所有观看者都能接收时使用（见 ADR-0008）。
 	CodecAV1 Codec = "video/AV1"
-	// CodecH265 是 HDR：HEVC Main10，BT.2020 PQ（见 ADR-0010）。只在打开了 HDR、Host 显示器是 HDR、
-	// 且显示器的所有观看者都能接收时使用。
-	CodecH265 Codec = "video/H265"
+	// CodecHEVC 是 SDR 的 HEVC：Main（8 bit 4:2:0），只在 Host 有硬件 HEVC 编码器、且显示器的所有观看者都能接收时使用（见 ADR-0012）。
+	// 取值是 rtc.MimeH265Main（MIME 类型加 profile-id，与 HDR 的 Main10 区分）。
+	CodecHEVC Codec = "video/H265;profile-id=1"
+	// CodecHEVC10 是 HDR：HEVC Main10，BT.2020 PQ（见 ADR-0010）。只在打开了 HDR、Host 显示器是 HDR、
+	// 且显示器的所有观看者都能接收时使用。取值是 rtc.MimeH265Main10。
+	CodecHEVC10 Codec = "video/H265;profile-id=2"
 )
 
-// Sample 是编码后的一帧。H.264 为 Annex B，关键帧前带 SPS / PPS；H265 为 Annex B，关键帧前带 VPS / SPS / PPS；AV1 为带 obu_size 的 OBU 序列，关键帧前带 sequence header。
+// hevc 报告 c 是不是 HEVC（Main 或 Main10）。
+func (c Codec) hevc() bool { return c == CodecHEVC || c == CodecHEVC10 }
+
+// Sample 是编码后的一帧。H.264 为 Annex B，关键帧前带 SPS / PPS；HEVC 为 Annex B，关键帧前带 VPS / SPS / PPS；AV1 为带 obu_size 的 OBU 序列，关键帧前带 sequence header。
 type Sample struct {
 	Data     []byte
 	Keyframe bool
@@ -76,10 +82,10 @@ type StreamConfig struct {
 	Buffer EncodeBuffer
 	// HighBitRate：码率上限翻倍（见 encodeSize），编码尺寸不变。
 	HighBitRate bool
-	// Codec 是编码。只有实现了 AV1Source 且 AV1() 为真的 Source 才会收到 CodecAV1；HDRSource 同理收到 CodecH265
-	// （这时 Source 输出 BT.2020 PQ 的 10 bit 画面，码流的 VUI 也按此标记）。
+	// Codec 是编码。只有实现了 AV1Source 且 AV1() 为真的 Source 才会收到 CodecAV1；HEVCSource 同理收到 CodecHEVC，
+	// HDRSource 同理收到 CodecHEVC10（这时 Source 输出 BT.2020 PQ 的 10 bit 画面，码流的 VUI 也按此标记）。
 	Codec Codec
-	// Fail 在编码器运行中出错、无法继续时调用（目前只用于 AV1 与 H265），在任意 goroutine 上，可以为 nil。
+	// Fail 在编码器运行中出错、无法继续时调用（只用于 H.264 以外的编码），在任意 goroutine 上，可以为 nil。
 	Fail func(error)
 	// Cursor 在光标的形状、位置或是否隐藏变化时调用，在任意 goroutine 上按顺序调用，不能在 Open 返回之前调用。
 	// 为 nil 时光标画进画面（macOS 打开 showsCursor）；取不到光标的平台也不调用。
@@ -110,6 +116,12 @@ type AuxStream interface {
 type AV1Source interface {
 	// AV1 报告本机是否有可用的硬件 AV1 编码器。
 	AV1() bool
+}
+
+// HEVCSource 由可能有 HEVC Main（8 bit）硬件编码器的 Source 实现。
+type HEVCSource interface {
+	// HEVC 报告本机是否有可用的硬件 HEVC Main 编码器（SDR，见 ADR-0012）。
+	HEVC() bool
 }
 
 // HDRSource 由可能有 HEVC Main10 硬件编码器的 Source 实现。
@@ -167,11 +179,11 @@ type Hub struct {
 	// lead 是码率跟随的观看者（Driver），estimates 是各观看者的带宽估计。
 	lead      Writer
 	estimates map[Writer]int
-	// av1 记录能接收 AV1 的观看者；av1Off：AV1 编码器出过错，之后只用 H.264。h265、h265Off 同样用于 HDR。
-	av1     map[Writer]bool
-	av1Off  bool
-	h265    map[Writer]bool
-	h265Off bool
+	// accept 是各观看者除 H.264 之外能接收的编码（SetCodecs），prefer 是它的偏好（只有 lead 的起作用）；
+	// off 是出过错、之后不再用的编码。
+	accept map[Writer]map[Codec]bool
+	prefer map[Writer]Codec
+	off    map[Codec]bool
 	// aux 是打开了色度辅助的观看者 → 它的辅助轨（见 SetAux）。
 	aux        map[Writer]Writer
 	onFallback func(Codec, error)
@@ -216,10 +228,10 @@ type viewer struct {
 
 // NewHub 创建 Hub。
 func NewHub(src Source) *Hub {
-	return &Hub{src: src, streams: map[string]*stream{}, estimates: map[Writer]int{}, av1: map[Writer]bool{}, h265: map[Writer]bool{}, aux: map[Writer]Writer{}}
+	return &Hub{src: src, streams: map[string]*stream{}, estimates: map[Writer]int{}, accept: map[Writer]map[Codec]bool{}, prefer: map[Writer]Codec{}, off: map[Codec]bool{}, aux: map[Writer]Writer{}}
 }
 
-// OnFallback 设置 AV1 或 H265 编码器打不开或运行中出错、不再使用这种编码时的回调（在新的 goroutine 上调用），codec 是停用的编码。
+// OnFallback 设置 H.264 以外的编码器打不开或运行中出错、不再使用这种编码时的回调（在新的 goroutine 上调用），codec 是停用的编码。
 func (h *Hub) OnFallback(f func(codec Codec, err error)) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -302,7 +314,7 @@ func (h *Hub) open(displayID string, st *stream) {
 			go h.open(displayID, st)
 			return
 		}
-		if codec == CodecAV1 || codec == CodecH265 {
+		if codec != CodecH264 {
 			// AV1 / HEVC 编码器打不开：之后不再用这种编码。
 			h.disable(codec, err)
 		}
@@ -311,7 +323,7 @@ func (h *Hub) open(displayID string, st *stream) {
 			delete(h.streams, displayID)
 			return
 		}
-		if codec == CodecAV1 || codec == CodecH265 {
+		if codec != CodecH264 {
 			// 已经改用其他编码（recodec），马上重新打开，不等退避。
 			go h.open(displayID, st)
 			return
@@ -596,38 +608,25 @@ func (h *Hub) reopen(id string, st *stream) {
 	}()
 }
 
-// SetAV1 记录观看者 w 能否接收 AV1（协商出了 AV1、能硬件解码、没有选“仅 H.264”）。w 正在看的显示器按需切换编码。
-// 观看者离开 Portal 时应以 false 调用，释放记录。
-func (h *Hub) SetAV1(w Writer, ok bool) {
+// SetCodecs 记录观看者 w 除 H.264 之外能接收的编码（上报了、协商出了、没有选“仅 H.264”）和它的偏好
+// （CodecAV1 或 CodecHEVC，空表示自动；只在 w 是 lead 时起作用）。w 正在看的显示器按需切换编码。
+// 观看者离开 Portal 时应以 nil 调用，释放记录。
+func (h *Hub) SetCodecs(w Writer, codecs []Codec, prefer Codec) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if ok == h.av1[w] {
-		return
-	}
-	if ok {
-		h.av1[w] = true
+	if len(codecs) == 0 {
+		delete(h.accept, w)
 	} else {
-		delete(h.av1, w)
-	}
-	for id, st := range h.streams {
-		if st.viewers[w] != nil {
-			h.recodec(id, st)
+		set := map[Codec]bool{}
+		for _, c := range codecs {
+			set[c] = true
 		}
+		h.accept[w] = set
 	}
-}
-
-// SetH265 记录观看者 w 能否接收 HEVC Main10（协商出了 H265、能硬件解码 HEVC Main10 PQ、没有选“仅 H.264”）。
-// 观看者离开 Portal 时应以 false 调用，释放记录。
-func (h *Hub) SetH265(w Writer, ok bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if ok == h.h265[w] {
-		return
-	}
-	if ok {
-		h.h265[w] = true
+	if prefer == "" {
+		delete(h.prefer, w)
 	} else {
-		delete(h.h265, w)
+		h.prefer[w] = prefer
 	}
 	for id, st := range h.streams {
 		if st.viewers[w] != nil {
@@ -645,7 +644,7 @@ func (h *Hub) HDRSupported() bool {
 
 func (h *Hub) hdrSupported() bool {
 	s, ok := h.src.(HDRSource)
-	return ok && s.HDR() && !h.h265Off
+	return ok && s.HDR() && !h.off[CodecHEVC10]
 }
 
 // AuxSupported 报告 Host 能否编 4:4:4 的色度辅助码流（StreamSettings.Chroma444）。
@@ -673,7 +672,7 @@ func (h *Hub) SetAux(w, aux Writer) {
 
 // reaux 按设置与观看者重新判断显示器要不要编色度辅助码流：打开了 4:4:4、没有走 HDR，并且至少一个观看者打开了辅助轨。
 func (h *Hub) reaux(st *stream) {
-	on := h.settings.Chroma444 && h.AuxSupported() && st.codec != CodecH265
+	on := h.settings.Chroma444 && h.AuxSupported() && st.codec != CodecHEVC10
 	if on {
 		on = false
 		for w := range st.viewers {
@@ -701,27 +700,48 @@ func (h *Hub) Codec(displayID string) Codec {
 	return ""
 }
 
-// wantCodec 返回显示器应该用的编码：打开了 HDR、Host 能编 HEVC Main10、显示器开着 HDR，并且所有观看者都能接收时用 H265；
-// 否则 Host 有硬件 AV1 编码器、AV1 没出过错，并且所有观看者都能接收时用 AV1。
+// wantCodec 返回显示器应该用的编码（见 ADR-0012）：打开了 HDR、Host 能编 HEVC Main10、显示器开着 HDR，并且所有观看者都能接收时
+// 用 HEVC Main10；否则在 Host 有硬件编码器、没出过错，并且所有观看者都能接收的 SDR 编码里按顺序取第一个（默认 AV1、HEVC；
+// lead 也在看这个显示器时把它偏好的编码排到最前），都没有时用 H.264。
 func (h *Hub) wantCodec(id string, st *stream) Codec {
-	if len(st.viewers) > 0 && h.settings.HDR && h.hdrSupported() && h.all(st, h.h265) && h.src.(HDRSource).HDRDisplay(id) {
-		return CodecH265
-	}
-	if a, ok := h.src.(AV1Source); !ok || !a.AV1() || h.av1Off || len(st.viewers) == 0 {
+	if len(st.viewers) == 0 {
 		return CodecH264
 	}
-	for w := range st.viewers {
-		if !h.av1[w] {
-			return CodecH264
+	if h.settings.HDR && h.hdrSupported() && h.all(st, CodecHEVC10) && h.src.(HDRSource).HDRDisplay(id) {
+		return CodecHEVC10
+	}
+	order := []Codec{CodecAV1, CodecHEVC}
+	if st.viewers[h.lead] != nil && h.prefer[h.lead] == CodecHEVC {
+		order = []Codec{CodecHEVC, CodecAV1}
+	}
+	for _, c := range order {
+		if h.encodes(c) && h.all(st, c) {
+			return c
 		}
 	}
-	return CodecAV1
+	return CodecH264
 }
 
-// all 报告显示器的观看者是否都在 set 里。
-func (h *Hub) all(st *stream, set map[Writer]bool) bool {
+// encodes 报告 Host 有 c 的硬件编码器（SDR 的 AV1 或 HEVC），并且没有出过错。
+func (h *Hub) encodes(c Codec) bool {
+	if h.off[c] {
+		return false
+	}
+	switch c {
+	case CodecAV1:
+		s, ok := h.src.(AV1Source)
+		return ok && s.AV1()
+	case CodecHEVC:
+		s, ok := h.src.(HEVCSource)
+		return ok && s.HEVC()
+	}
+	return false
+}
+
+// all 报告显示器的观看者是否都能接收 c。
+func (h *Hub) all(st *stream, c Codec) bool {
 	for w := range st.viewers {
-		if !set[w] {
+		if !h.accept[w][c] {
 			return false
 		}
 	}
@@ -740,26 +760,22 @@ func (h *Hub) recodec(id string, st *stream) {
 	}
 }
 
-// codecFailed 处理运行中的 AV1 / HEVC 编码器出错：只处理仍在使用的那一路采集。
+// codecFailed 处理运行中的 H.264 以外的编码器出错：只处理仍在使用的那一路采集。
 func (h *Hub) codecFailed(st *stream, epoch int, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.closed || st.dead || st.epoch != epoch || (st.codec != CodecAV1 && st.codec != CodecH265) {
+	if h.closed || st.dead || st.epoch != epoch || st.codec == CodecH264 {
 		return
 	}
 	h.disable(st.codec, err)
 }
 
-// disable 停用 AV1 或 H265，把正在用它的显示器改为其他编码。
+// disable 停用 AV1、HEVC 或 HEVC Main10（各自独立），把正在用它的显示器改为其他编码。
 func (h *Hub) disable(codec Codec, err error) {
-	off := &h.av1Off
-	if codec == CodecH265 {
-		off = &h.h265Off
-	}
-	if *off {
+	if h.off[codec] {
 		return
 	}
-	*off = true
+	h.off[codec] = true
 	if f := h.onFallback; f != nil {
 		// 回调可能要等调用方的事件循环，而事件循环可能正等着 h.mu。
 		go f(codec, err)
@@ -797,6 +813,8 @@ func (h *Hub) SetLead(w Writer) {
 	for id, st := range h.streams {
 		st.rate.target, st.rate.est, st.rate.probing = 0, 0, false // 换了人，之前的估计不再适用
 		h.retarget(id, st)
+		// 编码的顺序跟随 lead 的偏好（见 wantCodec）。
+		h.recodec(id, st)
 	}
 }
 

@@ -12,9 +12,11 @@ import (
 
 // flakySource 前 fails 次打开失败，之后每次 Keyframe 输出一帧关键帧。
 type flakySource struct {
-	// av1 为 true 时假装有硬件 AV1 编码器；av1Fails 是 AV1 打开失败的次数。
-	av1      bool
-	av1Fails atomic.Int32
+	// av1 为 true 时假装有硬件 AV1 编码器；av1Fails 是 AV1 打开失败的次数。hevc、hevcFails 同样用于 SDR 的 HEVC。
+	av1       bool
+	av1Fails  atomic.Int32
+	hevc      bool
+	hevcFails atomic.Int32
 	// entered 在进入 Open 时递增（在等待 block 之前）。
 	entered atomic.Int32
 	fails   atomic.Int32
@@ -39,12 +41,16 @@ func (f *flakySource) Open(_ string, cfg StreamConfig, out func(Sample)) (Stream
 	if cfg.Codec == CodecAV1 && f.av1Fails.Add(-1) >= 0 {
 		return nil, errors.New("no AV1 encoder")
 	}
+	if cfg.Codec == CodecHEVC && f.hevcFails.Add(-1) >= 0 {
+		return nil, errors.New("no HEVC encoder")
+	}
 	s := &flakyStream{out: out, quality: cfg.Quality, codec: cfg.Codec, fail: cfg.Fail, cfg: cfg}
 	f.last.Store(s)
 	return s, nil
 }
 
-func (f *flakySource) AV1() bool { return f.av1 }
+func (f *flakySource) AV1() bool  { return f.av1 }
+func (f *flakySource) HEVC() bool { return f.hevc }
 
 type flakyStream struct {
 	cfg     StreamConfig
@@ -262,7 +268,7 @@ func TestHubAV1FollowsViewers(t *testing.T) {
 	h := NewHub(src)
 	defer h.Close()
 	a, b := &countWriter{}, &countWriter{}
-	h.SetAV1(a, true)
+	h.SetCodecs(a, []Codec{CodecAV1}, "")
 	if err := h.Attach("1", a); err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +284,7 @@ func TestHubAV1FollowsViewers(t *testing.T) {
 	h.Detach("1", b)
 	receives(t, h, src, a, CodecAV1)
 	// 选“仅 H.264”：整路回到 H.264。
-	h.SetAV1(a, false)
+	h.SetCodecs(a, nil, "")
 	receives(t, h, src, a, CodecH264)
 }
 
@@ -288,7 +294,7 @@ func TestHubAV1NeedsEncoder(t *testing.T) {
 	h := NewHub(src)
 	defer h.Close()
 	w := &countWriter{}
-	h.SetAV1(w, true)
+	h.SetCodecs(w, []Codec{CodecAV1}, "")
 	if err := h.Attach("1", w); err != nil {
 		t.Fatal(err)
 	}
@@ -307,17 +313,17 @@ func TestHubAV1OpenFallback(t *testing.T) {
 	var fallbacks atomic.Int32
 	h.OnFallback(func(Codec, error) { fallbacks.Add(1) })
 	w := &countWriter{}
-	h.SetAV1(w, true)
+	h.SetCodecs(w, []Codec{CodecAV1}, "")
 	if err := h.Attach("1", w); err != nil {
 		t.Fatal(err)
 	}
 	receives(t, h, src, w, CodecH264)
 	eventually(t, "通知回落", func() bool { return fallbacks.Load() == 1 })
 	// 新观看者进入、偏好变化都不会再打开 AV1。
-	h.SetAV1(w, false)
-	h.SetAV1(w, true)
+	h.SetCodecs(w, nil, "")
+	h.SetCodecs(w, []Codec{CodecAV1}, "")
 	other := &countWriter{}
-	h.SetAV1(other, true)
+	h.SetCodecs(other, []Codec{CodecAV1}, "")
 	if err := h.Attach("1", other); err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +343,7 @@ func TestHubAV1OpenFailsWithoutViewers(t *testing.T) {
 	h := NewHub(src)
 	defer h.Close()
 	w := &countWriter{}
-	h.SetAV1(w, true)
+	h.SetCodecs(w, []Codec{CodecAV1}, "")
 	if err := h.Attach("1", w); err != nil {
 		t.Fatal(err)
 	}
@@ -358,7 +364,7 @@ func TestHubAV1RuntimeFallback(t *testing.T) {
 	var fallbacks atomic.Int32
 	h.OnFallback(func(Codec, error) { fallbacks.Add(1) })
 	w := &countWriter{}
-	h.SetAV1(w, true)
+	h.SetCodecs(w, []Codec{CodecAV1}, "")
 	if err := h.Attach("1", w); err != nil {
 		t.Fatal(err)
 	}

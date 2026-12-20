@@ -106,7 +106,20 @@ var H265 = webrtc.RTPCodecCapability{
 	RTCPFeedback: videoFeedback,
 }
 
-// NewAPI 返回协商 H.264、AV1 与 H265 视频的 Pion API（含 NACK、RTCP 报告等默认 interceptor），不做带宽估计。
+// H265Main 是 SDR 的 HEVC：Main（profile-id=1，8 bit 4:2:0，见 ADR-0012），其余同 H265。两者是不同的 payload type，分开协商。
+var H265Main = webrtc.RTPCodecCapability{
+	MimeType: webrtc.MimeTypeH265, ClockRate: 90000,
+	SDPFmtpLine:  "level-id=180;profile-id=1;tier-flag=0;tx-mode=SRST",
+	RTCPFeedback: videoFeedback,
+}
+
+// MimeH265Main10、MimeH265Main 是 VideoTrack.WriteFrame 用来区分两种 HEVC 的编码名：MIME 类型加 fmtp 里的 profile-id。
+const (
+	MimeH265Main10 = webrtc.MimeTypeH265 + ";profile-id=2"
+	MimeH265Main   = webrtc.MimeTypeH265 + ";profile-id=1"
+)
+
+// NewAPI 返回协商 H.264、AV1 与 H265（Main、Main10）视频的 Pion API（含 NACK、RTCP 报告等默认 interceptor），不做带宽估计。
 func NewAPI() (*webrtc.API, error) { return newAPI(nil, nil) }
 
 // newAPI 在 bwe 非 nil 时加上 GCC 发送端带宽估计与 TWCC 序号；估计器在创建 PeerConnection 时交给 bwe，
@@ -122,6 +135,7 @@ func newAPI(bwe *gccOptions, settings *webrtc.SettingEngine) (*webrtc.API, error
 		}, PayloadType: 102},
 		// H.264 排在前面：浏览器的 answer 不含 AV1 时照常可用。
 		{RTPCodecCapability: AV1, PayloadType: 45},
+		{RTPCodecCapability: H265Main, PayloadType: 48},
 		{RTPCodecCapability: H265, PayloadType: 49},
 	}
 	for _, c := range codecs {
@@ -136,7 +150,7 @@ func newAPI(bwe *gccOptions, settings *webrtc.SettingEngine) (*webrtc.API, error
 	if err := m.RegisterHeaderExtension(webrtc.RTPHeaderExtensionCapability{URI: PlayoutDelayURI}, webrtc.RTPCodecTypeVideo); err != nil {
 		return nil, err
 	}
-	// HDR 的色彩空间（见 VideoTrack.WriteFrame）：总是参与协商，只在 H265 帧上写。
+	// HDR 的色彩空间（见 VideoTrack.WriteFrame）：总是参与协商，只在 HEVC Main10 帧上写。
 	if err := m.RegisterHeaderExtension(webrtc.RTPHeaderExtensionCapability{URI: ColorSpaceURI}, webrtc.RTPCodecTypeVideo); err != nil {
 		return nil, err
 	}
@@ -194,9 +208,9 @@ type Peer struct {
 	track *VideoTrack
 	aux   *VideoTrack
 	audio *AudioTrack
-	// av1、h265 表示 answer 中协商出了 AV1、H265（HEVC Main10）。
-	av1, h265 bool
-	h         Handlers
+	// av1、h265、h265Main 表示 answer 中协商出了 AV1、H265 Main10（HDR）、H265 Main（SDR）。
+	av1, h265, h265Main bool
+	h                   Handlers
 
 	// bweDone 在 Close 时关闭，结束 watchBandwidth 的 goroutine。
 	bweDone chan struct{}
@@ -458,7 +472,8 @@ func (p *Peer) HandleSignal(m *portalv1.SignalMessage) error {
 		if p.track != nil {
 			p.mu.Lock()
 			p.av1 = videoHasCodec(answer, "AV1")
-			p.h265 = videoHasCodec(answer, "H265")
+			p.h265 = videoHasH265(answer, "2")
+			p.h265Main = videoHasH265(answer, "1")
 			p.mu.Unlock()
 		}
 		if err := p.pc.SetRemoteDescription(answer); err != nil {
@@ -656,6 +671,53 @@ func videoHasCodec(answer webrtc.SessionDescription, name string) bool {
 	return false
 }
 
+// videoHasH265 报告 answer 的视频段是否协商出了 profile-id 为 profile 的 H265（fmtp 里没有 profile-id 时按 1，同 RFC 7798）。
+func videoHasH265(answer webrtc.SessionDescription, profile string) bool {
+	parsed, err := answer.Unmarshal()
+	if err != nil {
+		return false
+	}
+	for _, md := range parsed.MediaDescriptions {
+		if md.MediaName.Media != "video" || md.MediaName.Port.Value == 0 {
+			continue
+		}
+		fmtp := map[string]string{}
+		var pts []string
+		for _, a := range md.Attributes {
+			pt, rest, ok := strings.Cut(a.Value, " ")
+			if !ok {
+				continue
+			}
+			switch a.Key {
+			case "rtpmap":
+				// "48 H265/90000"
+				if codec, _, _ := strings.Cut(rest, "/"); strings.EqualFold(codec, "H265") {
+					pts = append(pts, pt)
+				}
+			case "fmtp":
+				fmtp[pt] = rest
+			}
+		}
+		for _, pt := range pts {
+			if fmtpValue(fmtp[pt], "profile-id", "1") == profile {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+// fmtpValue 返回 fmtp 行（"a=1;b=2"）里 key 的值，没有时返回 def。
+func fmtpValue(line, key, def string) string {
+	for _, kv := range strings.Split(line, ";") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(kv), "="); ok && strings.EqualFold(k, key) {
+			return v
+		}
+	}
+	return def
+}
+
 // Video 返回视频轨；没有视频段（Options.Video 为 false），或对端不支持 H.264 / AV1 时返回 nil。
 func (p *Peer) Video() *VideoTrack {
 	p.mu.Lock()
@@ -677,6 +739,13 @@ func (p *Peer) Audio() *AudioTrack {
 	return p.audio
 }
 
+// H265Main 报告 answer 中是否协商出了 SDR 的 HEVC Main（profile-id=1，收到 answer 之前为 false）。
+func (p *Peer) H265Main() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.h265Main
+}
+
 // AV1 报告 answer 中是否协商出了 AV1（收到 answer 之前为 false）。
 func (p *Peer) AV1() bool {
 	p.mu.Lock()
@@ -684,7 +753,7 @@ func (p *Peer) AV1() bool {
 	return p.av1
 }
 
-// H265 报告 answer 中是否协商出了 HEVC Main10（收到 answer 之前为 false）。
+// H265 报告 answer 中是否协商出了 HEVC Main10（profile-id=2，收到 answer 之前为 false）。
 func (p *Peer) H265() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

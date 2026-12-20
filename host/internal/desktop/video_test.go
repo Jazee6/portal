@@ -105,7 +105,7 @@ func TestDropFiller(t *testing.T) {
 		t.Fatal("没有填充时应返回原切片")
 	}
 	hevcSlice, hevcFiller := []byte{0x02, 0x01, 0xd0}, []byte{0x4c, 0x01, 0xff, 0x80} // TRAIL_R、FD_NUT（38）
-	if got, want := dropFiller(CodecH265, join(hevcSlice, hevcFiller)), join(hevcSlice); !slices.Equal(got, want) {
+	if got, want := dropFiller(CodecHEVC10, join(hevcSlice, hevcFiller)), join(hevcSlice); !slices.Equal(got, want) {
 		t.Fatalf("H.265：% x，期望 % x", got, want)
 	}
 	if got := dropFiller(CodecAV1, in); !slices.Equal(got, in) {

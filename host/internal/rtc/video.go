@@ -21,11 +21,11 @@ const videoMTU = 1200
 var ErrCodecNotNegotiated = errors.New("rtc: codec not negotiated")
 
 // VideoTrack 是 Desktop 的视频轨。只有一个 SSRC，RTP 序号与时间戳连续；每帧按自己的编码选择 payloader，
-// 并写上协商出的 payload type。所以 H.264 与 AV1 之间切换不需要重新协商，也不换轨（见 ADR-0008）。
+// 并写上协商出的 payload type。所以在 H.264、AV1、HEVC 之间切换不需要重新协商，也不换轨（见 ADR-0008）。
 type VideoTrack struct {
 	mu sync.Mutex
 	w  webrtc.TrackLocalWriter
-	// ssrc 与 pt 在 Bind 时取得；pt 的键是小写的 MIME 类型。
+	// ssrc 与 pt 在 Bind 时取得；pt 的键是 codecKey（小写的 MIME 类型，H265 另加 profile-id），payloader 的键是小写的 MIME 类型。
 	ssrc      uint32
 	pt        map[string]uint8
 	payloader map[string]rtp.Payloader
@@ -59,7 +59,7 @@ type VideoTrack struct {
 // PlayoutDelayURI 是 playout-delay RTP 扩展头。
 const PlayoutDelayURI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
 
-// ColorSpaceURI 是 libwebrtc 的 color-space RTP 扩展头：H265（HDR）帧的每个包都带 BT.2020 / PQ / BT.2020 NCL / 有限范围，
+// ColorSpaceURI 是 libwebrtc 的 color-space RTP 扩展头：HEVC Main10（HDR）帧的每个包都带 BT.2020 / PQ / BT.2020 NCL / 有限范围，
 // Chrome 据此把解出的帧当成 HDR 显示（没有时按 BT.709 SDR）。不带 HDR 元数据（4 字节的形式），所以用一字节扩展头即可。
 // 取值同 ITU-T H.273；最后一字节为 range << 4 | 水平色度位置 << 2 | 垂直色度位置（range：1 有限，色度位置：0 未指定）。
 const ColorSpaceURI = "http://www.webrtc.org/experiments/rtp-hdrext/color-space"
@@ -111,6 +111,15 @@ func (t *VideoTrack) tsAt(at time.Time) (ts uint32, ok bool) {
 	return t.anchorTS + rtpTicks(at.Sub(t.anchorAt)), true
 }
 
+// codecKey 是 payload type 表的键：小写的 MIME 类型；H265 加上 fmtp 的 profile-id（没有时按 1），与 MimeH265Main10、MimeH265Main 一致。
+func codecKey(c webrtc.RTPCodecParameters) string {
+	m := strings.ToLower(c.MimeType)
+	if m == strings.ToLower(webrtc.MimeTypeH265) {
+		return m + ";profile-id=" + fmtpValue(c.SDPFmtpLine, "profile-id", "1")
+	}
+	return m
+}
+
 // Bind 记下协商出的各编码的 payload type，返回 H.264（没有时返回 AV1）作为这条轨的“主”编码。
 // 几种编码都是 90 kHz、RTCP 反馈相同，interceptor 按哪一个处理都一样。只协商出 H265 时不能用（SDR 总要有 H.264 或 AV1）。
 func (t *VideoTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParameters, error) {
@@ -119,10 +128,10 @@ func (t *VideoTrack) Bind(ctx webrtc.TrackLocalContext) (webrtc.RTPCodecParamete
 	pt := map[string]uint8{}
 	chosen := map[string]webrtc.RTPCodecParameters{}
 	for _, c := range ctx.CodecParameters() {
-		m := strings.ToLower(c.MimeType)
-		if _, ok := t.payloader[m]; !ok {
+		if _, ok := t.payloader[strings.ToLower(c.MimeType)]; !ok {
 			continue
 		}
+		m := codecKey(c)
 		if prev, seen := chosen[m]; seen && !preferH264(m, prev, c) {
 			continue
 		}
@@ -193,8 +202,8 @@ func (t *VideoTrack) RID() string               { return "" }
 func (t *VideoTrack) StreamID() string          { return t.streamID }
 func (t *VideoTrack) Kind() webrtc.RTPCodecType { return webrtc.RTPCodecTypeVideo }
 
-// WriteFrame 发送一帧。mime 是这一帧的编码（webrtc.MimeTypeH264、MimeTypeAV1 或 MimeTypeH265）：H.264 与 H265 为 Annex B，
-// AV1 为带 obu_size 的 OBU 序列。H265 帧的每个包带 color-space 扩展头（见 ColorSpaceURI）。s.Timestamp（采集时刻）不为零时，时间戳由它直接算出（与采集时刻线性，严格递增）；
+// WriteFrame 发送一帧。mime 是这一帧的编码（webrtc.MimeTypeH264、MimeTypeAV1、MimeH265Main 或 MimeH265Main10）：H.264 与 H265 为 Annex B，
+// AV1 为带 obu_size 的 OBU 序列。HEVC Main10 帧的每个包带 color-space 扩展头（见 ColorSpaceURI）。s.Timestamp（采集时刻）不为零时，时间戳由它直接算出（与采集时刻线性，严格递增）；
 // 为零时按 s.Duration 推进。绑定之前写入的帧被丢弃。色度辅助轨按主轨的锚点算，主轨还没有写出过带采集时刻的帧时丢弃。
 func (t *VideoTrack) WriteFrame(mime string, s media.Sample) error {
 	var clockTS uint32
@@ -257,8 +266,9 @@ func (t *VideoTrack) WriteFrame(mime string, s media.Sample) error {
 		playout, _ = ext.Marshal()
 		t.playoutSent = true
 	}
-	hdr := t.colorSpaceID != 0 && m == strings.ToLower(webrtc.MimeTypeH265)
-	payloads := t.payloader[m].Payload(videoMTU-12, s.Data)
+	hdr := t.colorSpaceID != 0 && m == strings.ToLower(MimeH265Main10)
+	base, _, _ := strings.Cut(m, ";")
+	payloads := t.payloader[base].Payload(videoMTU-12, s.Data)
 	var errs []error
 	for i, p := range payloads {
 		h := rtp.Header{

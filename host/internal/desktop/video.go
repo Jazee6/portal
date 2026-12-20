@@ -182,12 +182,12 @@ func dropFiller(codec Codec, b []byte) []byte {
 		switch codec {
 		case CodecH264:
 			return len(n) > 0 && n[0]&0x1f == nalFiller
-		case CodecH265:
+		case CodecHEVC, CodecHEVC10:
 			return hevcNALType(n) == hevcNALFiller
 		}
 		return false
 	}
-	if codec != CodecH264 && codec != CodecH265 {
+	if codec != CodecH264 && !codec.hevc() {
 		return b
 	}
 	nals := nalUnits(b)
