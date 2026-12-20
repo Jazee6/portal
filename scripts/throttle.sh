@@ -48,7 +48,7 @@ dummynet in on $ifc proto udp all pipe $PIPE" ;;
 		mkdir -p "$(dirname "$TOKEN_FILE")"
 		printf '%s\n' "$token" >"$TOKEN_FILE"
 	fi
-	echo "throttle: $ifc 的 UDP（$dir）限速 $rate，队列 $queue；解除：$0 off"
+	echo "throttle: ${ifc} 的 UDP（${dir}）限速 ${rate}，队列 ${queue}；解除：${0} off"
 }
 
 off() {
