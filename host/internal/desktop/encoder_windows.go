@@ -434,7 +434,7 @@ func openEncoder(info encoderInfo, codec Codec, w, h int, rc rateConfig, out fun
 	e.setBufferSize()
 	e.setCodec(&codecBPictureCount, vtUI4, 0)
 	e.setCodec(&codecLowLatency, vtBool, 0xffff)
-	if codec == CodecAV1 {
+	if codec == CodecAV1 || (codec == CodecHEVC && hevcScenario) {
 		e.setCodec(&codecScenarioInfo, vtUI4, scenarioDisplayRemoting)
 	}
 

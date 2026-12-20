@@ -262,10 +262,11 @@ func findOutput(id string) (adapter, output com, err error) {
 // ===== Stream =====
 
 // 诊断用的开关：encoderPrefer 只用名字包含它的编码器；forceCPUConvert 不用 GPU 视频处理器；
-// snapshotHook 收到每一帧送进编码器的 NV12。
+// snapshotHook 收到每一帧送进编码器的 NV12；hevcScenario 让 HEVC 也设 ScenarioInfo = DisplayRemoting（对比用）。
 var (
 	encoderPrefer   string
 	forceCPUConvert bool
+	hevcScenario    bool
 	snapshotHook    func(nv12 []byte, w, h int)
 	// zeroCopyOff 关闭 GPU 零拷贝（PORTAL_ZEROCOPY=0，对比 CPU 占用用）。
 	zeroCopyOff = os.Getenv("PORTAL_ZEROCOPY") == "0"
