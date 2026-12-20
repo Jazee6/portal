@@ -3,6 +3,7 @@
 package desktop
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"strings"
@@ -87,13 +88,14 @@ func boxFrames(base []byte, w, h, n int) [][]byte {
 
 // lowRateOut 记录编码输出：去掉填充数据后的字节与填充字节分开计。
 type lowRateOut struct {
+	codec              Codec // 去填充时按哪种码流解析；空为 H.264
 	mu                 sync.Mutex
 	bytes, filler, max int
 	frames, keys       int
 }
 
 func (o *lowRateOut) add(s Sample) {
-	d := dropFiller(CodecH264, s.Data)
+	d := dropFiller(cmp.Or(o.codec, CodecH264), s.Data)
 	o.mu.Lock()
 	o.bytes += len(d)
 	o.filler += len(s.Data) - len(d)
@@ -127,6 +129,55 @@ func (o *lowRateOut) run(e *mfEncoder, frames [][]byte, d time.Duration, target 
 	got := float64(o.bytes-b0) * 8 / sec
 	return fmt.Sprintf("目标 %5.2f Mbps：实际 %5.2f Mbps（%.1f 倍），填充 %5.2f Mbps，%d 帧，最大帧 %d KB",
 		float64(target)/1e6, got/1e6, got/float64(target), float64(o.filler-f0)*8/sec/1e6, o.frames-fr0, o.max/1024)
+}
+
+// TestWinRateUp 查码流中途上调码率是否生效：按生产配置以清晰档上限打开（60 fps），像限速时那样降到 300 kbps、15 fps，
+// 再逐级 SetRate 升回，与直接以该码率打开、按 15 fps 送帧比较。2026-12-20 限速 3 Mbps 时 AMD HEVC 码率从 0.3 升到 1.4 Mbps，
+// 输出一直约 0.35 Mbps。只记录，不判失败：
+//
+//	set PORTAL_DIAG_LOWRATE=1 && desktop.test.exe -test.v -test.run TestWinRateUp
+func TestWinRateUp(t *testing.T) {
+	skipLowRate(t)
+	defer comThread()()
+	if err := loadMF(); err != nil {
+		t.Fatalf("Media Foundation: %v", err)
+	}
+	const w, h, fps = 2560, 1440, 15
+	soft := softFrames(w, h, 12)
+	box := boxFrames(soft[0], w, h, 30)
+	steps := []int{300_000, 800_000, 1_500_000, 3_000_000, 8_000_000}
+	for _, codec := range []Codec{CodecHEVC, CodecH264} {
+		for _, ct := range []struct {
+			name   string
+			frames [][]byte
+		}{{"桌面", box}} {
+			for _, buf := range []EncodeBuffer{BufferDefault, BufferOneFrame} {
+				out := &lowRateOut{codec: codec}
+				e, err := newEncoder(codec, w, h, rateConfig{bitRate: 8_000_000, fps: 60, buffer: buf}, encoderPrefer, out.add, nil, 0)
+				if err != nil {
+					t.Fatalf("newEncoder %s: %v", codec, err)
+				}
+				var lines []string
+				for _, r := range steps {
+					e.SetRate(r, fps)
+					lines = append(lines, out.runAt(e, ct.frames, 3*time.Second, r, fps))
+				}
+				e.Close()
+				t.Logf("%s / %s / buffer=%d / %s / 降到 0.3 Mbps 后逐级 SetRate 升回：\n    %s", codec, ct.name, buf, e.info.Name, strings.Join(lines, "\n    "))
+				for _, r := range steps[1:4] {
+					out := &lowRateOut{codec: codec}
+					e, err := newEncoder(codec, w, h, rateConfig{bitRate: r, fps: 60, buffer: buf}, encoderPrefer, out.add, nil, 0)
+					if err != nil {
+						t.Fatalf("newEncoder %s: %v", codec, err)
+					}
+					e.SetRate(r, fps)
+					line := out.runAt(e, ct.frames, 3*time.Second, r, fps)
+					e.Close()
+					t.Logf("%s / %s / buffer=%d / 直接以 %.1f Mbps 打开：%s", codec, ct.name, buf, float64(r)/1e6, line)
+				}
+			}
+		}
+	}
 }
 
 // TestWinLowRateQP 在低码率下比较送帧频率（Host 低码率时降到 30 / 15 fps）与 QP 上限的影响，并读回编码器默认的 QP 范围。

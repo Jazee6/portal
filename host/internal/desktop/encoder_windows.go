@@ -214,10 +214,12 @@ type mfEncoder struct {
 	// buffer 是码率控制的缓冲（AVEncCommonBufferSize）；defaultBuffer 是打开时读到的编码器默认值（比特，读不到为 0）。
 	buffer        EncodeBuffer
 	defaultBuffer uint32
-	mft           com
-	codec         com // ICodecAPI，可能没有
-	events        com // IMFMediaEventGenerator（异步 MFT）
-	provides      bool
+	// bufferPinned：默认缓冲下已因放大平均码率改设过缓冲（见 setBufferSize）。
+	bufferPinned bool
+	mft          com
+	codec        com // ICodecAPI，可能没有
+	events       com // IMFMediaEventGenerator（异步 MFT）
+	provides     bool
 	// gpu：绑定了 DXGI 设备管理器，输入是纹理样本；gpuNote 是没能绑定的原因。
 	gpu     bool
 	gpuNote string
@@ -482,20 +484,39 @@ func (e *mfEncoder) SetRate(r, fps int) {
 	if r == e.bitRate && fps == e.curFPS {
 		return
 	}
-	if r != e.bitRate {
-		e.bitRate = r
-		e.setCodec(&codecMeanBitRate, vtUI4, uint64(r))
+	old := e.meanBitRate()
+	e.bitRate, e.curFPS = r, fps
+	if m := e.meanBitRate(); m != old {
+		e.setCodec(&codecMeanBitRate, vtUI4, uint64(m))
 	}
-	e.curFPS = fps
 	e.setBufferSize()
+}
+
+// meanBitRate 返回交给编码器的平均码率。AMD 按输出类型的帧率（fps）分每帧的预算，不看样本时间与时长：
+// 降到 curFPS 送帧时实际只出 bitRate × curFPS / fps（2560×1440 桌面画面 15 fps 时约 0.3 倍，中途 SetRate 与
+// 直接打开相同，改样本时长也一样，TestWinRateUp 2026-12-20），所以按比例放大。别家的编码器没有测过，不放大。
+func (e *mfEncoder) meanBitRate() int {
+	if e.curFPS > 0 && e.curFPS < e.fps && strings.HasPrefix(e.info.Name, "AMD") {
+		return int(int64(e.bitRate) * int64(e.fps) / int64(e.curFPS))
+	}
+	return e.bitRate
 }
 
 // setBufferSize 设置码率控制的缓冲：约一帧为 bitRate / 当前帧率 比特（按上限算的话，实际帧率较低时每帧最多只能
 // 用到一部分码率）；约 0.5 秒为 bitRate / 2 比特，与帧率无关，但不小于编码器的默认值：它的用意是放大缓冲，
 // 而 NVIDIA 的默认值（约 22 Mbit，8 Mbps 下约 2.7 秒）本来就更大（AMD 读不出默认值，按 bitRate / 2）。
-// 默认时不设。不支持中途修改的编码器只在打开时生效。
+// 默认时不设；但 AMD 降帧率放大了平均码率（见 meanBitRate）之后，它的默认缓冲也跟着放大，15 fps 时实际码率超出
+// 目标 1.3–1.5 倍（TestWinRateUp 2026-12-20），这时起改为约 1 秒（bitRate），升回原帧率后也不再改回（读不出默认值）。
+// 不支持中途修改的编码器只在打开时生效。
 func (e *mfEncoder) setBufferSize() {
 	switch e.buffer {
+	case BufferDefault:
+		if e.meanBitRate() != e.bitRate {
+			e.bufferPinned = true
+		}
+		if e.bufferPinned {
+			e.setCodec(&codecBufferSize, vtUI4, uint64(e.bitRate))
+		}
 	case BufferOneFrame:
 		e.setCodec(&codecBufferSize, vtUI4, uint64(e.bitRate/e.curFPS))
 	case BufferHalfSecond:
