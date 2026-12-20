@@ -18,6 +18,9 @@ const maxRateReorderingTime = time.Second
 
 type rateCalculator struct {
 	window time.Duration
+	// onSentRate, when set, receives the send rate over the same window, computed from the departure
+	// times of every acknowledged packet including lost ones (see rateController.appLimited).
+	onSentRate func(int)
 }
 
 type rateSample struct {
@@ -98,9 +101,19 @@ func newRateCalculator(window time.Duration) *rateCalculator {
 
 func (c *rateCalculator) run(in <-chan []cc.Acknowledgment, onRateUpdate func(int)) {
 	history := rateHistory{}
+	sent := rateHistory{}
 	init := false
 	for acks := range in {
 		for _, next := range acks {
+			if c.onSentRate != nil && !next.Departure.IsZero() {
+				departed := next
+				departed.Arrival = next.Departure
+				if sent.add(departed, c.window) && sent.count > 1 {
+					if dt := sent.latestArrival().Sub(sent.samples[sent.start].arrival); dt > 0 {
+						c.onSentRate(int(float64(8*sent.sum) / dt.Seconds()))
+					}
+				}
+			}
 			if next.Arrival.IsZero() {
 				// Ignore packet if it didn't arrive
 				continue

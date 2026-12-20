@@ -76,6 +76,7 @@ func newDelayController(delayConfig delayControllerConfig, loggerFactory logging
 	arrivalGroupAccumulator := newArrivalGroupAccumulator()
 
 	rc := newRateCalculator(500 * time.Millisecond)
+	rc.onSentRate = rateController.onSentRate
 
 	delayController.wg.Add(2)
 	go func() {

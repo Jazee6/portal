@@ -30,6 +30,7 @@ type rateController struct {
 	lastState          state
 	latestRTT          time.Duration
 	latestReceivedRate int
+	latestSentRate     int
 	latestDecreaseRate *exponentialMovingAverage
 }
 
@@ -74,6 +75,23 @@ func (c *rateController) onReceivedRate(rate int) {
 	c.lock.Lock()
 	defer c.lock.Unlock()
 	c.latestReceivedRate = rate
+}
+
+func (c *rateController) onSentRate(rate int) {
+	c.lock.Lock()
+	defer c.lock.Unlock()
+	c.latestSentRate = rate
+}
+
+// appLimited reports whether the sender uses less than half of the target. The received rate then says
+// nothing about the link: on overuse, decrease() would drop the target to beta times a rate the sender chose
+// (a static screen sends 40-80 kbps, so one overuse took the target from 7.4 Mbps to 68 kbps), and the
+// multiplicative increase is only capped when the received rate exceeds the target, so an idle sender's
+// target grew 8% a second without bound (to 4-7 Mbps on a 3 Mbps link). The send rate decides, not the
+// received rate: under congestion the received rate is also far below the target.
+// Must be called with c.lock held.
+func (c *rateController) appLimited() bool {
+	return c.latestSentRate > 0 && c.latestSentRate*2 < c.target
 }
 
 func (c *rateController) updateRTT(rtt time.Duration) {
@@ -137,6 +155,12 @@ func (c *rateController) onDelayStats(ds DelayStats) {
 }
 
 func (c *rateController) increase(now time.Time) int {
+	if c.appLimited() {
+		// Nothing was learned about spare capacity: hold.
+		c.lastUpdate = now
+
+		return c.target
+	}
 	if c.latestDecreaseRate.average > 0 &&
 		float64(c.latestReceivedRate) > c.latestDecreaseRate.average-3*c.latestDecreaseRate.stdDeviation &&
 		float64(c.latestReceivedRate) < c.latestDecreaseRate.average+3*c.latestDecreaseRate.stdDeviation {
@@ -170,6 +194,13 @@ func (c *rateController) increase(now time.Time) int {
 }
 
 func (c *rateController) decrease() int {
+	if c.appLimited() {
+		// Back off from the target, not from the rate the sender chose; repeated overuse still converges
+		// until the sender is no longer app-limited.
+		c.lastUpdate = c.now()
+
+		return int(beta * float64(c.target))
+	}
 	target := int(beta * float64(c.latestReceivedRate))
 	c.latestDecreaseRate.update(float64(c.latestReceivedRate))
 	c.lastUpdate = c.now()

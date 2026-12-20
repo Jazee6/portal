@@ -236,3 +236,25 @@ func rateTestTWCCAcks(t *testing.T, reference uint32, deltas []int64) []cc.Ackno
 
 	return acks
 }
+
+// The send rate counts every acknowledged packet by departure time, lost ones included: under heavy loss it
+// must stay at what was sent, or congestion would look like an idle sender (see rateController.appLimited).
+func TestRateCalculatorSentRate(t *testing.T) {
+	t0 := time.Now()
+	in := make(chan []cc.Acknowledgment, 1)
+	var acks []cc.Acknowledgment
+	for i := range 11 {
+		ack := cc.Acknowledgment{SequenceNumber: uint16(i), Size: 1000, Departure: t0.Add(time.Duration(i) * 50 * time.Millisecond)}
+		if i%2 == 0 {
+			ack.Arrival = ack.Departure.Add(20 * time.Millisecond)
+		}
+		acks = append(acks, ack)
+	}
+	in <- acks
+	close(in)
+	sent := 0
+	rc := newRateCalculator(500 * time.Millisecond)
+	rc.onSentRate = func(rate int) { sent = rate }
+	rc.run(in, func(int) {})
+	assert.Equal(t, 176_000, sent)
+}

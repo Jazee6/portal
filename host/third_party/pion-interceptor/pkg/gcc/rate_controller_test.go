@@ -10,6 +10,44 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// runUsages feeds usages to a rate controller that starts at target and returns the target after each
+// update (the first usage only initializes the controller).
+func runUsages(target, received, sent int, usages ...usage) []int {
+	var out []int
+	c := newRateController(time.Now, target, 10_000, 50_000_000, func(ds DelayStats) {
+		out = append(out, ds.TargetBitrate)
+	})
+	c.onReceivedRate(received)
+	if sent > 0 {
+		c.onSentRate(sent)
+	}
+	c.updateRTT(10 * time.Millisecond)
+	for _, u := range usages {
+		c.onDelayStats(DelayStats{Usage: u})
+	}
+
+	return out
+}
+
+// Sending at the target (not app-limited), overuse still drops the target to beta times the received rate.
+func TestRateControllerDecreaseWhenSending(t *testing.T) {
+	assert.Equal(t, []int{850_000}, runUsages(8_000_000, 1_000_000, 8_000_000, usageNormal, usageOver))
+	// Unknown send rate: unchanged behaviour.
+	assert.Equal(t, []int{850_000}, runUsages(8_000_000, 1_000_000, 0, usageNormal, usageOver))
+}
+
+// An idle sender (a static screen sends 40-80 kbps) must not have its target collapse to beta times what it
+// chose to send: back off from the target instead.
+func TestRateControllerAppLimitedDecrease(t *testing.T) {
+	assert.Equal(t, []int{6_800_000}, runUsages(8_000_000, 80_000, 80_000, usageNormal, usageOver))
+}
+
+// An idle sender learns nothing about spare capacity: the target holds instead of growing 8% a second.
+func TestRateControllerAppLimitedHold(t *testing.T) {
+	assert.Equal(t, []int{8_000_000, 8_000_000, 8_000_000},
+		runUsages(8_000_000, 80_000, 80_000, usageNormal, usageNormal, usageNormal, usageNormal))
+}
+
 func TestRateControllerRun(t *testing.T) {
 	cases := []struct {
 		name           string
