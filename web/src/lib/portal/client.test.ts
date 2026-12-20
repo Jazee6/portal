@@ -23,7 +23,7 @@ import {
   SdpType,
   SignalMessageSchema,
 } from "@portal/proto/signal";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type Bytes, copy, randomBytes, toBase64Url } from "./bytes";
 import { respond } from "./cpace";
 import {
@@ -91,6 +91,9 @@ class FakeSocket {
   private messageListener: ((e: { data: ArrayBuffer }) => void) | null = null;
   private closeListener: (() => void) | null = null;
   closed = false;
+  // 这个连接上协商出的会话密钥。不用模块级的 session：上一个测试里还没跑完的 hostReceive 会在 beforeEach
+  // 清空它之后才去 seal，变成未处理的 rejection（CI 上偶发）。
+  session: Session | null = null;
 
   addEventListener(type: string, listener: never) {
     if (type === "message") this.messageListener = listener;
@@ -127,7 +130,7 @@ class FakeSocket {
 
   async signal(message: SignalInit) {
     const payload = await seal(
-      session!.h2c,
+      (this.session ?? session)!.h2c,
       toBinary(SignalMessageSchema, create(SignalMessageSchema, { message })),
       aad(EnvelopeKind.SIGNAL, HOST_ID, CONTROLLER_ID),
     );
@@ -212,7 +215,12 @@ async function hostReceive(
     return;
   }
   const own = await newEphemeral();
-  session = await deriveSession(host.portalKey, own, hello.publicKey, true);
+  session = ws.session = await deriveSession(
+    host.portalKey,
+    own,
+    hello.publicKey,
+    true,
+  );
   await reply({
     reply: {
       case: "ack",
@@ -238,13 +246,18 @@ async function admit(ws: FakeSocket, access = AccessLevel.FULL) {
   });
 }
 
+// 每个测试建的 client，结束后统一 dispose：没 dispose 的会按超时续连，打到之后测试的假 Host 上。
+let clients: PortalClient[] = [];
+
 function newClient(options: Options = {}) {
-  return new PortalClient(PORTAL_ID, {
+  const c = new PortalClient(PORTAL_ID, {
     base: "https://beacon.test",
     replyTimeoutMs: 200,
     env: { WebSocket: FakeSocket as unknown as typeof WebSocket },
     ...options,
   });
+  clients.push(c);
+  return c;
 }
 
 async function until(client: PortalClient, match: (s: State) => boolean) {
@@ -257,6 +270,11 @@ async function until(client: PortalClient, match: (s: State) => boolean) {
 function storeLink(key: Bytes) {
   storage.save(PORTAL_ID, { portalKey: key });
 }
+
+afterEach(() => {
+  for (const c of clients) c.dispose();
+  clients = [];
+});
 
 beforeEach(() => {
   vi.stubGlobal("sessionStorage", new MemoryStorage());
