@@ -490,6 +490,76 @@ func TestRateProbingBelowSent(t *testing.T) {
 	}
 }
 
+// probing 中估计贴在下限不再变化（3 Mbps 限速下停在 68 kbps，按 8 Mbps 发了 60 秒，2026-12-20 实测）：等不到估计下跌，
+// 画面在动、估计 probeStall 没涨又不到实际发送的一半时也要跟着降。刚动起来、估计还在涨时继续 probing。
+func TestRateProbingStuckAtFloor(t *testing.T) {
+	now := time.Now()
+	r := rateState{target: MaxBitRate, probing: true, probeRise: now, bitRate: 8_000_000, est: 68_000, lastEst: 68_000, sentRate: 8_000_000, changeRate: 8_000_000, sentSince: now}
+	step := func(d time.Duration, est int) {
+		now = now.Add(d)
+		r.sentSince = now // 统计窗口还没结束：实际发送一直是上面的值
+		r.follow(now, est, 8_000_000)
+	}
+	step(time.Second, 68_000)
+	if !r.probing {
+		t.Fatal("估计停在下限才 1 秒就放弃了 probing")
+	}
+	if wait := r.probe(now); wait != probeRecheck {
+		t.Fatalf("probing 时 probe 返回 %v，期望 %v（估计不变时没有回调，要靠它再查）", wait, probeRecheck)
+	}
+	step(probeStall, 68_000)
+	if r.probing || r.target != minBitRate || r.dropAt != now {
+		t.Fatalf("估计停在下限 %v：probing=%v target=%d", probeStall+time.Second, r.probing, r.target)
+	}
+
+	// 估计在涨（局域网上画面刚动起来，从塌下的估计往回爬）：继续 probing。
+	now = time.Now()
+	r = rateState{target: MaxBitRate, probing: true, probeRise: now, bitRate: 8_000_000, est: 1_000_000, lastEst: 1_000_000, sentRate: 8_000_000, changeRate: 8_000_000, sentSince: now}
+	est := 1_000_000
+	for range 12 {
+		est = est * 108 / 100
+		step(500*time.Millisecond, est)
+		if !r.probing {
+			t.Fatalf("估计涨到 %d 时放弃了 probing", est)
+		}
+	}
+	// 静止时（只有补清或小块重画）估计不涨也不放弃：静止时测不出带宽。
+	now = time.Now()
+	r = rateState{target: MaxBitRate, probing: true, probeRise: now, bitRate: 8_000_000, est: 68_000, lastEst: 68_000, sentRate: 40_000, changeRate: 36_000, sentSince: now}
+	step(2*probeStall, 68_000)
+	if !r.probing {
+		t.Fatal("静止时放弃了 probing")
+	}
+}
+
+// Hub：probing 中估计停在下限、之后再没有估计回调，画面动起来后也要按定时检查降码率。
+func TestHubProbingStuckAtFloor(t *testing.T) {
+	oldProbe, oldRecheck, oldStall := probeAfter, probeRecheck, probeStall
+	probeAfter, probeRecheck, probeStall = 50*time.Millisecond, 30*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { probeAfter, probeRecheck, probeStall = oldProbe, oldRecheck, oldStall })
+
+	src := &flakySource{}
+	h := NewHub(src)
+	defer h.Close()
+	a := &countWriter{}
+	if err := h.Attach("1", a); err != nil {
+		t.Fatal(err)
+	}
+	h.SetLead(a)
+	eventually(t, "按清晰打开", func() bool { s := src.last.Load(); return s != nil && s.quality == QualityClear })
+	s := src.last.Load()
+	// 静止时估计塌到下限，之后不再变化：probe 放回上限。
+	h.sending("1", 50_000)
+	h.SetEstimate(a, 68_000)
+	eventually(t, "probe 放回上限", func() bool { r, _ := streamRate(s); return r == clearBitRate })
+	// 画面动起来，按上限发送，估计一直是 68 kbps、没有新的回调。
+	h.mu.Lock()
+	st := h.streams["1"]
+	st.rate.sentRate, st.rate.changeRate, st.rate.sentSince = clearBitRate, clearBitRate, time.Now()
+	h.mu.Unlock()
+	eventually(t, "放弃 probing、降到下限", func() bool { r, _ := streamRate(s); return r == minBitRate })
+}
+
 // probing 时估计达到档位上限：带宽已恢复，退出 probing。
 func TestRateProbingReachesLimit(t *testing.T) {
 	now := time.Now()
