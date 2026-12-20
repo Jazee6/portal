@@ -12,6 +12,7 @@ import {
   av1Supported,
   type CodecPreference,
   hevcHdrSupported,
+  hevcSupported,
   reportedCodecs,
 } from "./codecs";
 import {
@@ -55,6 +56,8 @@ export interface DesktopSnapshot {
   av1: boolean | null;
   // 能否硬件解码 HEVC Main10 PQ（HDR）；查询完成之前为 null。
   hevc: boolean | null;
+  // 能否硬件解码 SDR 的 HEVC Main；查询完成之前为 null。
+  hevcSdr: boolean | null;
   // 屏幕能显示 HDR（dynamic-range: high）；不是时不上报 HEVC Main10（见 reportCodecs）。
   hdrScreen: boolean;
   // 正在接收的编码（MIME 类型），没有在看时为 null。
@@ -112,6 +115,7 @@ export class Desktop {
     codecPreference: "auto",
     av1: null,
     hevc: null,
+    hevcSdr: null,
     hdrScreen: hdrMedia()?.matches ?? false,
     codec: null,
     stream: null,
@@ -137,12 +141,14 @@ export class Desktop {
   private reported: Promise<void> = Promise.resolve();
   private readonly av1 = av1Supported();
   private readonly hevc = hevcHdrSupported();
+  private readonly hevcSdr = hevcSupported();
   private codecTimer: ReturnType<typeof setInterval> | undefined;
   private readonly rx: WebCodecsReceiver;
   private failListeners = new Set<() => void>();
 
   constructor(private readonly client: PortalClient) {
     void this.av1.then((av1) => this.patch({ av1 }));
+    void this.hevcSdr.then((hevcSdr) => this.patch({ hevcSdr }));
     // 能否显示 HDR 影响高画质的接收路径（见 PresetCaps）。
     void this.hevc.then((hevc) => {
       this.patch({ hevc });
@@ -443,16 +449,16 @@ export class Desktop {
   private async reportCodecs(): Promise<void> {
     // HEVC Main10 只在屏幕能显示 HDR 时上报：SDR 屏幕上浏览器把 PQ 映射成 SDR 时高光压缩得很重，
     // SDR 内容（100–200 尼特）只到 135–187 / 255，比直接看 SDR 流暗得多（2026-12-13 Chrome 159 实测）。
-    const hevc = (await this.hevc) && this.snapshot.hdrScreen;
-    const codecs = reportedCodecs(
-      this.snapshot.codecPreference,
-      await this.av1,
-      hevc,
-    );
+    const hevcHdr = (await this.hevc) && this.snapshot.hdrScreen;
+    const value = reportedCodecs(this.snapshot.codecPreference, {
+      av1: await this.av1,
+      hevc: await this.hevcSdr,
+      hevcHdr,
+    });
     try {
-      // 旧版 Host 不认识这个请求，返回错误，按只用 H.264 处理。
+      // 旧版 Host 不认识这个请求，返回错误，按只用 H.264 处理；认识这个请求的旧版 Host 忽略 H265_MAIN 与 preferred。
       await this.client.request({
-        request: { case: "setVideoCodecs", value: { codecs } },
+        request: { case: "setVideoCodecs", value },
       });
     } catch {
       // 断线：重新连通后再上报。

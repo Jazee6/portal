@@ -1,8 +1,9 @@
-// 视频编码：AV1 只在两端都有硬件编解码时使用（见 ADR-0008）。网页在进入时查一次能否硬件解码 AV1，
-// 连同每个 Controller 自己的偏好（自动 / 仅 H.264）用 SetVideoCodecs 上报，由 Host 决定整路用哪种编码。
+// 视频编码：AV1 与 SDR 的 HEVC 只在两端都有硬件编解码时使用（见 ADR-0008、ADR-0012）。网页在进入时查一次能否硬件解码，
+// 连同每个 Controller 自己的偏好（自动 / AV1 优先 / HEVC 优先 / 仅 H.264）用 SetVideoCodecs 上报，由 Host 决定整路用哪种编码：
+// “X 优先”只调整顺序，而且只有 Driver 的偏好起作用；“仅 H.264”什么都不上报（也就不会收到 HDR）。
 import { VideoCodec } from "@portal/proto/control";
 
-export type CodecPreference = "auto" | "h264";
+export type CodecPreference = "auto" | "av1" | "hevc" | "h264";
 
 // Portal 可能发送的最大帧：原生档按 H.264 Level 5.2 封顶，最高 20 Mbps。
 const AV1_QUERY: MediaDecodingConfiguration = {
@@ -31,17 +32,44 @@ const HEVC_QUERIES: MediaDecodingConfiguration[] = [
   },
 ];
 
-// 能否硬件解码 HEVC Main10 PQ（HDR，见 ADR-0010）：几个查询的 supported 与 powerEfficient 都为真才算。
-export async function hevcHdrSupported(
-  mc: MediaCapabilities | undefined = globalThis.navigator?.mediaCapabilities,
+// SDR 的 HEVC Main：webrtc 类型的查询不带 profile，所以另用 media-source 类型确认能硬件解码 Main（8 bit）。
+const HEVC_MAIN_QUERIES: MediaDecodingConfiguration[] = [
+  HEVC_QUERIES[0],
+  {
+    type: "media-source",
+    video: {
+      ...AV1_QUERY.video!,
+      contentType: 'video/mp4; codecs="hvc1.1.6.L153.B0"',
+    },
+  },
+];
+
+// 几个查询的 supported 与 powerEfficient 都为真才算；查询不到或报错时按不支持处理。
+async function allEfficient(
+  mc: MediaCapabilities | undefined,
+  queries: MediaDecodingConfiguration[],
 ): Promise<boolean> {
   if (!mc?.decodingInfo) return false;
   try {
-    const rs = await Promise.all(HEVC_QUERIES.map((q) => mc.decodingInfo(q)));
+    const rs = await Promise.all(queries.map((q) => mc.decodingInfo(q)));
     return rs.every((r) => r.supported && r.powerEfficient);
   } catch {
     return false;
   }
+}
+
+// 能否硬件解码 HEVC Main10 PQ（HDR，见 ADR-0010）。
+export function hevcHdrSupported(
+  mc: MediaCapabilities | undefined = globalThis.navigator?.mediaCapabilities,
+): Promise<boolean> {
+  return allEfficient(mc, HEVC_QUERIES);
+}
+
+// 能否硬件解码 SDR 的 HEVC Main（见 ADR-0012），与屏幕能否显示 HDR 无关。
+export function hevcSupported(
+  mc: MediaCapabilities | undefined = globalThis.navigator?.mediaCapabilities,
+): Promise<boolean> {
+  return allEfficient(mc, HEVC_MAIN_QUERIES);
 }
 
 // 能否硬件解码 AV1：supported 与 powerEfficient 都为真才算。查询不到时按不支持处理。
@@ -57,17 +85,31 @@ export async function av1Supported(
   }
 }
 
-// 除 H.264 之外上报的编码。
+// 本机能硬件解码（并且适合接收）的编码：hevcHdr 已考虑屏幕能否显示 HDR。
+export interface DecodeCaps {
+  av1: boolean;
+  hevc: boolean;
+  hevcHdr: boolean;
+}
+
+// SetVideoCodecs 的内容：除 H.264 之外上报的编码与偏好。
 export function reportedCodecs(
   preference: CodecPreference,
-  av1: boolean,
-  hevc: boolean,
-): VideoCodec[] {
-  if (preference !== "auto") return [];
-  const out: VideoCodec[] = [];
-  if (av1) out.push(VideoCodec.AV1);
-  if (hevc) out.push(VideoCodec.H265_MAIN10);
-  return out;
+  caps: DecodeCaps,
+): { codecs: VideoCodec[]; preferred: VideoCodec } {
+  if (preference === "h264")
+    return { codecs: [], preferred: VideoCodec.UNSPECIFIED };
+  const codecs: VideoCodec[] = [];
+  if (caps.av1) codecs.push(VideoCodec.AV1);
+  if (caps.hevc) codecs.push(VideoCodec.H265_MAIN);
+  if (caps.hevcHdr) codecs.push(VideoCodec.H265_MAIN10);
+  const preferred =
+    preference === "av1"
+      ? VideoCodec.AV1
+      : preference === "hevc"
+        ? VideoCodec.H265_MAIN
+        : VideoCodec.UNSPECIFIED;
+  return { codecs, preferred };
 }
 
 // isMainVideo 判断一条 inbound-rtp 是不是主视频轨（不是 4:4:4 的色度辅助轨）。

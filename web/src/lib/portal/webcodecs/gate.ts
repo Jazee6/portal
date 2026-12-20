@@ -117,10 +117,33 @@ function hex(b: number): string {
   return b.toString(16).padStart(2, "0");
 }
 
-// HEVC 固定为 Main10（HDR，见 ADR-0010）；码流带 VPS / SPS / PPS（Annex B），level 5.1 只是提示。
+// HEVC 的 codec 字符串：SDR 为 Main（ADR-0012），HDR 为 Main10（ADR-0010）；码流带 VPS / SPS / PPS（Annex B），level 5.1 只是提示。
+export const HEVC_MAIN_CODEC = "hev1.1.6.L153.B0";
 export const HEVC_CODEC = "hev1.2.4.L153.B0";
 
-// decoderCodec 返回这一帧应该用的 codec 字符串；不支持的编码，或 H.264 关键帧里找不到 SPS 时为 null。
+// hevcCodec 从关键帧（Annex B）的 SPS 取出 general_profile_idc：1 为 Main，2 为 Main10；没有 SPS 或是其他 profile 时为 null。
+// SPS 的 NAL 头（2 字节）之后一个字节是 VPS id、子层数与 temporal_id_nesting，再往后的第一个字节的低 5 位就是 profile。
+export function hevcCodec(data: Uint8Array): string | null {
+  for (let i = 0; i + 3 < data.length; i++) {
+    if (data[i] !== 0 || data[i + 1] !== 0 || data[i + 2] !== 1) continue;
+    const at = i + 3;
+    // nal_unit_type 33（SPS）：第一个字节的第 1–6 位。
+    if (at + 3 < data.length && ((data[at] >> 1) & 0x3f) === 33) {
+      switch (data[at + 3] & 0x1f) {
+        case 1:
+          return HEVC_MAIN_CODEC;
+        case 2:
+          return HEVC_CODEC;
+        default:
+          return null;
+      }
+    }
+    i = at - 1;
+  }
+  return null;
+}
+
+// decoderCodec 返回这一帧应该用的 codec 字符串；不支持的编码，或 H.264 / HEVC 关键帧里找不到 SPS 时为 null。
 export function decoderCodec(mime: string, key: Uint8Array): string | null {
   switch (mime) {
     case "video/h264":
@@ -128,7 +151,7 @@ export function decoderCodec(mime: string, key: Uint8Array): string | null {
     case "video/av1":
       return AV1_CODEC;
     case "video/h265":
-      return HEVC_CODEC;
+      return hevcCodec(key);
     default:
       return null;
   }

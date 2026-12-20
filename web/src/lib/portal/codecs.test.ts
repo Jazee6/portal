@@ -4,6 +4,7 @@ import {
   av1Supported,
   codecLabel,
   hevcHdrSupported,
+  hevcSupported,
   inboundVideoCodec,
   reportedCodecs,
 } from "./codecs";
@@ -42,21 +43,6 @@ describe("av1Supported", () => {
   });
 });
 
-describe("reportedCodecs", () => {
-  it("自动且能硬件解码时上报 AV1 与 HEVC Main10", () => {
-    expect(reportedCodecs("auto", true, false)).toEqual([VideoCodec.AV1]);
-    expect(reportedCodecs("auto", false, false)).toEqual([]);
-    expect(reportedCodecs("auto", true, true)).toEqual([
-      VideoCodec.AV1,
-      VideoCodec.H265_MAIN10,
-    ]);
-    expect(reportedCodecs("auto", false, true)).toEqual([
-      VideoCodec.H265_MAIN10,
-    ]);
-    expect(reportedCodecs("h264", true, true)).toEqual([]);
-  });
-});
-
 const hevcCaps = (
   answer: (
     c: MediaDecodingConfiguration,
@@ -66,6 +52,71 @@ const hevcCaps = (
     decodingInfo: async (c: MediaDecodingConfiguration) =>
       answer(c) as MediaCapabilitiesDecodingInfo,
   }) as unknown as MediaCapabilities;
+describe("reportedCodecs", () => {
+  const all = { av1: true, hevc: true, hevcHdr: true };
+  it("上报能硬件解码的编码，自动时不带偏好", () => {
+    expect(
+      reportedCodecs("auto", { av1: true, hevc: false, hevcHdr: false }),
+    ).toEqual({ codecs: [VideoCodec.AV1], preferred: VideoCodec.UNSPECIFIED });
+    expect(
+      reportedCodecs("auto", { av1: false, hevc: false, hevcHdr: false })
+        .codecs,
+    ).toEqual([]);
+    expect(reportedCodecs("auto", all).codecs).toEqual([
+      VideoCodec.AV1,
+      VideoCodec.H265_MAIN,
+      VideoCodec.H265_MAIN10,
+    ]);
+    expect(
+      reportedCodecs("auto", { av1: false, hevc: false, hevcHdr: true }).codecs,
+    ).toEqual([VideoCodec.H265_MAIN10]);
+  });
+  it("“X 优先”只带偏好，不排除其他编码", () => {
+    expect(reportedCodecs("av1", all)).toEqual({
+      codecs: [VideoCodec.AV1, VideoCodec.H265_MAIN, VideoCodec.H265_MAIN10],
+      preferred: VideoCodec.AV1,
+    });
+    expect(
+      reportedCodecs("hevc", { av1: true, hevc: false, hevcHdr: false }),
+    ).toEqual({ codecs: [VideoCodec.AV1], preferred: VideoCodec.H265_MAIN });
+  });
+  it("仅 H.264 什么都不上报（也就没有 HDR）", () => {
+    expect(reportedCodecs("h264", all)).toEqual({
+      codecs: [],
+      preferred: VideoCodec.UNSPECIFIED,
+    });
+  });
+});
+
+describe("hevcSupported", () => {
+  const yes = { supported: true, powerEfficient: true };
+  it("WebRTC 能收 H265，且能硬件解码 Main 才算，不要求 PQ", async () => {
+    const seen: MediaDecodingConfiguration[] = [];
+    expect(await hevcSupported(hevcCaps((c) => (seen.push(c), yes)))).toBe(
+      true,
+    );
+    expect(seen).toContainEqual(
+      expect.objectContaining({
+        type: "webrtc",
+        video: expect.objectContaining({ contentType: "video/H265" }),
+      }),
+    );
+    const ms = seen.find((c) => c.type === "media-source");
+    expect(ms?.video?.contentType).toContain("hvc1.1.6");
+    expect(ms?.video?.transferFunction).toBeUndefined();
+    expect(
+      await hevcSupported(
+        hevcCaps((c) =>
+          c.type === "media-source"
+            ? { supported: true, powerEfficient: false }
+            : yes,
+        ),
+      ),
+    ).toBe(false);
+    expect(await hevcSupported(undefined)).toBe(false);
+  });
+});
+
 describe("hevcHdrSupported", () => {
   const yes = { supported: true, powerEfficient: true };
   it("WebRTC 能收 H265，且能硬件解码 Main10 PQ 才算", async () => {

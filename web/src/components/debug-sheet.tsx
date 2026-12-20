@@ -226,6 +226,8 @@ export function DebugSheet({
     ["Quality", Quality[snap.quality]],
     ["Codec preference", snap.codecPreference],
     ["AV1 decode", snap.av1],
+    ["HEVC decode", snap.hevcSdr],
+    ["HEVC Main10 decode", snap.hevc],
     [
       "Jitter target",
       info.jitterBufferTarget === null

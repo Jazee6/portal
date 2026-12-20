@@ -448,6 +448,7 @@ export function DesktopView() {
             quality={snap.quality}
             codecPreference={snap.codecPreference}
             av1={snap.av1}
+            hevc={snap.hevcSdr}
             stream={snap.stream}
             receive={snap.receive}
             webcodecs={snap.webcodecs === true && snap.webcodecsHost}
@@ -1939,20 +1940,39 @@ function modeDescription(mode: StreamMode): string {
   }
 }
 
-const CODEC_PREFERENCES: CodecPreference[] = ["auto", "h264"];
+const CODEC_PREFERENCES: CodecPreference[] = ["auto", "av1", "hevc", "h264"];
 
 function codecPreferenceName(p: CodecPreference): string {
-  return p === "auto" ? m.desktop_codec_auto() : m.desktop_codec_h264();
+  switch (p) {
+    case "auto":
+      return m.desktop_codec_auto();
+    case "av1":
+      return m.desktop_codec_av1();
+    case "hevc":
+      return m.desktop_codec_hevc();
+    case "h264":
+      return m.desktop_codec_h264();
+  }
 }
 
 function codecPreferenceDescription(
   p: CodecPreference,
   av1: boolean | null,
+  hevc: boolean | null,
 ): string {
-  if (p === "h264") return m.desktop_codec_h264_description();
-  return av1 === false
-    ? m.desktop_codec_auto_unsupported()
-    : m.desktop_codec_auto_description();
+  switch (p) {
+    case "auto":
+      return av1 === false && hevc === false
+        ? m.desktop_codec_auto_unsupported()
+        : m.desktop_codec_auto_description();
+    case "av1":
+    case "hevc":
+      return (p === "av1" ? av1 : hevc) === false
+        ? m.desktop_codec_prefer_unsupported()
+        : m.desktop_codec_prefer_description();
+    case "h264":
+      return m.desktop_codec_h264_description();
+  }
 }
 
 // 画质与模式：所有人都能看到，只有 Driver 能改；模式的接收侧单项与编码偏好每个 Controller 自己设定。
@@ -1961,6 +1981,7 @@ function QualityControls({
   quality,
   codecPreference,
   av1,
+  hevc,
   stream,
   receive,
   webcodecs,
@@ -1972,6 +1993,7 @@ function QualityControls({
   quality: Quality;
   codecPreference: CodecPreference;
   av1: boolean | null;
+  hevc: boolean | null;
   stream: EncodeSettings | null;
   receive: ReceiveSettings;
   // 接收路径 B 可选（浏览器与 Host 都支持）。
@@ -2097,7 +2119,7 @@ function QualityControls({
                   <div className="flex flex-col">
                     <span>{codecPreferenceName(p)}</span>
                     <span className="text-muted-foreground text-xs">
-                      {codecPreferenceDescription(p, av1)}
+                      {codecPreferenceDescription(p, av1, hevc)}
                     </span>
                   </div>
                 </DropdownMenuRadioItem>

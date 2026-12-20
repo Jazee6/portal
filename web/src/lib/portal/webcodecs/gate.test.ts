@@ -3,6 +3,7 @@ import {
   AV1_CODEC,
   DecodeGate,
   HEVC_CODEC,
+  HEVC_MAIN_CODEC,
   decoderCodec,
   h264Codec,
   RtpClock,
@@ -111,10 +112,47 @@ describe("h264Codec", () => {
 
   it("maps MIME types to codec strings", () => {
     expect(decoderCodec("video/av1", new Uint8Array())).toBe(AV1_CODEC);
-    expect(decoderCodec("video/h265", new Uint8Array())).toBe(HEVC_CODEC);
     expect(decoderCodec("video/vp8", new Uint8Array())).toBeNull();
   });
+
+  it("takes the HEVC profile from the SPS", () => {
+    // VideoToolbox 的 SDR 码流：VPS，再是 SPS（42 01，03，general_profile_idc 1）。
+    const vps = [0, 0, 0, 1, 0x40, 0x01, 0x0c, 0x03, 0xff, 0xff, 0x01, 0x60];
+    expect(
+      decoderCodec("video/h265", new Uint8Array([...vps, ...hevcSPS(0x01)])),
+    ).toBe(HEVC_MAIN_CODEC);
+    // Main10：general_profile_space 0、tier 0、profile 2。
+    expect(decoderCodec("video/h265", new Uint8Array(hevcSPS(0x02)))).toBe(
+      HEVC_CODEC,
+    );
+    // 没有 SPS（非关键帧）或其他 profile（如 4:4:4 的 RExt）。
+    expect(
+      decoderCodec(
+        "video/h265",
+        new Uint8Array([0, 0, 0, 1, 0x26, 0x01, 0xaf]),
+      ),
+    ).toBeNull();
+    expect(
+      decoderCodec("video/h265", new Uint8Array(hevcSPS(0x04))),
+    ).toBeNull();
+  });
 });
+
+// HEVC 的 SPS（42 01，03，general_profile_idc 为 profile）。
+const hevcSPS = (profile: number) => [
+  0,
+  0,
+  0,
+  1,
+  0x42,
+  0x01,
+  0x03,
+  profile,
+  0x60,
+  0,
+  0,
+  3,
+];
 
 describe("RtpClock", () => {
   it("unwraps 32-bit timestamps monotonically", () => {
