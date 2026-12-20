@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"cmp"
+	"slices"
 	"testing"
 	"time"
 )
@@ -722,7 +724,7 @@ func TestRateFrameCapBudgetFilling(t *testing.T) {
 	}
 	first := r.capFrame
 	for range 10 {
-		r.fps = r.frameCap(r.bitRate)
+		r.fps = cmp.Or(r.frameCap(r.bitRate), maxFPS)
 		now = feedFrames(&r, now, time.Second, r.fps, fill(r.bitRate, r.fps))
 	}
 	if r.fps < 30 || r.capFrame > first {
@@ -731,18 +733,18 @@ func TestRateFrameCapBudgetFilling(t *testing.T) {
 	// 估计回升到 1.5 倍（仍低于档位上限）：按触发时的帧大小，帧率要能升回 60。
 	r.bitRate = r.bitRate * 3 / 2
 	now = feedFrames(&r, now, 2*time.Second, r.fps, fill(r.bitRate, r.fps))
-	if c := r.frameCap(r.bitRate); c != maxFPS {
+	if c := cmp.Or(r.frameCap(r.bitRate), maxFPS); c != maxFPS {
 		t.Fatalf("估计回升后 frameCap = %d，期望 %d（capFrame=%d）", c, maxFPS, r.capFrame)
 	}
 	// 在 30 fps 触发、降到 15 fps 后：估计翻倍（2026-12-20 解除限速时 2.8 → 7.3 Mbps）帧率要能升回 30。
 	r = rateState{bitRate: 2_300_000, fps: 30, netLimited: true}
 	now = feedFrames(&r, now, 3*time.Second, 30, fill(r.bitRate, 30)*16/10)
-	r.fps = r.frameCap(r.bitRate)
+	r.fps = cmp.Or(r.frameCap(r.bitRate), maxFPS)
 	for _, rate := range []int{2_300_000, 2_800_000, 3_500_000, 4_200_000, 5_000_000, 6_000_000} {
 		r.bitRate = rate
 		now = feedFrames(&r, now, 2*time.Second, r.fps, fill(rate, r.fps))
 	}
-	if c := r.frameCap(r.bitRate); c < 30 {
+	if c := cmp.Or(r.frameCap(r.bitRate), maxFPS); c < 30 {
 		t.Fatalf("在 30 fps 触发后估计翻倍，frameCap = %d，期望不低于 30（capFrame=%d）", c, r.capFrame)
 	}
 	// 真机（2026-12-20 解除限速）：在 30 fps 触发，降到 15 fps；估计回升后回到 30 fps 又按预算超出约 1.3 倍。
@@ -753,21 +755,22 @@ func TestRateFrameCapBudgetFilling(t *testing.T) {
 	r.fps = sizeMinFPS
 	for _, rate := range []int{2_000_000, 3_000_000, 3_700_000, 4_200_000, 4_800_000, 5_600_000, 6_400_000} {
 		r.bitRate = rate
-		r.fps = r.frameCap(rate)
+		r.fps = cmp.Or(r.frameCap(rate), maxFPS)
 		now = feedFrames(&r, now, 3*time.Second, r.fps, fill(rate, r.fps))
 	}
 	// 这个编码器在 60 fps 也超出 1.37 倍，那时量到的帧把上限定在 30；不能回到 15。
-	if r.fps = r.frameCap(r.bitRate); first == 0 || r.fps < 30 {
+	if r.fps = cmp.Or(r.frameCap(r.bitRate), maxFPS); first == 0 || r.fps < 30 {
 		t.Fatalf("回到 30 fps 后又被压住：fps=%d capFrame=%d（触发时 %d）", r.fps, r.capFrame, first)
 	}
-	// 限到 sizeMinFPS 后仍按预算超出 1.3 倍、估计不涨：这是编码器的余量，不是帧大小，不应降到 keepMinFPS。
+	// 60 fps 卡在最小帧（超出 2.74 倍）、限到 sizeMinFPS 后按预算超出 1.37 倍、估计不涨：capFrame 不被 15 fps 的帧抬高，
+	// 码率不变时仍是 15 fps（deep 会置上，码率再降时才到 keepMinFPS，和 #440 里 0.8 Mbps 降到 5 fps 一样）。
 	r = rateState{bitRate: 3_000_000, fps: maxFPS, netLimited: true, lastEst: 3_300_000}
 	now = feedFrames(&r, now, 3*time.Second, maxFPS, fill(r.bitRate, maxFPS)*2)
 	r.fps = sizeMinFPS
 	for range 6 {
 		now = feedFrames(&r, now, time.Second, sizeMinFPS, fill(r.bitRate, sizeMinFPS))
 	}
-	if c := r.frameCap(r.bitRate); c < sizeMinFPS {
+	if c := cmp.Or(r.frameCap(r.bitRate), maxFPS); c < sizeMinFPS {
 		t.Fatalf("frameCap = %d，期望不低于 %d（capFrame=%d deep=%v）", c, sizeMinFPS, r.capFrame, r.deep)
 	}
 }
@@ -784,11 +787,11 @@ func TestRateFrameCapRecoversFrom15(t *testing.T) {
 	best := 0
 	for rate := 1_500_000; rate <= 7_500_000; rate += 500_000 {
 		r.bitRate = rate
-		r.fps = r.frameCap(rate)
+		r.fps = cmp.Or(r.frameCap(rate), maxFPS)
 		best = max(best, r.fps)
 		now = feedFrames(&r, now, 3*time.Second, r.fps, fill(rate, r.fps))
 	}
-	if r.fps = r.frameCap(r.bitRate); r.fps < 30 {
+	if r.fps = cmp.Or(r.frameCap(r.bitRate), maxFPS); r.fps < 30 {
 		t.Fatalf("估计回升到 7.5 Mbps 后 fps=%d（期间最高 %d），capFrame=%d", r.fps, best, r.capFrame)
 	}
 }
@@ -797,15 +800,77 @@ func TestRateFrameCapRecoversFrom15(t *testing.T) {
 func TestRateFrameCapAfterRelax(t *testing.T) {
 	r := rateState{bitRate: 2_000_000, fps: maxFPS, netLimited: true}
 	now := feedFrames(&r, time.Unix(1000, 0), 3*time.Second, maxFPS, 20_000)
-	r.fps = r.frameCap(r.bitRate)
+	r.fps = cmp.Or(r.frameCap(r.bitRate), maxFPS)
 	now = feedFrames(&r, now, 3*time.Second, r.fps, 1_000)
-	r.fps = r.frameCap(r.bitRate)
+	r.fps = cmp.Or(r.frameCap(r.bitRate), maxFPS)
 	if r.fps != maxFPS {
 		t.Fatalf("画面变轻后应放宽到 %d：fps=%d capFrame=%d", maxFPS, r.fps, r.capFrame)
 	}
 	feedFrames(&r, now, 3*time.Second, maxFPS, 20_000)
-	if c := r.frameCap(r.bitRate); c > sizeMinFPS {
+	if c := cmp.Or(r.frameCap(r.bitRate), maxFPS); c > sizeMinFPS {
 		t.Fatalf("又放动画（每帧 20 KB、60 fps 约 9.6 Mbps）后 frameCap = %d，capFrame=%d", c, r.capFrame)
+	}
+}
+
+// replayCap 按每秒的码率 rates 回放 2560×1440 清晰档的帧率（frameRate 与 frameCap 中较小的，不带滞回），
+// 编码器第 i 秒的每帧大小由 frame(i, 码率, 帧率) 给出。返回每秒用的帧率。
+func replayCap(r *rateState, now time.Time, rates []int, frame func(i, rate, fps int) int) []int {
+	var fps []int
+	for i, rate := range rates {
+		r.bitRate = rate
+		r.fps = frameRate(rate, maxFPS, 2560, 1440, false)
+		if c := r.frameCap(rate); c > 0 {
+			r.fps = min(r.fps, c)
+		}
+		fps = append(fps, r.fps)
+		now = feedFrames(r, now, time.Second, r.fps, frame(i, rate, r.fps))
+	}
+	return fps
+}
+
+// 回放 2026-12-20 局域网恢复（AMD HEVC、全屏动画，估计塌到 6.7 Mbps 后回升，始终低于清晰档上限 8 Mbps）：
+// 每帧用满预算再超出约 1.3 倍，60、30、15 fps 都一样，降帧率没有用，不能停在 15 fps。
+func TestRateFrameCapReplayLAN(t *testing.T) {
+	rates := []int{6000000, 6100000, 6100000, 6200000, 6200000, 6300000, 6300000, 6400000, 6400000, 6400000, 6500000, 6500000, 6500000, 6500000, 6600000, 6600000, 6600000, 6700000, 6800000, 6800000, 6800000, 6900000, 6900000, 6900000, 7100000, 7100000, 7100000, 7200000, 7200000, 7300000, 7400000, 7400000, 7600000, 7800000}
+	// 每秒实测的变化帧码率 / 码率（%）。
+	over := []int{133, 159, 115, 121, 119, 137, 137, 128, 122, 120, 108, 126, 118, 106, 127, 132, 118, 142, 115, 131, 116, 123, 129, 114, 124, 141, 113, 140, 106, 103, 126, 128, 113, 132}
+	r := rateState{bitRate: rates[0], fps: maxFPS, netLimited: true}
+	fps := replayCap(&r, time.Unix(1000, 0), rates, func(i, rate, fps int) int { return rate * over[i] / 100 / 8 / fps })
+	low := 0
+	for _, f := range fps {
+		if f < 30 {
+			low++
+		}
+	}
+	if low > 6 {
+		t.Fatalf("%d 秒低于 30 fps：%v", low, fps)
+	}
+	t.Logf("%v", fps)
+}
+
+// 2026-12-20 限速 3 Mbps（同一台机器、同样的动画）：0.3 Mbps 时 HEVC 出接近跳过帧的小帧，capFrame 在 15 fps 放宽到
+// 2765；估计回升后回到 30 fps，每帧被约 9 KB 的最小大小卡住，每个窗口超出 1.4–1.9 倍（7c46e48 要 2 倍才重设，
+// 在 30 fps 停了约 50 秒，卡顿 17 次 / 8.8 秒）。帧率比放宽时高，要按这时的帧重设，几秒内降回 15 fps；
+// 15 fps 时每帧用满预算、不超标，不该进 deep。
+func TestRateFrameCapThrottleMinSize(t *testing.T) {
+	const rate = 1_200_000
+	r := rateState{bitRate: rate, fps: sizeMinFPS, netLimited: true, lastEst: rate * 10 / 9, capFrame: 20_000}
+	now := feedFrames(&r, time.Unix(1000, 0), 2*time.Second, sizeMinFPS, 2765)
+	if r.capFrame != 2765 {
+		t.Fatalf("放宽后 capFrame=%d，期望 2765", r.capFrame)
+	}
+	var fps []int
+	for _, over := range []int{150, 170, 140, 190, 160, 180, 150, 170, 140, 190} {
+		r.fps = min(frameRate(rate, maxFPS, 2560, 1440, false), cmp.Or(r.frameCap(rate), maxFPS))
+		fps = append(fps, r.fps)
+		least := rate * over / 100 / 8 / 30
+		now = feedFrames(&r, now, time.Second, r.fps, max(least, rate/8/r.fps))
+	}
+	if n := slices.Index(fps, sizeMinFPS); n < 0 || n > 4 {
+		t.Fatalf("没有几秒内降回 15 fps：%v（capFrame=%d）", fps, r.capFrame)
+	}
+	if r.deep || fps[len(fps)-1] != sizeMinFPS {
+		t.Fatalf("应停在 15 fps、不进 deep：%v deep=%v", fps, r.deep)
 	}
 }
 
