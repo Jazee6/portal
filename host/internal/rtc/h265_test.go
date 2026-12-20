@@ -24,7 +24,7 @@ var chromeH265 = webrtc.RTPCodecParameters{RTPCodecCapability: webrtc.RTPCodecCa
 	MimeType: webrtc.MimeTypeH265, ClockRate: 90000, SDPFmtpLine: "level-id=180;profile-id=2;tier-flag=0;tx-mode=SRST",
 }, PayloadType: 49}
 
-// chromeH265Main 是 Chrome 159 的 HEVC Main 接收能力。
+// chromeH265Main 是 HEVC Main 的接收能力：照 chromeH265 改 profile-id 构造（RFC 7798），没有从真实浏览器取得。
 var chromeH265Main = webrtc.RTPCodecParameters{RTPCodecCapability: webrtc.RTPCodecCapability{
 	MimeType: webrtc.MimeTypeH265, ClockRate: 90000, SDPFmtpLine: "level-id=180;profile-id=1;tier-flag=0;tx-mode=SRST",
 }, PayloadType: 48}
