@@ -31,6 +31,8 @@ var (
 	probeAfter = 10 * time.Second
 	// probeRecheck：还在发送（如静止补清）时，过这么久再查一次是否静止了（静止时没有新的估计回调）。
 	probeRecheck = 2 * time.Second
+	// probeStep：probing 中画面在动、估计在涨时，每隔这么久把码率翻一倍，直到档位上限（见 rateState.probe）。
+	probeStep = time.Second
 	// probeStall：probing 中画面在动，估计这么久没涨、又不到实际发送的一半，就不再等估计下跌（见 rateState.probeStuck）。
 	probeStall = 3 * time.Second
 	// fpsUpAfter：帧率要升一档时，码率持续高出门槛 fpsUpMargin 这么久才升（降时立即按门槛）。
@@ -155,6 +157,9 @@ type rateState struct {
 	probing bool
 	// probeRise 是 probing 开始或其间估计上一次上涨的时间（见 probeStuck）。
 	probeRise time.Time
+	// probeStepAt、probeStepEst：上一次定 probing 码率的时间与当时的估计（见 probe）。
+	probeStepAt  time.Time
+	probeStepEst int
 	// probeTimer：已安排到时再检查 probe。
 	probeTimer bool
 	// fpsUpSince 是可以升帧率的条件开始成立的时间（见 pickFPS）；fpsTimer：已安排到时再检查。
@@ -425,7 +430,17 @@ func (r *rateState) pickFPS(now time.Time, rate int, f func(int) int) (int, time
 // 估计贴在下限时要靠这次检查让 follow 放弃 probing（见 probeStuck）。
 func (r *rateState) probe(now time.Time) time.Duration {
 	if r.probing {
-		return probeRecheck
+		// 画面在动、编码器按目标在发、估计比上一步涨了（GCC 认为还有余量）：翻倍。估计不涨时不翻，
+		// 免得 GCC 还没来得及反应就从 3 Mbps 翻到 6 Mbps；卡住时由 probeStuck 退出。
+		switch {
+		case !r.moving(now):
+			// 静止时的估计变化不算：只看动起来之后估计涨没涨。
+			r.probeStepEst = r.lastEst
+		case r.target < MaxBitRate && now.Sub(r.probeStepAt) >= probeStep &&
+			r.sent(now, 0)*2 >= min(r.target, max(r.bitRate, 1)) && r.lastEst > r.probeStepEst:
+			r.target, r.probeStepAt, r.probeStepEst = min(r.target*2, MaxBitRate), now, r.lastEst
+		}
+		return min(probeRecheck, probeStep)
 	}
 	if r.target <= 0 || r.bitRate <= 0 || r.dropAt.IsZero() || r.target >= MaxBitRate {
 		return 0
@@ -441,6 +456,14 @@ func (r *rateState) probe(now time.Time) time.Duration {
 	if wait := probeAfter - now.Sub(quiet); wait > 0 {
 		return wait
 	}
-	r.target, r.probing, r.probeRise = MaxBitRate, true, now
-	return probeRecheck
+	// 从当前估计的 2 倍起步，画面动起来后逐级翻倍（见上）：GCC 在静止时保持着动之前量到的估计（app-limited，见
+	// host/third_party/README.md），直接放回档位上限会在弱网上一动就灌满链路（3 Mbps 限速下每次头 8 秒丢 2500–5700 包，
+	// 2026-12-20 实测）。还没有估计时照旧放回上限。
+	start := MaxBitRate
+	if r.lastEst > 0 {
+		start = min(max(2*r.lastEst, minBitRate), MaxBitRate)
+	}
+	r.target, r.probing, r.probeRise = start, true, now
+	r.probeStepAt, r.probeStepEst = now, r.lastEst
+	return min(probeRecheck, probeStep)
 }
