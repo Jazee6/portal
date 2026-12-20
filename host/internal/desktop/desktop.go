@@ -147,12 +147,6 @@ type Writer interface {
 	WriteFrame(mime string, s media.Sample) error
 }
 
-// RateWriter 由想知道编码码率的 Writer 实现（rtc.VideoTrack 用它给 pacing 定下限）。画面静止、实际发送不到码率一半时给 0。
-// Hub 每次重算码率时持锁调用，实现不能回调 Hub，也不能阻塞。
-type RateWriter interface {
-	SetSendRate(bps int)
-}
-
 const (
 	// keyframeGap 是两次关键帧请求之间的最短间隔，多个观看者同时请求时合并。
 	keyframeGap = 250 * time.Millisecond
@@ -917,19 +911,6 @@ func (h *Hub) retarget(id string, st *stream) {
 	if st.s != nil && (st.rate.fresh || rate != st.rate.bitRate || fps != st.rate.fps) {
 		st.rate.bitRate, st.rate.fps, st.rate.fresh = rate, fps, false
 		st.s.SetRate(rate, fps)
-	}
-	// 告诉观看者编码码率，给 pacing 做下限；只在真的按这个码率在发时（见 rateState.active，与 follow 的“静止”判断相反）。
-	// 画面静止时 GCC 的估计可能塌到实际发送量附近，Host 不跟着降，一动起来就按编码码率发，pacing 若仍按塌掉的估计算，
-	// 包会排到 pacerMaxDelay。静止时给 0：带宽真的不够时（弱网刚连上、码率还在档位上限），关键帧仍按估计摊开。
-	// 每次都告诉（新加入的观看者也要拿到）：SetSendRate 只是记下一个数。
-	floor := 0
-	if st.rate.active(now) {
-		floor = rate
-	}
-	for w := range st.viewers {
-		if rw, ok := w.(RateWriter); ok {
-			rw.SetSendRate(floor)
-		}
 	}
 }
 
