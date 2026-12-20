@@ -15,7 +15,7 @@ import (
 // 发送端按估计调整码率，模拟 desktop.Hub 的做法。
 func TestBandwidthEstimate(t *testing.T) {
 	if testing.Short() {
-		t.Skip("需要约 30 秒")
+		t.Skip("需要约 30 秒（CI 上最多约 60 秒）")
 	}
 	wan, err := vnet.NewRouter(&vnet.RouterConfig{CIDR: "1.2.3.0/24", LoggerFactory: logging.NewDefaultLoggerFactory()})
 	if err != nil {
@@ -128,5 +128,7 @@ func TestBandwidthEstimate(t *testing.T) {
 		t.Fatalf("估计掉得太低：%.2f Mbps", float64(e)/1e6)
 	}
 	tbf.SetRate(20_000_000)
-	waitFor("解除限速后估计回升", 20*time.Second, func(e int) bool { return e > 4_000_000 })
+	// 回升到链路速率的 1.5 倍以上（限速时估计在 2 Mbps 附近）。本地约 8 秒到 4 Mbps；CI 的机器慢时 GCC 常走加性增长，
+	// 20 秒只到 2.8–3.1 Mbps（2026-12-20 两次失败），所以门槛取 3 Mbps、最多等 40 秒。
+	waitFor("解除限速后估计回升", 40*time.Second, func(e int) bool { return e > 3_000_000 })
 }
