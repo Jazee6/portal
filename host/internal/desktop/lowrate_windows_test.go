@@ -131,6 +131,35 @@ func (o *lowRateOut) run(e *mfEncoder, frames [][]byte, d time.Duration, target 
 		float64(target)/1e6, got/1e6, got/float64(target), float64(o.filler-f0)*8/sec/1e6, o.frames-fr0, o.max/1024)
 }
 
+// TestWinRateBack 查降帧率（AMD 放大平均码率、默认缓冲时固定缓冲）之后回到 60 fps 时，实际码率是否回到刚打开时的水平。
+// 2026-12-20 AMD RX 6650 XT：HEVC 刚打开（还没固定缓冲）60 fps 就超出 1.5 倍（每帧最小约 24 KB），回到 60 fps 后 1.6 倍；
+// H.264 0.6 → 0.9 倍；默认缓冲读回为 0，没有可以恢复的默认值。所以回到名义帧率后不恢复缓冲。只记录，不判失败：
+//
+//	set PORTAL_DIAG_LOWRATE=1 && desktop.test.exe -test.v -test.run TestWinRateBack
+func TestWinRateBack(t *testing.T) {
+	skipLowRate(t)
+	defer comThread()()
+	if err := loadMF(); err != nil {
+		t.Fatalf("Media Foundation: %v", err)
+	}
+	const w, h = 2560, 1440
+	box := boxFrames(softFrames(w, h, 12)[0], w, h, 30)
+	for _, codec := range []Codec{CodecHEVC, CodecH264} {
+		out := &lowRateOut{codec: codec}
+		e, err := newEncoder(codec, w, h, rateConfig{bitRate: 8_000_000, fps: 60, buffer: BufferDefault}, encoderPrefer, out.add, nil, 0)
+		if err != nil {
+			t.Fatalf("newEncoder %s: %v", codec, err)
+		}
+		lines := []string{"打开后 60 fps：" + out.runAt(e, box, 3*time.Second, 8_000_000, 60)}
+		e.SetRate(6_000_000, 15)
+		lines = append(lines, "降到 15 fps：  "+out.runAt(e, box, 3*time.Second, 6_000_000, 15))
+		e.SetRate(8_000_000, 60)
+		lines = append(lines, "回到 60 fps：  "+out.runAt(e, box, 3*time.Second, 8_000_000, 60))
+		e.Close()
+		t.Logf("%s / %s / 默认缓冲（打开时 %d）/ pinned=%v：\n    %s", codec, e.info.Name, e.defaultBuffer, e.bufferPinned, strings.Join(lines, "\n    "))
+	}
+}
+
 // TestWinRateUp 查码流中途上调码率是否生效：按生产配置以清晰档上限打开（60 fps），像限速时那样降到 300 kbps、15 fps，
 // 再逐级 SetRate 升回，与直接以该码率打开、按 15 fps 送帧比较。2026-12-20 限速 3 Mbps 时 AMD HEVC 码率从 0.3 升到 1.4 Mbps，
 // 输出一直约 0.35 Mbps。只记录，不判失败：

@@ -46,6 +46,7 @@ var (
 // 卡顿从 126 秒降到 32 秒，估计回到约 2.8 Mbps（同日实测）。
 const (
 	overPercent     = 130
+	raisePercent    = 200
 	overWindows     = 2
 	sizeMinFPS      = 15
 	deepRisePercent = 10
@@ -117,7 +118,9 @@ type rateState struct {
 	changeBytes, changeFrames int
 	lastChange                time.Time
 	// over 是变化帧码率连续超标的窗口数；capFrame 是触发时这些帧的平均大小（字节），非 0 时按它限帧率（见 frameCap）。
+	// prevRate 是上一个统计窗口结束时的码率。
 	over, capFrame int
+	prevRate       int
 	// capTimer：已安排到时检查是否清掉 capFrame。
 	capTimer bool
 	// lastEst 是最近一次的带宽估计（不经 probing 的峰值处理）。在 sizeMinFPS 仍超标时，floorEst 是开始超标时的估计、
@@ -159,12 +162,15 @@ func (r *rateState) sent(now time.Time, n int) int {
 		r.sentRate = int(float64(r.sentBytes*8) / d.Seconds())
 		change := int(float64(r.changeBytes*8) / d.Seconds())
 		r.changeRate = change
+		// 码率刚下调的窗口里编码器还按旧码率出帧（缓冲约 0.5 秒），按两个窗口里较高的码率比。
+		limit := max(r.bitRate, r.prevRate)
+		r.prevRate = r.bitRate
 		switch {
 		case !r.netLimited:
 			// 估计回到档位上限以上（带宽恢复了）：清掉，下次超标重新检测。capExpired 靠不住：
 			// 任务栏上的网速监视每 110 ms 重画一次，也算画面变化帧，画面看着静止也不会清。
 			r.capFrame, r.over, r.floorEst, r.floorOver, r.deep = 0, 0, 0, 0, false
-		case r.bitRate <= 0 || r.changeFrames == 0 || change*100 <= r.bitRate*overPercent:
+		case r.bitRate <= 0 || r.changeFrames == 0 || change*100 <= limit*overPercent:
 			r.over, r.floorEst, r.floorOver = 0, 0, 0
 			// 不超标且帧变小了（画面变轻，比如从动画换成打字）：按新的帧大小放宽上限。
 			if avg := r.changeBytes / max(r.changeFrames, 1); r.changeFrames > 0 && avg < r.capFrame {
@@ -179,18 +185,31 @@ func (r *rateState) sent(now time.Time, n int) int {
 			if r.floorOver++; r.floorOver > overWindows {
 				r.deep = true
 			}
-			r.capFrame = r.changeBytes / r.changeFrames
+			r.raiseCap(change, limit, r.changeBytes/r.changeFrames)
 		default:
 			if r.over++; r.over >= overWindows {
 				// 编码器压不到码率（AMD 每帧有压不下去的最小大小，见 roadmap 实验 §5）：按这时的帧大小限帧率。
-				// 限过之后仍超标（帧率降了每帧变大，或画面更复杂），按新的帧大小再降。
-				r.capFrame, r.over = r.changeBytes/r.changeFrames, 0
+				// 限过之后仍超标（画面更复杂），按新的帧大小再降。
+				r.raiseCap(change, limit, r.changeBytes/r.changeFrames)
+				r.over = 0
 			}
 		}
 		r.sentBytes, r.sentSince = 0, now
 		r.changeBytes, r.changeFrames = 0, 0
 	}
 	return r.sentRate
+}
+
+// raiseCap 在超标的窗口里（变化帧码率 change、对比的码率 limit、平均帧大小 avg）更新 capFrame：还没限时直接用 avg；
+// 已经限过时只在超出 raisePercent% 以上才用。降帧率时放大平均码率的编码器（AMD，见 mfEncoder.meanBitRate）每帧会用满
+// rate / fps、还常超出 1.3–1.6 倍，帧大小跟着码率涨，用它重设 capFrame，帧率按它算就永远升不回来（2026-12-20 局域网
+// 实测：估计塌到 6.7 Mbps 后 capFrame 从 20 KB 涨到 87 KB，在 15 fps 停到估计超过档位上限）。按帧率区分也不行：
+// 同一帧率、更高帧率（低于名义帧率时 AMD 照样放大）下量到的都是用满预算的帧。每帧有最小大小的编码器超出的是好几倍
+// （2026-12-19：15 fps × 50 KB 约 6 Mbps，码率 1–2 Mbps），照样能重设；1.3–1.6 倍由 GCC 降估计来消化。
+func (r *rateState) raiseCap(change, limit, avg int) {
+	if r.capFrame == 0 || change*100 >= limit*raisePercent {
+		r.capFrame = avg
+	}
 }
 
 // moving 报告画面是否在动：最近一个统计窗口里画面变化帧的码率不低于 movingRate。
