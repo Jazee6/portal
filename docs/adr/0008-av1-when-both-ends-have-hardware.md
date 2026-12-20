@@ -1,3 +1,7 @@
+---
+status: 部分被 ADR-0012 修订（SDR 加入 HEVC，顺序可由 Driver 调整）
+---
+
 # 两端都是硬件编解码时自动用 AV1，H.264 保底
 
 Desktop 画面以 H.264 为保底编码。只有同时满足以下条件时，某个显示器的码流才用 AV1，否则整路用 H.264：Host 有硬件 AV1 编码器；观看这个显示器的每个 Controller 都能硬件解码 AV1，而且没有选“仅 H.264”。只用硬件编码器，不做软件 AV1。所以 macOS 永远发 H.264，因为没有任何 Apple 芯片能编码 AV1（截至 M5，VideoToolbox 只能解码 AV1）。M3 只做 Windows 的 Media Foundation AV1 MFT。这样做是为了技术储备：硬件 AV1 比硬件 H.264 在屏幕内容上省多少码率，目前没有实测数据，所以先在条件最好的组合上启用，并做测量。
