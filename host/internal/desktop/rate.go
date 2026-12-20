@@ -51,9 +51,11 @@ const (
 	deepRisePercent = 10
 )
 
-// movingPercent：最近一个统计窗口里画面变化帧的码率不低于编码码率的这么多（百分比），就算画面在动（见 rateState.moving）。
-// 任务栏网速监视每 110 ms 重画一次也算变化帧，但每帧只有几百字节，远不到这个比例。
-const movingPercent = 25
+// movingRate：最近一个统计窗口里画面变化帧的码率不低于这么多（bps），就算画面在动（见 rateState.moving）。
+// 用固定值而不是编码码率的比例：码率上调后编码器的输出常常不跟着涨（AMD 每帧有最小大小，15 fps 下动画一直约
+// 0.35 Mbps），按比例算会在码率涨上去之后又被当成静止（2026-12-20 实测）。任务栏网速监视每 110 ms 重画一次
+// 也算变化帧，但只有约 36 kbps。
+const movingRate = 100_000
 
 // fpsUpMargin 是升帧率时码率要高出门槛的比例（百分比）。
 const fpsUpMargin = 15
@@ -126,9 +128,10 @@ type rateState struct {
 	// 码率是档位上限时超出只是比档位多发，带宽够（局域网清晰档的动画 8 Mbps 实发约 15 Mbps，估计 31 Mbps）。
 	netLimited bool
 
-	// est 是上一次的估计；dropAt 是上次因拥塞降码率的时间。
-	est    int
-	dropAt time.Time
+	// est 是上一次的估计；dropAt 是上次因拥塞降码率的时间；activeAt 是最近一次在发送（见 active）的时间。
+	est      int
+	dropAt   time.Time
+	activeAt time.Time
 	// probing：静止后已假定带宽恢复、码率放回上限（见 probe），这时只在 GCC 降估计时才往下降。
 	probing bool
 	// probeTimer：已安排到时再检查 probe。
@@ -190,17 +193,22 @@ func (r *rateState) sent(now time.Time, n int) int {
 	return r.sentRate
 }
 
-// moving 报告画面是否在动：最近一个统计窗口里画面变化帧的码率不低于编码码率的 movingPercent%。
+// moving 报告画面是否在动：最近一个统计窗口里画面变化帧的码率不低于 movingRate。
 // 不能只看实际发送：码率压到 1 Mbps 以下时编码器常常只出一半（3 Mbps 限速下 AMD HEVC 0.7 Mbps 只发 0.3–0.43 Mbps），
 // 画面一直在动也会被当成静止（2026-12-20 实测）。
 func (r *rateState) moving(now time.Time) bool {
 	r.sent(now, 0)
-	return r.bitRate > 0 && r.changeRate*100 >= r.bitRate*movingPercent
+	return r.changeRate >= movingRate
 }
 
 // active 报告是否真的在按编码码率发送：实际发送不低于码率一半（包括静止补清），或画面在动（见 moving）。
+// 是的话记下时间，probe 要静止持续 probeAfter 才放回上限。
 func (r *rateState) active(now time.Time) bool {
-	return r.bitRate > 0 && (r.sent(now, 0) >= r.bitRate/2 || r.moving(now))
+	if r.bitRate <= 0 || (r.sent(now, 0) < r.bitRate/2 && !r.moving(now)) {
+		return false
+	}
+	r.activeAt = now
+	return true
 }
 
 // frame 记入一个画面变化帧的 n 字节（在 sent 之前调用）。关键帧、辅助帧与补清帧不算：它们大，但不随帧率出。
@@ -318,7 +326,8 @@ func (r *rateState) pickFPS(now time.Time, rate int, f func(int) int) (int, time
 }
 
 // probe 处理拥塞过后画面一直静止的情况：没有流量，GCC 测不出带宽已经恢复（估计最多涨到实际发送的 1.5 倍），
-// 码率和自动档的分辨率会一直停在低位。上次降码率之后静止超过 probeAfter，就假定带宽已经恢复，把码率放回档位上限；
+// 码率和自动档的分辨率会一直停在低位。上次降码率之后、且连续静止超过 probeAfter，就假定带宽已经恢复，把码率放回档位上限；
+// 只看最近一个统计窗口不够：卡顿时会有一两秒几乎发不出东西，这时放回上限只会把链路灌满（2026-12-20 实测）。
 // 带宽其实不够时，一动起来 GCC 就会降估计，再跟着降（自动档来回切换时，升回的等待时间会加倍）。
 // 返回还要等多久再检查，0 表示不用再查。
 func (r *rateState) probe(now time.Time) time.Duration {
@@ -329,7 +338,11 @@ func (r *rateState) probe(now time.Time) time.Duration {
 		// 还在发送：画面在动时估计会继续回调；但静止补清的流量停下之后不会再有回调，所以到时再查一次。
 		return probeRecheck
 	}
-	if wait := probeAfter - now.Sub(r.dropAt); wait > 0 {
+	quiet := r.dropAt
+	if r.activeAt.After(quiet) {
+		quiet = r.activeAt
+	}
+	if wait := probeAfter - now.Sub(quiet); wait > 0 {
 		return wait
 	}
 	r.target, r.probing = MaxBitRate, true

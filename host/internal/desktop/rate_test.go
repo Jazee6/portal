@@ -510,6 +510,7 @@ func TestRateFirstEstimateBeforeOpen(t *testing.T) {
 
 // 限速后画面一直在动，编码器却只出码率的一半（3 Mbps 限速下 AMD HEVC 0.7 Mbps 只发 0.3–0.43 Mbps，2026-12-20 实测）：
 // 不能当成静止去 probe（一下子按 8 Mbps 灌满链路），码率要能跟着估计往上涨。
+// 码率上调后编码器的输出也不跟着涨（每帧有最小大小，15 fps 下一直约 0.35 Mbps），不能因为输出相对码率变小就当成静止。
 func TestRateUndershootIsMoving(t *testing.T) {
 	now := time.Now()
 	r := rateState{target: 703_624, bitRate: 703_624, est: 781_804, dropAt: now.Add(-time.Minute), sentRate: 330_000, changeRate: 320_000, sentSince: now}
@@ -520,14 +521,17 @@ func TestRateUndershootIsMoving(t *testing.T) {
 		t.Fatal("编码器出码不足、画面在动时不算在发送")
 	}
 	est := 781_804
-	for range 10 {
+	for range 20 {
+		now = now.Add(500 * time.Millisecond)
+		r.sentSince = now // 统计窗口还没结束：实际发送一直是上面的值
 		est = est * 110 / 100
 		r.follow(now, est, 8_000_000)
-		// 码率升上去之后编码器仍只出一半左右。
 		r.bitRate = r.target
-		r.sentRate, r.changeRate = r.bitRate*47/100, r.bitRate*45/100
+		if r.probe(now); r.probing {
+			t.Fatalf("码率涨到 %d、输出仍为 %d 时 probe 了", r.bitRate, r.changeRate)
+		}
 	}
-	if want := int(float64(est) * rateHeadroom); r.target != want {
+	if want := min(int(float64(est)*rateHeadroom), MaxBitRate); r.target != want {
 		t.Fatalf("估计涨到 %d 时码率 %d，期望跟到 %d", est, r.target, want)
 	}
 	// 估计回落（真的拥塞）时跟着降，不当成静止时的抖动。
@@ -552,6 +556,25 @@ func TestRateTinyChangesStillIdle(t *testing.T) {
 	r.follow(now, 4_000_000, 8_000_000)
 	if r.target != 703_624 {
 		t.Fatalf("静止时估计上涨，码率被放到 %d", r.target)
+	}
+}
+
+// 一直在动，中间有一个窗口几乎没发东西（卡顿）：要连续静止 probeAfter 才 probe，不能一个空窗口就放回上限。
+func TestRateProbeNeedsSustainedIdle(t *testing.T) {
+	now := time.Now()
+	r := rateState{target: 300_000, bitRate: 300_000, est: 300_000, dropAt: now.Add(-time.Minute), sentRate: 330_000, changeRate: 330_000, sentSince: now}
+	if wait := r.probe(now); r.probing || wait != probeRecheck {
+		t.Fatalf("在动时 probing=%v wait=%v", r.probing, wait)
+	}
+	now = now.Add(time.Second)
+	r.sentRate, r.changeRate, r.sentSince = 5_000, 5_000, now
+	if wait := r.probe(now); r.probing || wait != probeAfter-time.Second {
+		t.Fatalf("刚静止 1 秒：probing=%v wait=%v，期望等 %v", r.probing, wait, probeAfter-time.Second)
+	}
+	now = now.Add(probeAfter)
+	r.sentSince = now
+	if r.probe(now); !r.probing {
+		t.Fatal("连续静止 probeAfter 之后没有 probe")
 	}
 }
 
