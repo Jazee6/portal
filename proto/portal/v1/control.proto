@@ -318,13 +318,18 @@ enum VideoCodec {
   VIDEO_CODEC_AV1 = 2;
   // HEVC Main10（BT.2020 PQ），只用于 HDR（见 ADR-0010）。
   VIDEO_CODEC_H265_MAIN10 = 3;
+  // HEVC Main（8 bit 4:2:0），SDR（见 ADR-0012）。
+  VIDEO_CODEC_H265_MAIN = 4;
 }
 
 // 上报本 Controller 除 H.264 之外还愿意接收的编码（View 与 Full 均可）。每次 P2P 连通后在 WatchDisplay 之前发送一次，
-// 偏好变化时再发送。没有发送过（如旧版网页）按只接收 H.264 处理。AV1 只在能硬件解码、且没有选“仅 H.264”时列出；
-// H265_MAIN10 只在能硬件解码 HEVC Main10 PQ、且没有选“仅 H.264”时列出。
+// 偏好变化时再发送。没有发送过（如旧版网页）按只接收 H.264 处理。选了“仅 H.264”时什么都不列；否则 AV1、H265_MAIN
+// 在能硬件解码时列出，H265_MAIN10 在能硬件解码 HEVC Main10 PQ、且屏幕能显示 HDR 时列出。
 message SetVideoCodecs {
   repeated VideoCodec codecs = 1;
+  // 偏好（“AV1 优先”“HEVC 优先”）：VIDEO_CODEC_AV1 或 VIDEO_CODEC_H265_MAIN，未指定表示自动（AV1、HEVC、H.264）。
+  // 只有 Driver 的偏好决定它正在观看的显示器的顺序，其他 Controller 的不起作用（见 ADR-0012）。旧版 Host 忽略。
+  VideoCodec preferred = 2;
 }
 
 // ===== 延迟测量 =====

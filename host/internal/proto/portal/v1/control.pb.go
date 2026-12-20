@@ -362,6 +362,8 @@ const (
 	VideoCodec_VIDEO_CODEC_AV1         VideoCodec = 2
 	// HEVC Main10（BT.2020 PQ），只用于 HDR（见 ADR-0010）。
 	VideoCodec_VIDEO_CODEC_H265_MAIN10 VideoCodec = 3
+	// HEVC Main（8 bit 4:2:0），SDR（见 ADR-0012）。
+	VideoCodec_VIDEO_CODEC_H265_MAIN VideoCodec = 4
 )
 
 // Enum value maps for VideoCodec.
@@ -371,12 +373,14 @@ var (
 		1: "VIDEO_CODEC_H264",
 		2: "VIDEO_CODEC_AV1",
 		3: "VIDEO_CODEC_H265_MAIN10",
+		4: "VIDEO_CODEC_H265_MAIN",
 	}
 	VideoCodec_value = map[string]int32{
 		"VIDEO_CODEC_UNSPECIFIED": 0,
 		"VIDEO_CODEC_H264":        1,
 		"VIDEO_CODEC_AV1":         2,
 		"VIDEO_CODEC_H265_MAIN10": 3,
+		"VIDEO_CODEC_H265_MAIN":   4,
 	}
 )
 
@@ -2479,11 +2483,14 @@ func (x *CursorShape) GetHotY() uint32 {
 }
 
 // 上报本 Controller 除 H.264 之外还愿意接收的编码（View 与 Full 均可）。每次 P2P 连通后在 WatchDisplay 之前发送一次，
-// 偏好变化时再发送。没有发送过（如旧版网页）按只接收 H.264 处理。AV1 只在能硬件解码、且没有选“仅 H.264”时列出；
-// H265_MAIN10 只在能硬件解码 HEVC Main10 PQ、且没有选“仅 H.264”时列出。
+// 偏好变化时再发送。没有发送过（如旧版网页）按只接收 H.264 处理。选了“仅 H.264”时什么都不列；否则 AV1、H265_MAIN
+// 在能硬件解码时列出，H265_MAIN10 在能硬件解码 HEVC Main10 PQ、且屏幕能显示 HDR 时列出。
 type SetVideoCodecs struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Codecs        []VideoCodec           `protobuf:"varint,1,rep,packed,name=codecs,proto3,enum=portal.v1.VideoCodec" json:"codecs,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Codecs []VideoCodec           `protobuf:"varint,1,rep,packed,name=codecs,proto3,enum=portal.v1.VideoCodec" json:"codecs,omitempty"`
+	// 偏好（“AV1 优先”“HEVC 优先”）：VIDEO_CODEC_AV1 或 VIDEO_CODEC_H265_MAIN，未指定表示自动（AV1、HEVC、H.264）。
+	// 只有 Driver 的偏好决定它正在观看的显示器的顺序，其他 Controller 的不起作用（见 ADR-0012）。旧版 Host 忽略。
+	Preferred     VideoCodec `protobuf:"varint,2,opt,name=preferred,proto3,enum=portal.v1.VideoCodec" json:"preferred,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2523,6 +2530,13 @@ func (x *SetVideoCodecs) GetCodecs() []VideoCodec {
 		return x.Codecs
 	}
 	return nil
+}
+
+func (x *SetVideoCodecs) GetPreferred() VideoCodec {
+	if x != nil {
+		return x.Preferred
+	}
+	return VideoCodec_VIDEO_CODEC_UNSPECIFIED
 }
 
 // ===== 延迟测量 =====
@@ -2859,9 +2873,10 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"\x05width\x18\x03 \x01(\rR\x05width\x12\x16\n" +
 	"\x06height\x18\x04 \x01(\rR\x06height\x12\x13\n" +
 	"\x05hot_x\x18\x05 \x01(\rR\x04hotX\x12\x13\n" +
-	"\x05hot_y\x18\x06 \x01(\rR\x04hotY\"?\n" +
+	"\x05hot_y\x18\x06 \x01(\rR\x04hotY\"t\n" +
 	"\x0eSetVideoCodecs\x12-\n" +
-	"\x06codecs\x18\x01 \x03(\x0e2\x15.portal.v1.VideoCodecR\x06codecs\"\x10\n" +
+	"\x06codecs\x18\x01 \x03(\x0e2\x15.portal.v1.VideoCodecR\x06codecs\x123\n" +
+	"\tpreferred\x18\x02 \x01(\x0e2\x15.portal.v1.VideoCodecR\tpreferred\"\x10\n" +
 	"\x0eGetVideoTiming\"\xa2\x02\n" +
 	"\vVideoTiming\x12 \n" +
 	"\fhost_time_us\x18\x01 \x01(\x03R\n" +
@@ -2905,13 +2920,14 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"\x1aAUDIO_BIT_RATE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12AUDIO_BIT_RATE_64K\x10\x01\x12\x16\n" +
 	"\x12AUDIO_BIT_RATE_96K\x10\x02\x12\x17\n" +
-	"\x13AUDIO_BIT_RATE_160K\x10\x03*q\n" +
+	"\x13AUDIO_BIT_RATE_160K\x10\x03*\x8c\x01\n" +
 	"\n" +
 	"VideoCodec\x12\x1b\n" +
 	"\x17VIDEO_CODEC_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10VIDEO_CODEC_H264\x10\x01\x12\x13\n" +
 	"\x0fVIDEO_CODEC_AV1\x10\x02\x12\x1b\n" +
-	"\x17VIDEO_CODEC_H265_MAIN10\x10\x03B\x9b\x01\n" +
+	"\x17VIDEO_CODEC_H265_MAIN10\x10\x03\x12\x19\n" +
+	"\x15VIDEO_CODEC_H265_MAIN\x10\x04B\x9b\x01\n" +
 	"\rcom.portal.v1B\fControlProtoP\x01Z7portal.vuiki.com/host/internal/proto/portal/v1;portalv1\xa2\x02\x03PXX\xaa\x02\tPortal.V1\xca\x02\tPortal\\V1\xe2\x02\x15Portal\\V1\\GPBMetadata\xea\x02\n" +
 	"Portal::V1b\x06proto3"
 
@@ -3018,14 +3034,15 @@ var file_portal_v1_control_proto_depIdxs = []int32{
 	29, // 41: portal.v1.SetStreamSettings.settings:type_name -> portal.v1.StreamSettings
 	29, // 42: portal.v1.StreamSettingsChanged.settings:type_name -> portal.v1.StreamSettings
 	6,  // 43: portal.v1.SetVideoCodecs.codecs:type_name -> portal.v1.VideoCodec
-	38, // 44: portal.v1.VideoTiming.queue:type_name -> portal.v1.DurationStats
-	38, // 45: portal.v1.VideoTiming.encode:type_name -> portal.v1.DurationStats
-	38, // 46: portal.v1.VideoTiming.send:type_name -> portal.v1.DurationStats
-	47, // [47:47] is the sub-list for method output_type
-	47, // [47:47] is the sub-list for method input_type
-	47, // [47:47] is the sub-list for extension type_name
-	47, // [47:47] is the sub-list for extension extendee
-	0,  // [0:47] is the sub-list for field type_name
+	6,  // 44: portal.v1.SetVideoCodecs.preferred:type_name -> portal.v1.VideoCodec
+	38, // 45: portal.v1.VideoTiming.queue:type_name -> portal.v1.DurationStats
+	38, // 46: portal.v1.VideoTiming.encode:type_name -> portal.v1.DurationStats
+	38, // 47: portal.v1.VideoTiming.send:type_name -> portal.v1.DurationStats
+	48, // [48:48] is the sub-list for method output_type
+	48, // [48:48] is the sub-list for method input_type
+	48, // [48:48] is the sub-list for extension type_name
+	48, // [48:48] is the sub-list for extension extendee
+	0,  // [0:48] is the sub-list for field type_name
 }
 
 func init() { file_portal_v1_control_proto_init() }
