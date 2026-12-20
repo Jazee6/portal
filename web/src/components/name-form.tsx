@@ -12,13 +12,12 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { m } from "@/paraglide/messages.js";
 
-// 显示名表单。Host 会再去掉控制字符并截断到 64 个字符（docs/protocol.md §4）。
+// 显示名表单：只在这个浏览器从没填过显示名时出现，之后都直接用上次的。
+// Host 会再去掉控制字符并截断到 64 个字符（docs/protocol.md §4）。
 export function NameForm({
-  defaultName,
   onSubmit,
   onBack,
 }: {
-  defaultName: string;
   onSubmit: (name: string) => void | Promise<void>;
   onBack?: () => void;
 }) {
@@ -31,7 +30,7 @@ export function NameForm({
     ),
   });
   const form = useForm({
-    defaultValues: { name: defaultName },
+    defaultValues: { name: "" },
     validators: { onSubmit: schema },
     onSubmit: ({ value }) => onSubmit(value.name.trim()),
   });

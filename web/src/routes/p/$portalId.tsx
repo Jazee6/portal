@@ -31,13 +31,16 @@ function PortalPage() {
   // 每次渲染重新读取：PortalClient 会更新 sessionStorage。
   const stored = storage.load(portalId);
 
-  // 刷新页面：凭本标签页保存的 resumeToken 自动续连。
-  const resume =
-    state.phase === "idle" && stored?.resumeToken && stored.displayName;
+  // 填过显示名（这个标签页里，或以前在这个浏览器里）就直接用它进入，从没填过才显示表单。
+  // 刷新页面时同样走这里：enter 会带上本标签页保存的 resumeToken 续连。
+  const knownName = stored
+    ? stored.displayName || storage.lastDisplayName()
+    : "";
+  const autoName = state.phase === "idle" ? knownName : "";
   useEffect(() => {
     // StrictMode 下 effect 会执行两次，只在尚未开始时进入。
-    if (resume && client.getState().phase === "idle") client.enter(resume);
-  }, [client, resume]);
+    if (autoName && client.getState().phase === "idle") client.enter(autoName);
+  }, [client, autoName]);
 
   if (state.phase === "admitted") {
     return (
@@ -54,13 +57,10 @@ function PortalPage() {
     case "idle":
       content = !stored ? (
         <Closed reason="linkInvalid" />
-      ) : resume ? (
+      ) : autoName ? (
         <Connecting hostOnline />
       ) : (
-        <NameForm
-          defaultName={stored.displayName ?? storage.lastDisplayName()}
-          onSubmit={(name) => client.enter(name)}
-        />
+        <NameForm onSubmit={(name) => client.enter(name)} />
       );
       break;
     case "connecting":

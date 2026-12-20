@@ -13,7 +13,7 @@ import { m } from "@/paraglide/messages.js";
 
 export const Route = createFileRoute("/")({ component: Home });
 
-// 首页：Host 的一行命令 + Join Code 输入。先解析编号，再填显示名，随后在 /p/$portalId 完成 CPace 与进入。
+// 首页：Host 的一行命令 + Join Code 输入。先解析编号，再填显示名（填过就直接用上次的），随后在 /p/$portalId 完成 CPace 与进入。
 function Home() {
   const navigate = useNavigate();
   const [joining, setJoining] = useState<{
@@ -24,16 +24,28 @@ function Home() {
   // 解析过的编号：Beacon 解析一次就作废它，从填名字那步返回改密码时不能再解析。
   const resolved = useRef(new Map<string, string>());
 
+  const enter = async (code: JoinCode, portalId: string, name: string) => {
+    getClient(portalId).join(code, name);
+    await navigate({ to: "/p/$portalId", params: { portalId } });
+  };
+
+  // 解析出 Portal 后：填过显示名就直接进入，否则先填名字。
+  const proceed = async (code: JoinCode, portalId: string) => {
+    const name = lastDisplayName();
+    if (name) await enter(code, portalId, name);
+    else setJoining({ code, portalId });
+  };
+
   const resolve = async (code: JoinCode) => {
     const cached = resolved.current.get(code.nameplate);
     if (cached) {
-      setJoining({ code, portalId: cached });
+      await proceed(code, cached);
       return null;
     }
     const r = await resolveNameplate(code.nameplate);
     if ("portalId" in r) {
       resolved.current.set(code.nameplate, r.portalId);
-      setJoining({ code, portalId: r.portalId });
+      await proceed(code, r.portalId);
       return null;
     }
     if (r.error === "rateLimited") return m.join_rate_limited();
@@ -56,15 +68,8 @@ function Home() {
     >
       {joining ? (
         <NameForm
-          defaultName={lastDisplayName()}
           onBack={() => setJoining(null)}
-          onSubmit={async (name) => {
-            getClient(joining.portalId).join(joining.code, name);
-            await navigate({
-              to: "/p/$portalId",
-              params: { portalId: joining.portalId },
-            });
-          }}
+          onSubmit={(name) => enter(joining.code, joining.portalId, name)}
         />
       ) : (
         <>
