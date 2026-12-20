@@ -508,6 +508,53 @@ func TestRateFirstEstimateBeforeOpen(t *testing.T) {
 	}
 }
 
+// 限速后画面一直在动，编码器却只出码率的一半（3 Mbps 限速下 AMD HEVC 0.7 Mbps 只发 0.3–0.43 Mbps，2026-12-20 实测）：
+// 不能当成静止去 probe（一下子按 8 Mbps 灌满链路），码率要能跟着估计往上涨。
+func TestRateUndershootIsMoving(t *testing.T) {
+	now := time.Now()
+	r := rateState{target: 703_624, bitRate: 703_624, est: 781_804, dropAt: now.Add(-time.Minute), sentRate: 330_000, changeRate: 320_000, sentSince: now}
+	if wait := r.probe(now); r.probing || wait != probeRecheck {
+		t.Fatalf("画面在动时 probe 了：probing=%v wait=%v", r.probing, wait)
+	}
+	if !r.active(now) {
+		t.Fatal("编码器出码不足、画面在动时不算在发送")
+	}
+	est := 781_804
+	for range 10 {
+		est = est * 110 / 100
+		r.follow(now, est, 8_000_000)
+		// 码率升上去之后编码器仍只出一半左右。
+		r.bitRate = r.target
+		r.sentRate, r.changeRate = r.bitRate*47/100, r.bitRate*45/100
+	}
+	if want := int(float64(est) * rateHeadroom); r.target != want {
+		t.Fatalf("估计涨到 %d 时码率 %d，期望跟到 %d", est, r.target, want)
+	}
+	// 估计回落（真的拥塞）时跟着降，不当成静止时的抖动。
+	r.follow(now, est/2, 8_000_000)
+	if want := int(float64(est/2) * rateHeadroom); r.target != want {
+		t.Fatalf("估计降到 %d 时码率 %d，期望 %d", est/2, r.target, want)
+	}
+}
+
+// 画面静止，只有任务栏网速监视之类的小块重画（每 110 ms 几百字节）：仍算静止，到时照样 probe。
+func TestRateTinyChangesStillIdle(t *testing.T) {
+	now := time.Now()
+	r := rateState{target: 703_624, bitRate: 703_624, est: 781_804, dropAt: now.Add(-time.Minute), sentRate: 40_000, changeRate: 36_000, sentSince: now}
+	if r.moving(now) || r.active(now) {
+		t.Fatal("只有小块重画也算画面在动")
+	}
+	if r.probe(now); !r.probing || r.target != MaxBitRate {
+		t.Fatalf("静止时没有 probe：probing=%v target=%d", r.probing, r.target)
+	}
+	// 码率上涨仍按实际发送封顶。
+	r = rateState{target: 703_624, bitRate: 703_624, est: 781_804, sentRate: 40_000, changeRate: 36_000, sentSince: now}
+	r.follow(now, 4_000_000, 8_000_000)
+	if r.target != 703_624 {
+		t.Fatalf("静止时估计上涨，码率被放到 %d", r.target)
+	}
+}
+
 // rateWriter 记下 Hub 告诉它的编码码率。
 type rateWriter struct {
 	countWriter

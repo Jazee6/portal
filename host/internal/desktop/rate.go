@@ -51,6 +51,10 @@ const (
 	deepRisePercent = 10
 )
 
+// movingPercent：最近一个统计窗口里画面变化帧的码率不低于编码码率的这么多（百分比），就算画面在动（见 rateState.moving）。
+// 任务栏网速监视每 110 ms 重画一次也算变化帧，但每帧只有几百字节，远不到这个比例。
+const movingPercent = 25
+
 // fpsUpMargin 是升帧率时码率要高出门槛的比例（百分比）。
 const fpsUpMargin = 15
 
@@ -105,6 +109,8 @@ type rateState struct {
 	sentBytes int
 	sentSince time.Time
 	sentRate  int
+	// changeRate 是最近一个统计窗口里画面变化帧的码率（见 moving）。
+	changeRate int
 	// 同一窗口里画面变化帧（不含关键帧、辅助帧与补清帧，见 frame）的字节数与帧数；lastChange 是最近一个变化帧的时间。
 	changeBytes, changeFrames int
 	lastChange                time.Time
@@ -149,6 +155,7 @@ func (r *rateState) sent(now time.Time, n int) int {
 	if d := now.Sub(r.sentSince); d >= time.Second {
 		r.sentRate = int(float64(r.sentBytes*8) / d.Seconds())
 		change := int(float64(r.changeBytes*8) / d.Seconds())
+		r.changeRate = change
 		switch {
 		case !r.netLimited:
 			// 估计回到档位上限以上（带宽恢复了）：清掉，下次超标重新检测。capExpired 靠不住：
@@ -181,6 +188,19 @@ func (r *rateState) sent(now time.Time, n int) int {
 		r.changeBytes, r.changeFrames = 0, 0
 	}
 	return r.sentRate
+}
+
+// moving 报告画面是否在动：最近一个统计窗口里画面变化帧的码率不低于编码码率的 movingPercent%。
+// 不能只看实际发送：码率压到 1 Mbps 以下时编码器常常只出一半（3 Mbps 限速下 AMD HEVC 0.7 Mbps 只发 0.3–0.43 Mbps），
+// 画面一直在动也会被当成静止（2026-12-20 实测）。
+func (r *rateState) moving(now time.Time) bool {
+	r.sent(now, 0)
+	return r.bitRate > 0 && r.changeRate*100 >= r.bitRate*movingPercent
+}
+
+// active 报告是否真的在按编码码率发送：实际发送不低于码率一半（包括静止补清），或画面在动（见 moving）。
+func (r *rateState) active(now time.Time) bool {
+	return r.bitRate > 0 && (r.sent(now, 0) >= r.bitRate/2 || r.moving(now))
 }
 
 // frame 记入一个画面变化帧的 n 字节（在 sent 之前调用）。关键帧、辅助帧与补清帧不算：它们大，但不随帧率出。
@@ -245,9 +265,9 @@ func (r *rateState) follow(now time.Time, est, limit int) {
 	if r.target > 0 && r.bitRate > 0 {
 		sent := r.sent(now, 0)
 		switch {
-		case t < r.target && sent < r.bitRate/2 && t*2 >= sent:
+		case t < r.target && !r.active(now) && t*2 >= sent:
 			// 画面静止时码流很小，GCC 可能因为几个延迟抖动就把估计压到实际码率附近。
-			// 实际发送不到当前码率一半时不跟着降，等真正跑起流量、出现拥塞再降。
+			// 静止时（见 active）不跟着降，等真正跑起流量、出现拥塞再降。
 			// 估计不到实际发送的一半就不是抖动：限速 3 Mbps 时 probing 中发着 2–3.7 Mbps（档位 8 Mbps 的一半以下），
 			// 估计一路跌到 68 kbps，这里一直不跟，按上限发了约 1 分钟、丢了约 4.9 万包（2026-12-19 实测）。
 			return
@@ -256,8 +276,13 @@ func (r *rateState) follow(now time.Time, est, limit int) {
 			return
 		case t > r.target:
 			// 反过来，码流小时 GCC 的估计会一路涨（没有流量就测不出上限）。
-			// 和 libwebrtc 一样，上涨不超过实际发送码率的 1.5 倍。
-			t = min(t, max(r.target, sent*3/2))
+			// 和 libwebrtc 一样，上涨不超过实际发送码率的 1.5 倍。画面在动时按编码码率算：
+			// 编码器只出码率一半时，按实际发送算永远涨不上去，只能等 probe 一下子放回上限（2026-12-20 实测）。
+			base := sent
+			if r.moving(now) {
+				base = max(sent, r.bitRate)
+			}
+			t = min(t, max(r.target, base*3/2))
 		}
 	}
 	// 没有估计时用的是档位码率（r.bitRate；Stream 还没打开时是档位上限），第一次估计就低于它也算降，
@@ -300,7 +325,7 @@ func (r *rateState) probe(now time.Time) time.Duration {
 	if r.probing || r.target <= 0 || r.bitRate <= 0 || r.dropAt.IsZero() || r.target >= MaxBitRate {
 		return 0
 	}
-	if r.sent(now, 0) >= r.bitRate/2 {
+	if r.active(now) {
 		// 还在发送：画面在动时估计会继续回调；但静止补清的流量停下之后不会再有回调，所以到时再查一次。
 		return probeRecheck
 	}

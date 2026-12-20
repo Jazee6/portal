@@ -912,18 +912,18 @@ func (h *Hub) retarget(id string, st *stream) {
 	}
 	if rateLog != nil {
 		r := &st.rate
-		rateLog.Printf("display=%s est=%d target=%d sent=%d rate=%d fps=%d capFrame=%d deep=%v quality=%v low=%v probing=%v", id, est, r.target, r.sentRate, rate, fps, r.capFrame, r.deep, h.encodeQuality(st), r.low, r.probing)
+		rateLog.Printf("display=%s est=%d target=%d sent=%d change=%d rate=%d fps=%d capFrame=%d deep=%v quality=%v low=%v probing=%v", id, est, r.target, r.sentRate, r.changeRate, rate, fps, r.capFrame, r.deep, h.encodeQuality(st), r.low, r.probing)
 	}
 	if st.s != nil && (st.rate.fresh || rate != st.rate.bitRate || fps != st.rate.fps) {
 		st.rate.bitRate, st.rate.fps, st.rate.fresh = rate, fps, false
 		st.s.SetRate(rate, fps)
 	}
-	// 告诉观看者编码码率，给 pacing 做下限；只在真的按这个码率在发时（与 follow 的“静止”判断相反）。
+	// 告诉观看者编码码率，给 pacing 做下限；只在真的按这个码率在发时（见 rateState.active，与 follow 的“静止”判断相反）。
 	// 画面静止时 GCC 的估计可能塌到实际发送量附近，Host 不跟着降，一动起来就按编码码率发，pacing 若仍按塌掉的估计算，
 	// 包会排到 pacerMaxDelay。静止时给 0：带宽真的不够时（弱网刚连上、码率还在档位上限），关键帧仍按估计摊开。
 	// 每次都告诉（新加入的观看者也要拿到）：SetSendRate 只是记下一个数。
 	floor := 0
-	if st.rate.bitRate > 0 && st.rate.sent(now, 0) >= st.rate.bitRate/2 {
+	if st.rate.active(now) {
 		floor = rate
 	}
 	for w := range st.viewers {
