@@ -56,6 +56,8 @@ interface DownloadJob extends Job {
   kind: "download";
   target: SaveTarget;
   archive: boolean;
+  // 已提交到写入目标的字节数，续传从这里开始。不能用 t.bytes：它是进度，写入或提交失败时那部分并没有落盘。
+  committed: number;
   // 首次打开得到的大小与修改时间，续传时交给 Host 核对。
   expected: { size: bigint; modified: bigint } | null;
   opened: boolean;
@@ -161,6 +163,7 @@ export class Transfers {
         kind: "download",
         target,
         archive,
+        committed: 0,
         expected: null,
         opened: false,
         t: { kind: "download", name, path, size: null },
@@ -200,6 +203,7 @@ export class Transfers {
       (!j.target.resumable || j.archive || j.t.error === ErrorCode.FILE_CHANGED)
     ) {
       j.t.bytes = 0;
+      j.committed = 0;
       j.t.size = null;
       j.expected = null;
       j.opened = false;
@@ -283,6 +287,7 @@ export class Transfers {
     if (e instanceof FsError && e.code === ErrorCode.FILE_CHANGED) {
       j.expected = null;
       j.t.bytes = 0;
+      j.committed = 0;
       j.t.size = null;
       return true;
     }
@@ -386,7 +391,10 @@ export class Transfers {
   // ===== 下载 =====
 
   private async runDownload(j: DownloadJob) {
-    const offset = j.t.bytes;
+    const offset = j.committed;
+    j.t.bytes = offset;
+    // 从头下载：不沿用上次的大小与版本。
+    if (offset === 0) j.expected = null;
     const opened = await this.fs.downloadOpen({
       path: j.t.path,
       offset: BigInt(offset),
@@ -415,8 +423,17 @@ export class Transfers {
     // 断线后不再接收新数据块；已排队的写入要先落盘，再提交，进度才与文件内容一致。
     let stopped = false;
     let writing = Promise.resolve();
+    // 已经在提交：失败后不能再 close 一次当作成功。
+    let closing = false;
     try {
-      await j.target.open(offset, j.t.size);
+      try {
+        await j.target.open(offset, j.t.size);
+      } catch (e) {
+        // 接不上已写入的部分（本地文件被删或改短了）：再试时从头下载。
+        j.committed = 0;
+        j.t.bytes = 0;
+        throw e;
+      }
       j.opened = true;
       if (j.cancelled) throw new FsError(ErrorCode.CANCELLED);
       const dc = await this.fs.openTransfer(opened.transferId);
@@ -473,6 +490,7 @@ export class Transfers {
       await writing;
       if (failed) throw new FsError(ErrorCode.IO, String(failed));
       if (j.cancelled) throw new FsError(ErrorCode.CANCELLED);
+      closing = true;
       await j.target.close();
     } catch (e) {
       stopped = true;
@@ -481,8 +499,14 @@ export class Transfers {
         // 取消：不留下写了一半的文件。
         await j.target.abort().catch(() => {});
       } else if (j.opened && j.target.resumable) {
-        // 已写入的部分先提交，续传时从这里接着写。
-        await j.target.close().catch(() => {});
+        // 已写入的部分先提交，续传时从这里接着写。提交失败时这次写入的全部作废，退回上次提交的位置。
+        try {
+          if (closing) throw e;
+          await j.target.close();
+          j.committed = j.t.bytes;
+        } catch {
+          j.t.bytes = j.committed;
+        }
       }
       throw e;
     } finally {

@@ -47,6 +47,16 @@ class FakeWritable {
 class FakeHandle {
   streams: FakeWritable[] = [];
   options: { keepExistingData?: boolean }[] = [];
+  // 覆盖磁盘上的文件大小（默认为已提交的字节数）。
+  size: number | null = null;
+
+  async getFile() {
+    const committed = this.streams
+      .filter((s) => s.closed)
+      .flatMap((s) => s.writes)
+      .reduce((n, b) => n + b.length, 0);
+    return { size: this.size ?? committed };
+  }
 
   async createWritable(o: { keepExistingData?: boolean }) {
     const w = new FakeWritable();
@@ -116,6 +126,14 @@ describe("FsaTarget", () => {
     expect(second.truncated).toBe(3);
     expect(second.position).toBe(3);
     expect(second.writes).toEqual([new Uint8Array([4, 5, 6])]);
+  });
+
+  // H-1：truncate 会用零补齐缺的部分。
+  it("本地文件比 offset 短时 open 报错，不补零", async () => {
+    const { target, handle } = await fsaTarget();
+    handle.size = 2;
+    await expect(target.open(3, 6)).rejects.toThrow("shorter");
+    expect(handle.streams).toEqual([]);
   });
 });
 

@@ -73,6 +73,9 @@ class FsaTarget implements SaveTarget {
   constructor(private readonly handle: FileSystemFileHandle) {}
 
   async open(offset: number) {
+    // truncate 会用零补齐：文件比 offset 短时不能续写。
+    if (offset > 0 && (await this.handle.getFile()).size < offset)
+      throw new Error("saved file is shorter than the resume offset");
     const w = await this.handle.createWritable({
       keepExistingData: offset > 0,
     });

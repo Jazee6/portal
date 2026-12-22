@@ -292,6 +292,117 @@ describe("F-5 重试失败的下载", () => {
   });
 });
 
+// 像 File System Access：写入先进交换文件，close 成功才替换磁盘内容，续写位置之前缺的用零补齐。
+class DiskTarget implements SaveTarget {
+  readonly resumable = true;
+  disk = new Uint8Array(0);
+  offsets: number[] = [];
+  failWrite = false;
+  failClose = false;
+  private swap: Uint8Array | null = null;
+  private broken = false;
+  async open(offset: number) {
+    this.offsets.push(offset);
+    this.swap = new Uint8Array(offset);
+    this.swap.set(this.disk.subarray(0, offset));
+    this.broken = false;
+  }
+  async write(chunk: Uint8Array) {
+    if (this.failWrite) {
+      this.broken = true;
+      throw new Error("quota exceeded");
+    }
+    const old = this.swap!;
+    this.swap = new Uint8Array(old.length + chunk.length);
+    this.swap.set(old);
+    this.swap.set(chunk, old.length);
+  }
+  async close() {
+    const s = this.swap;
+    this.swap = null;
+    if (!s) return;
+    if (this.broken || this.failClose) throw new Error("commit failed");
+    this.disk = new Uint8Array(s);
+  }
+  async abort() {
+    this.swap = null;
+  }
+}
+
+describe("H-1 写入或提交失败后续传", () => {
+  function start(target: DiskTarget) {
+    const host = new FakeFs();
+    host.data = sample(1000);
+    const t = new Transfers(host.fs);
+    const run = () =>
+      t.download([{ path: "/a.bin", name: "a.bin", archive: false, target }]);
+    return { host, t, run };
+  }
+
+  test("写到一半磁盘满：重试从头下载，不留零字节空洞", async () => {
+    const target = new DiskTarget();
+    const { host, t, run } = start(target);
+    host.onTransfer = (_id, dc) => {
+      setTimeout(async () => {
+        dc.deliver(host.data.subarray(0, 500));
+        await tick();
+        target.failWrite = true;
+        dc.deliver(host.data.subarray(500));
+      }, 0);
+    };
+    run();
+    await waitStatus(t, "failed");
+    expect(status(t)?.bytes).toBe(0);
+    target.failWrite = false;
+    host.onTransfer = host.sendAll;
+    t.retry(1);
+    await waitStatus(t, "done");
+    expect(target.offsets).toEqual([0, 0]);
+    expect(target.disk).toEqual(host.data);
+  });
+
+  test("最后提交失败：重试从头下载", async () => {
+    const target = new DiskTarget();
+    const { host, t, run } = start(target);
+    target.failClose = true;
+    run();
+    await waitStatus(t, "failed");
+    target.failClose = false;
+    t.retry(1);
+    await waitStatus(t, "done");
+    expect(target.offsets).toEqual([0, 0]);
+    expect(target.disk).toEqual(host.data);
+  });
+
+  // 第一次断线提交了 400 字节，第二次断线提交失败：退回 400，而不是 700。
+  test("断线续传：只从提交成功的位置接着写", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const target = new DiskTarget();
+    const { host, t, run } = start(target);
+    const drop = (n: number) => (_id: string, dc: FakeChannel, at: number) => {
+      setTimeout(() => {
+        dc.deliver(host.data.subarray(at, at + n));
+        dc.close();
+      }, 0);
+    };
+    host.onTransfer = drop(400);
+    run();
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(target.disk.length).toBe(400);
+    host.onTransfer = drop(300);
+    target.failClose = true;
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(target.offsets).toEqual([0, 400]);
+    target.failClose = false;
+    host.onTransfer = host.sendAll;
+    await vi.advanceTimersByTimeAsync(2000);
+    vi.useRealTimers();
+    await waitStatus(t, "done");
+    expect(target.offsets).toEqual([0, 400, 400]);
+    expect(target.disk).toEqual(host.data);
+  });
+});
+
 describe("F-6 readFile 中止", () => {
   test("打开 file 通道期间中止：通知 Host 取消，关掉通道不再收数据", async () => {
     const host = new FakeFs();
