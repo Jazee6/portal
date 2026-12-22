@@ -149,6 +149,9 @@ message ControllerJoined {
 // 之后按 ControllerJoined / ControllerLeft 增量更新。
 message ControllerRoster {
   repeated ControllerJoined controllers = 1;
+  // Host 当前持有的 Join Code 编号，没有时为空字符串。与 Host 显示的不同，说明它在断线前后已被解析（NameplateResolved 丢了），
+  // Host 按已解析处理。旧版 Beacon 不带这个字段。
+  optional string nameplate = 2;
 }
 
 message ControllerLeft {

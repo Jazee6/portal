@@ -73,6 +73,21 @@ describe("Join Code 编号", () => {
     expect((await back.next("nameplateResolved")).nameplate).toBe(nameplate);
   });
 
+  it("Host 重连时名单带上当前编号；半开连接上丢了通知也能核对出来", async () => {
+    const portal = await createPortal(mf);
+    const host = await connectHost(mf, portal);
+    expect((await host.next("controllerRoster")).nameplate).toBe("");
+    host.send({ case: "allocateNameplate", value: {} });
+    const { nameplate } = await host.next("nameplateAllocated");
+
+    const second = await connectHost(mf, portal);
+    expect((await second.next("controllerRoster")).nameplate).toBe(nameplate);
+    // 通知发给了 second，但它没有处理就断了。
+    expect((await join(nameplate)).status).toBe(200);
+    const third = await connectHost(mf, portal);
+    expect((await third.next("controllerRoster")).nameplate).toBe("");
+  });
+
   it("多个 Portal 的编号互不相同，位数随占用增长", async () => {
     const seen = new Set<string>();
     for (let i = 0; i < 8; i++) {

@@ -820,3 +820,43 @@ func TestRejectsInvalidControllerID(t *testing.T) {
 		t.Fatalf("接受了非法 controllerId，共 %d 个 Controller", n)
 	}
 }
+
+// 重连后 Beacon 记录的编号与终端显示的不同：NameplateResolved 丢了，换新码，旧密码仍能用一次。
+func TestRosterDetectsLostResolve(t *testing.T) {
+	h := start(t, nil)
+	nameplate, password := h.joinCode()
+	roster := func(n *string) {
+		h.hub.events <- beacon.Offline{}
+		h.hub.events <- beacon.Online{}
+		h.hub.events <- &portalv1.BeaconFrame{Frame: &portalv1.BeaconFrame_ControllerRoster{ControllerRoster: &portalv1.ControllerRoster{Nameplate: n}}}
+	}
+	roster(nil) // 旧版 Beacon 不带编号
+	roster(&nameplate)
+	time.Sleep(100 * time.Millisecond)
+	if n, p := h.joinCode(); n != nameplate || p != password {
+		t.Fatalf("编号一致时不应换码：%s-%s", n, p)
+	}
+	empty := ""
+	roster(&empty)
+	h.wait("换新码", func(v View) bool {
+		return v.Join == JoinActive && v.JoinCode != "" && v.JoinCode != nameplate+"-"+password
+	})
+	key, failed := h.hub.connect().join(testPortalID, nameplate, password)
+	if failed != nil || key == nil {
+		t.Fatalf("旧密码应再留一次：%v", failed)
+	}
+}
+
+// 申请编号没有得到回复时重新申请。
+func TestAllocateNameplateRetries(t *testing.T) {
+	old := allocateRetry
+	allocateRetry = 50 * time.Millisecond
+	t.Cleanup(func() { allocateRetry = old })
+	h := start(t, func(c *Config) {
+		c.Beacon.(*hub).dropAllocates = 2
+	})
+	h.joinCode()
+	if n := h.hub.countFrames(func(f *portalv1.HostFrame) bool { return f.GetAllocateNameplate() != nil }); n != 3 {
+		t.Fatalf("申请了 %d 次，期望 3", n)
+	}
+}

@@ -29,8 +29,10 @@ type hub struct {
 	controllers map[string]*sim
 	frames      []*portalv1.HostFrame
 	nameplates  int
-	admitted    map[string]bool
-	sent        map[string][]byte // 每个 Controller 最近发出的 payload
+	// dropAllocates：丢掉前几次 AllocateNameplate（不回复）。
+	dropAllocates int
+	admitted      map[string]bool
+	sent          map[string][]byte // 每个 Controller 最近发出的 payload
 }
 
 func newHub(t *testing.T) *hub {
@@ -81,6 +83,11 @@ func (h *hub) Send(_ context.Context, f *portalv1.HostFrame) error {
 		go func() { h.events <- beacon.Closed{Reason: portalv1.DisconnectReason_DISCONNECT_REASON_PORTAL_CLOSED} }()
 	case *portalv1.HostFrame_AllocateNameplate:
 		h.mu.Lock()
+		if h.dropAllocates > 0 {
+			h.dropAllocates--
+			h.mu.Unlock()
+			return nil
+		}
 		h.nameplates++
 		n := fmt.Sprint(h.nameplates)
 		h.mu.Unlock()

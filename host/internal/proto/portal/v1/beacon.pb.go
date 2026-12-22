@@ -1184,8 +1184,11 @@ func (x *ControllerJoined) GetCity() string {
 // 当前在线的全部 Controller。Host 用它整体替换本地列表（断线期间离开的人不会再收到 ControllerLeft），
 // 之后按 ControllerJoined / ControllerLeft 增量更新。
 type ControllerRoster struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Controllers   []*ControllerJoined    `protobuf:"bytes,1,rep,name=controllers,proto3" json:"controllers,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Controllers []*ControllerJoined    `protobuf:"bytes,1,rep,name=controllers,proto3" json:"controllers,omitempty"`
+	// Host 当前持有的 Join Code 编号，没有时为空字符串。与 Host 显示的不同，说明它在断线前后已被解析（NameplateResolved 丢了），
+	// Host 按已解析处理。旧版 Beacon 不带这个字段。
+	Nameplate     *string `protobuf:"bytes,2,opt,name=nameplate,proto3,oneof" json:"nameplate,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1225,6 +1228,13 @@ func (x *ControllerRoster) GetControllers() []*ControllerJoined {
 		return x.Controllers
 	}
 	return nil
+}
+
+func (x *ControllerRoster) GetNameplate() string {
+	if x != nil && x.Nameplate != nil {
+		return *x.Nameplate
+	}
+	return ""
 }
 
 type ControllerLeft struct {
@@ -1616,9 +1626,12 @@ const file_portal_v1_beacon_proto_rawDesc = "" +
 	"\rcontroller_id\x18\x01 \x01(\tR\fcontrollerId\x12\x18\n" +
 	"\acountry\x18\x02 \x01(\tR\acountry\x12\x16\n" +
 	"\x06region\x18\x03 \x01(\tR\x06region\x12\x12\n" +
-	"\x04city\x18\x04 \x01(\tR\x04city\"Q\n" +
+	"\x04city\x18\x04 \x01(\tR\x04city\"\x82\x01\n" +
 	"\x10ControllerRoster\x12=\n" +
-	"\vcontrollers\x18\x01 \x03(\v2\x1b.portal.v1.ControllerJoinedR\vcontrollers\"5\n" +
+	"\vcontrollers\x18\x01 \x03(\v2\x1b.portal.v1.ControllerJoinedR\vcontrollers\x12!\n" +
+	"\tnameplate\x18\x02 \x01(\tH\x00R\tnameplate\x88\x01\x01B\f\n" +
+	"\n" +
+	"_nameplate\"5\n" +
 	"\x0eControllerLeft\x12#\n" +
 	"\rcontroller_id\x18\x01 \x01(\tR\fcontrollerId\"i\n" +
 	"\n" +
@@ -1758,6 +1771,7 @@ func file_portal_v1_beacon_proto_init() {
 		(*BeaconFrame_ControllerRoster)(nil),
 		(*BeaconFrame_TurnQuotaExceeded)(nil),
 	}
+	file_portal_v1_beacon_proto_msgTypes[14].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

@@ -134,9 +134,17 @@ export class PortalDO extends DurableObject<Env> {
     return true;
   }
 
+  /** 正在向 NameplateRegistry 申请编号的请求数，以及其间被解析、还没对上的编号。 */
+  private allocating = 0;
+  private readonly resolvedEarly = new Set<string>();
+
   /** NameplateRegistry 已解析 Host 持有的编号。 */
   async nameplateResolved(nameplate: string): Promise<void> {
-    if ((await this.get("nameplate")) !== nameplate) return;
+    if ((await this.get("nameplate")) !== nameplate) {
+      // 刚分配、还没记下来就被解析了：等 allocateNameplate 写入之后再通知。
+      if (this.allocating) this.resolvedEarly.add(nameplate);
+      return;
+    }
     await this.ctx.storage.delete("nameplate");
     const host = await this.hostSocket();
     if (host) {
@@ -197,6 +205,7 @@ export class PortalDO extends DurableObject<Env> {
           region: att.region,
           city: att.city,
         })),
+        nameplate: (await this.get("nameplate")) ?? "",
       },
     });
     const resolved = await this.get("resolvedWhileAway");
@@ -418,7 +427,15 @@ export class PortalDO extends DurableObject<Env> {
         return this.closePortal(DisconnectReason.PORTAL_CLOSED);
       case "allocateNameplate": {
         const portalId = (await this.get("portalId"))!;
-        const nameplate = await nameplateRegistry(this.env).allocate(portalId);
+        this.allocating++;
+        let nameplate: string | null;
+        try {
+          nameplate = await nameplateRegistry(this.env).allocate(portalId);
+        } finally {
+          this.allocating--;
+        }
+        const early = nameplate !== null && this.resolvedEarly.has(nameplate);
+        if (!this.allocating) this.resolvedEarly.clear();
         if (nameplate === null) {
           console.error("nameplates exhausted");
           await this.ctx.storage.delete("nameplate");
@@ -430,6 +447,7 @@ export class PortalDO extends DurableObject<Env> {
           case: "nameplateAllocated",
           value: { nameplate },
         });
+        if (early) await this.nameplateResolved(nameplate);
         return;
       }
       case "releaseNameplate": {

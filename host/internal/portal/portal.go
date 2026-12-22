@@ -400,6 +400,7 @@ func (p *Portal) onFrame(f *portalv1.BeaconFrame) {
 	switch v := f.GetFrame().(type) {
 	case *portalv1.BeaconFrame_ControllerRoster:
 		p.onRoster(v.ControllerRoster.GetControllers())
+		p.join.onRoster(p, v.ControllerRoster.Nameplate)
 	case *portalv1.BeaconFrame_ControllerJoined:
 		p.onJoined(v.ControllerJoined)
 	case *portalv1.BeaconFrame_ControllerLeft:

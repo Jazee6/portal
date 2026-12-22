@@ -16,11 +16,16 @@ import (
 // pendingTTL 是编号被解析之后、等待对应 JoinRequest 的时间。
 const pendingTTL = 60 * time.Second
 
+// allocateRetry 是申请编号后等待 NameplateAllocated 的时间，超时重新申请（请求或回复可能丢在断线前后）。
+var allocateRetry = 15 * time.Second
+
 // joinState 是 Join Code 的状态（docs/architecture.md §4.3）。
 type joinState struct {
 	enabled    bool // 未传 --no-join-code
 	paused     bool // 连续失败后暂停，按 j 恢复
 	allocating bool
+	// allocSeq 是最近一次申请编号的序号，用来认出过期的重试。
+	allocSeq uint64
 
 	// 当前展示的 Join Code。
 	nameplate, password string
@@ -52,6 +57,22 @@ func (j *joinState) active() bool { return j.enabled && !j.paused }
 func (j *joinState) allocate(p *Portal) {
 	j.allocating = true
 	p.send(&portalv1.HostFrame{Frame: &portalv1.HostFrame_AllocateNameplate{AllocateNameplate: &portalv1.AllocateNameplate{}}})
+	j.allocSeq++
+	seq := j.allocSeq
+	p.after(allocateRetry, func() {
+		// 离线时不重试：重连后 onOnline 会重新申请。
+		if j.allocating && j.allocSeq == seq && j.active() && p.online {
+			j.allocate(p)
+		}
+	})
+}
+
+// onRoster 用 Beacon 记录的编号（nil 表示旧版 Beacon，不知道）核对当前的 Join Code：对不上说明编号在断线前后已被解析，
+// 通知丢了，按刚被解析处理：换新码，旧密码再留一会儿给正在路上的 JoinRequest。
+func (j *joinState) onRoster(p *Portal, nameplate *string) {
+	if nameplate != nil && j.nameplate != "" && *nameplate != j.nameplate {
+		j.onResolved(p, j.nameplate)
+	}
 }
 
 func (j *joinState) onOnline(p *Portal) {
