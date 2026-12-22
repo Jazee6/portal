@@ -760,6 +760,15 @@ func TestDesktopHDR(t *testing.T) {
 	}
 	setCodecs(t, s, portalv1.VideoCodec_VIDEO_CODEC_H265_MAIN10)
 	waitFor(t, "按 H265 打开", func() bool { return src.lastCodec() == desktop.CodecHEVC10 })
+	// Host 告诉网页 HDR 是否真的生效：能力都有但没用上时，网页据此改用 4:4:4。
+	hdrActive := func(want bool) {
+		t.Helper()
+		s.event("HDR 生效状态", func(e *portalv1.ControlEvent) bool {
+			m := e.GetStreamSettingsChanged()
+			return m != nil && m.HdrActive != nil && m.GetHdrActive() == want
+		})
+	}
+	hdrActive(true)
 	before := s.rtp.Load()
 	waitFor(t, "收到 H265 的 RTP", func() bool { return s.rtp.Load() > before+5 })
 
@@ -768,4 +777,5 @@ func TestDesktopHDR(t *testing.T) {
 	setCodecs(t, b, portalv1.VideoCodec_VIDEO_CODEC_H265_MAIN10)
 	watch(t, b, "1")
 	waitFor(t, "Bob 进入后回到 SDR", func() bool { return src.lastCodec() == desktop.CodecH264 })
+	hdrActive(false)
 }

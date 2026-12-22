@@ -285,6 +285,9 @@ message StreamSettingsChanged {
   bool hdr = 5;
   // Host 转发 System Audio（Desktop 开放、没有 --no-audio、平台支持）。为假时网页不显示静音按钮和音频码率上限。
   bool audio = 6;
+  // 这个 Controller 正在看的显示器现在是否真的在用 HDR 编码。只在 settings.hdr 打开并且正在观看时才有，变化时重新推送。
+  // 为假时（如 Host 的显示器是 SDR、别的观看者收不了）高画质改走接收路径 B，用 4:4:4；没有这个字段（旧版 Host）按生效处理。
+  optional bool hdr_active = 7;
 }
 
 // 本 Controller 的接收侧单项（View 与 Full 均可）。只对当前 P2P 连接有效，每次连通后重新发送；没有发送过按默认处理。

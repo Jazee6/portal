@@ -245,7 +245,44 @@ func checkTarget(target loc, overwrite bool) error {
 	return nil
 }
 
+// committedUpload 是提交成功的上传的结果。
+type committedUpload struct {
+	path  string
+	size  uint64
+	sum   []byte
+	entry *portalv1.FileEntry
+}
+
+// committedKeep 是提交成功的结果保留多久。
+const committedKeep = 10 * time.Minute
+
+func (s *Service) keepCommitted(id string, u *committedUpload) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.committed[id] = u
+	time.AfterFunc(committedKeep, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.committed, id)
+	})
+}
+
+func (s *Service) committedUpload(id string) *committedUpload {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.committed[id]
+}
+
 func (s *Service) uploadResume(c *Conn, id string, req *portalv1.UploadOpen) (*portalv1.UploadOpened, error) {
+	if d := s.committedUpload(id); d != nil {
+		if v, err := Clean(req.GetPath(), s.fs.windows); err != nil || v != d.path || req.GetSize() != d.size {
+			return nil, errorf(portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "resume does not match transfer %s", id)
+		}
+		return &portalv1.UploadOpened{TransferId: id, Offset: d.size}, nil
+	}
 	u, ok := s.lookup(id).(*upload)
 	if !ok {
 		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_NOT_FOUND, "transfer %s", id)
@@ -357,6 +394,9 @@ func (u *upload) abort() {
 
 // uploadCommit 等数据写够后校验并重命名。c 的通道关闭（Controller 离开或降为 View）时放弃，不再替它完成提交。
 func (s *Service) uploadCommit(c *Conn, req *portalv1.UploadCommit) (*portalv1.FileEntry, error) {
+	if d := s.committedUpload(req.GetTransferId()); d != nil && bytes.Equal(d.sum, req.GetSha256()) {
+		return d.entry, nil
+	}
 	u, ok := s.lookup(req.GetTransferId()).(*upload)
 	if !ok {
 		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_NOT_FOUND, "transfer %s", req.GetTransferId())
@@ -379,6 +419,9 @@ func (s *Service) uploadCommit(c *Conn, req *portalv1.UploadCommit) (*portalv1.F
 	u.att = nil
 	entry, err := u.finish(s.fs, req.GetSha256())
 	u.mu.Unlock()
+	if err == nil {
+		s.keepCommitted(u.id, &committedUpload{path: u.target.virtual, size: u.size, sum: req.GetSha256(), entry: entry})
+	}
 	s.remove(u.id)
 	if att != nil {
 		att.close()

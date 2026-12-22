@@ -52,6 +52,8 @@ type Service struct {
 
 	mu        sync.Mutex
 	transfers map[string]any // *upload 或 *download
+	// committed 是刚提交成功的上传：响应可能随断线丢失，对方续传、再提交时原样回答，而不是报“已存在”。
+	committed map[string]*committedUpload
 	closed    bool
 
 	// chMu 只保护 chans，持有时不获取其他锁。
@@ -73,7 +75,7 @@ func New(opts Options) *Service {
 	}
 	return &Service{
 		fs: opts.FS, opts: opts, done: make(chan struct{}),
-		transfers: map[string]any{}, chans: map[string]map[*channel]struct{}{},
+		transfers: map[string]any{}, committed: map[string]*committedUpload{}, chans: map[string]map[*channel]struct{}{},
 	}
 }
 
@@ -314,7 +316,8 @@ func (c *Conn) handle(b []byte) {
 	case *portalv1.FsRequest_Rename:
 		c.reply(id, fsys.Rename(r.Rename.GetFrom(), r.Rename.GetTo()), ack())
 	case *portalv1.FsRequest_Delete:
-		c.reply(id, fsys.Delete(r.Delete.GetPaths()), ack())
+		// 递归删除可能很久，不阻塞后续请求（如列目录）。
+		go func() { c.reply(id, fsys.Delete(r.Delete.GetPaths()), ack()) }()
 	case *portalv1.FsRequest_UploadOpen:
 		o, err := c.s.uploadOpen(c, r.UploadOpen)
 		c.reply(id, err, &portalv1.FsResponse{Result: &portalv1.FsResponse_UploadOpened{UploadOpened: o}})

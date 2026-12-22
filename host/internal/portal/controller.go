@@ -39,6 +39,8 @@ type controller struct {
 	displayName               string
 	phase                     Phase
 	wsOnline                  bool
+	// hdrActive 是最近一次推送的“HDR 是否生效”（见 Portal.hdrActive）。
+	hdrActive *bool
 	// restartOnline：信令恢复后要做 ICE restart（换了 TURN 凭证时信令正好断着）。
 	restartOnline       bool
 	arrived, admittedAt time.Time
@@ -363,7 +365,7 @@ func (p *Portal) startPeer(c *controller) {
 				if mine() && c.peer != nil && p.desktopEnabled() {
 					_ = c.peer.SendControl(p.driverMessage(c))
 					_ = c.peer.SendControl(p.qualityMessage())
-					_ = c.peer.SendControl(p.settingsMessage())
+					p.sendSettings(c)
 				}
 			})
 		},

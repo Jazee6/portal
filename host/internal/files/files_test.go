@@ -1080,3 +1080,31 @@ func TestUploadLongName(t *testing.T) {
 		t.Fatalf("留下临时文件：%v", left)
 	}
 }
+
+// 提交成功但响应丢了：用同一个 transferId 续传、再提交，得到原来的结果，不报“已存在”。
+func TestUploadCommitReplay(t *testing.T) {
+	s, dir := newService(t)
+	c := newClient(t, s)
+	data := []byte("hello")
+	id := c.do(uploadOpen("/x.txt", 5, false, "")).GetUploadOpened().GetTransferId()
+	f, err := s.AttachFile("c", id, newSink(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Write(data)
+	if r := c.do(commit(id, data)); errOf(r) != nil {
+		t.Fatal(errOf(r))
+	}
+	r := c.do(uploadOpen("/x.txt", 5, false, id))
+	if errOf(r) != nil || r.GetUploadOpened().GetOffset() != 5 {
+		t.Fatalf("续传：%v", r)
+	}
+	if r := c.do(commit(id, data)); errOf(r) != nil || r.GetEntry().GetName() != "x.txt" {
+		t.Fatalf("再次提交：%v", r)
+	}
+	wantCode(t, "大小不符的续传", errOf(c.do(uploadOpen("/x.txt", 6, false, id))), portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT)
+	wantCode(t, "内容不符的提交", errOf(c.do(commit(id, []byte("other")))), portalv1.ErrorCode_ERROR_CODE_NOT_FOUND)
+	if names, _ := os.ReadDir(dir); len(names) == 0 {
+		t.Fatal("文件不见了")
+	}
+}

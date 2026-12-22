@@ -177,7 +177,7 @@ func New(cfg Config) *Portal {
 				p.publish(&Notice{Kind: kind, Err: err})
 				// Host 不再支持 HDR：告诉网页，面板里不再显示这一项。
 				if kind == NoticeHDRFallback {
-					p.broadcastControl(p.settingsMessage())
+					p.broadcastSettings(false)
 				}
 			})
 		})

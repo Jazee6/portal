@@ -143,6 +143,38 @@ func settingsFromProto(s *portalv1.StreamSettings) (desktop.StreamSettings, bool
 	return out, true
 }
 
+// hdrActive 返回 c 正在看的显示器是否真的在用 HDR 编码；没有打开 HDR 或没有在看时为 nil。
+func (p *Portal) hdrActive(c *controller) *bool {
+	if c.watching == "" || !p.desktop.Settings().HDR {
+		return nil
+	}
+	on := p.desktop.Codec(c.watching) == desktop.CodecHEVC10
+	return &on
+}
+
+// sendSettings 把编码侧单项发给 c。
+func (p *Portal) sendSettings(c *controller) {
+	m := p.settingsMessage()
+	c.hdrActive = p.hdrActive(c)
+	m.GetEvent().GetStreamSettingsChanged().HdrActive = c.hdrActive
+	_ = c.peer.SendControl(m)
+}
+
+// broadcastSettings 把编码侧单项发给所有已接纳的 Controller；onlyHDR 为真时只发给 HDR 是否生效有变化的。
+// 观看者进出、上报编码、改设置都可能改变一个显示器的编码（见 Hub.wantCodec），影响同一显示器的其他观看者。
+func (p *Portal) broadcastSettings(onlyHDR bool) {
+	for _, id := range p.order {
+		c := p.controllers[id]
+		if c.phase != phaseAdmitted || c.peer == nil {
+			continue
+		}
+		if now := p.hdrActive(c); onlyHDR && (now == nil) == (c.hdrActive == nil) && (now == nil || *now == *c.hdrActive) {
+			continue
+		}
+		p.sendSettings(c)
+	}
+}
+
 func (p *Portal) settingsMessage() *portalv1.ControlHostMessage {
 	s := p.desktop.Settings()
 	m := &portalv1.StreamSettings{FrameRateCap: portalv1.FrameRateCap_FRAME_RATE_CAP_STANDARD, EncodeBuffer: portalv1.EncodeBuffer_ENCODE_BUFFER_DEFAULT,
@@ -366,7 +398,7 @@ func (p *Portal) handleDesktop(c *controller, id uint32, req any) *portalv1.Cont
 			changed = true
 		}
 		if changed {
-			p.broadcastControl(p.settingsMessage())
+			p.broadcastSettings(false)
 		}
 		return ack
 	case *portalv1.ControlRequest_SetReceiveOptions:
@@ -442,6 +474,7 @@ func (p *Portal) syncCodecs(c *controller) {
 		prefer = desktop.CodecHEVC
 	}
 	p.desktop.SetCodecs(c.peer.Video(), codecs, prefer)
+	p.broadcastSettings(true)
 }
 
 // syncAux 把 c 的色度辅助轨交给 Hub：走接收路径 B，并且协商出了辅助视频段时打开。
@@ -497,6 +530,7 @@ func (p *Portal) watch(c *controller, displayID string) error {
 		// 停止观看时 Hub 忘掉了它的估计，GCC 又只在估计变化时回调：把已知的估计再交一次，不从档位码率重新灌。
 		p.onBandwidth(c, c.bandwidth)
 	}
+	p.broadcastSettings(true)
 	return nil
 }
 
@@ -510,4 +544,5 @@ func (p *Portal) unwatch(c *controller) {
 	c.watching = ""
 	p.syncInput()
 	p.syncAudio(c)
+	p.broadcastSettings(true)
 }

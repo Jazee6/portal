@@ -2231,7 +2231,10 @@ type StreamSettingsChanged struct {
 	// Host 支持 StreamSettings.hdr（有 HEVC Main10 硬件编码器）。为假时网页不显示这一项，高画质模式也不开它。
 	Hdr bool `protobuf:"varint,5,opt,name=hdr,proto3" json:"hdr,omitempty"`
 	// Host 转发 System Audio（Desktop 开放、没有 --no-audio、平台支持）。为假时网页不显示静音按钮和音频码率上限。
-	Audio         bool `protobuf:"varint,6,opt,name=audio,proto3" json:"audio,omitempty"`
+	Audio bool `protobuf:"varint,6,opt,name=audio,proto3" json:"audio,omitempty"`
+	// 这个 Controller 正在看的显示器现在是否真的在用 HDR 编码。只在 settings.hdr 打开并且正在观看时才有，变化时重新推送。
+	// 为假时（如 Host 的显示器是 SDR、别的观看者收不了）高画质改走接收路径 B，用 4:4:4；没有这个字段（旧版 Host）按生效处理。
+	HdrActive     *bool `protobuf:"varint,7,opt,name=hdr_active,json=hdrActive,proto3,oneof" json:"hdr_active,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2304,6 +2307,13 @@ func (x *StreamSettingsChanged) GetHdr() bool {
 func (x *StreamSettingsChanged) GetAudio() bool {
 	if x != nil {
 		return x.Audio
+	}
+	return false
+}
+
+func (x *StreamSettingsChanged) GetHdrActive() bool {
+	if x != nil && x.HdrActive != nil {
+		return *x.HdrActive
 	}
 	return false
 }
@@ -2874,14 +2884,17 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"\x03hdr\x18\x06 \x01(\bR\x03hdr\x12=\n" +
 	"\x0eaudio_bit_rate\x18\a \x01(\x0e2\x17.portal.v1.AudioBitRateR\faudioBitRate\"J\n" +
 	"\x11SetStreamSettings\x125\n" +
-	"\bsettings\x18\x01 \x01(\v2\x19.portal.v1.StreamSettingsR\bsettings\"\xe4\x01\n" +
+	"\bsettings\x18\x01 \x01(\v2\x19.portal.v1.StreamSettingsR\bsettings\"\x97\x02\n" +
 	"\x15StreamSettingsChanged\x125\n" +
 	"\bsettings\x18\x01 \x01(\v2\x19.portal.v1.StreamSettingsR\bsettings\x12+\n" +
 	"\x11webcodecs_receive\x18\x02 \x01(\bR\x10webcodecsReceive\x12!\n" +
 	"\fhigh_quality\x18\x03 \x01(\bR\vhighQuality\x12\x1c\n" +
 	"\tchroma444\x18\x04 \x01(\bR\tchroma444\x12\x10\n" +
 	"\x03hdr\x18\x05 \x01(\bR\x03hdr\x12\x14\n" +
-	"\x05audio\x18\x06 \x01(\bR\x05audio\"\x8d\x01\n" +
+	"\x05audio\x18\x06 \x01(\bR\x05audio\x12\"\n" +
+	"\n" +
+	"hdr_active\x18\a \x01(\bH\x00R\thdrActive\x88\x01\x01B\r\n" +
+	"\v_hdr_active\"\x8d\x01\n" +
 	"\x11SetReceiveOptions\x129\n" +
 	"\x19low_latency_jitter_buffer\x18\x01 \x01(\bR\x16lowLatencyJitterBuffer\x12\x1c\n" +
 	"\twebcodecs\x18\x02 \x01(\bR\twebcodecs\x12\x1f\n" +
@@ -3114,6 +3127,7 @@ func file_portal_v1_control_proto_init() {
 		(*ControlEvent_StreamSettingsChanged)(nil),
 		(*ControlEvent_Superseded)(nil),
 	}
+	file_portal_v1_control_proto_msgTypes[24].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
