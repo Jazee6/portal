@@ -258,3 +258,29 @@ func TestRateCalculatorSentRate(t *testing.T) {
 	rc.run(in, func(int) {})
 	assert.Equal(t, 176_000, sent)
 }
+
+// A burst every 530 ms (a blinking caret) leaves one burst in the window. Its rate is the burst over the
+// window, not over the microseconds it spans.
+func TestRateCalculatorSparseBursts(t *testing.T) {
+	t0 := time.Now()
+	in := make(chan []cc.Acknowledgment, 1)
+	var acks []cc.Acknowledgment
+	for burst := range 4 {
+		for i := range 5 {
+			departure := t0.Add(time.Duration(burst)*530*time.Millisecond + time.Duration(i)*20*time.Microsecond)
+			acks = append(acks, cc.Acknowledgment{
+				SequenceNumber: uint16(burst*5 + i), //nolint:gosec // G115
+				Size:           1000,
+				Departure:      departure,
+				Arrival:        departure.Add(10 * time.Millisecond),
+			})
+		}
+	}
+	in <- acks
+	close(in)
+	highest := 0
+	rc := newRateCalculator(500 * time.Millisecond)
+	rc.onSentRate = func(rate int) { highest = max(highest, rate) }
+	rc.run(in, func(int) {})
+	assert.Equal(t, 80_000, highest)
+}

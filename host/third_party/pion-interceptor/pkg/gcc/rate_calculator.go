@@ -109,7 +109,13 @@ func (c *rateCalculator) run(in <-chan []cc.Acknowledgment, onRateUpdate func(in
 				departed := next
 				departed.Arrival = next.Departure
 				if sent.add(departed, c.window) && sent.count > 1 {
-					if dt := sent.latestArrival().Sub(sent.samples[sent.start].arrival); dt > 0 {
+					dt := sent.latestArrival().Sub(sent.samples[sent.start].arrival)
+					if sent.count < len(sent.samples) {
+						// The window holds everything sent in it: a lone burst spans only microseconds, and
+						// dividing by that would report hundreds of Mbps for a nearly idle sender.
+						dt = c.window
+					}
+					if dt > 0 {
 						c.onSentRate(int(float64(8*sent.sum) / dt.Seconds()))
 					}
 				}
