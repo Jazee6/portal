@@ -138,6 +138,9 @@ func doLoadMac() (err error) {
 	outputClass, err = objc.RegisterClass("PortalAudioOutput", objc.GetClass("NSObject"), protos, nil, []objc.MethodDef{{
 		Cmd: objc.RegisterName("stream:didOutputSampleBuffer:ofType:"),
 		Fn:  onAudio,
+	}, {
+		Cmd: objc.RegisterName("stream:didStopWithError:"),
+		Fn:  onStreamStopped,
 	}})
 	return err
 }
@@ -190,6 +193,7 @@ func NewSource() (Source, error) {
 
 type macCapture struct {
 	out    func([]float32, time.Time)
+	fail   func(error)
 	stream objc.ID
 	output objc.ID
 
@@ -198,12 +202,12 @@ type macCapture struct {
 	pcm    []float32
 }
 
-func (macSource) Open(out func([]float32, time.Time)) (Capture, error) {
+func (macSource) Open(out func([]float32, time.Time), fail func(error)) (Capture, error) {
 	display, err := mainSCDisplay()
 	if err != nil {
 		return nil, err
 	}
-	c := &macCapture{out: out}
+	c := &macCapture{out: out, fail: fail}
 	withPool(func() {
 		defer display.Send(sel("release"))
 		filter := class("SCContentFilter").Send(sel("alloc")).Send(sel("initWithDisplay:excludingWindows:"), display, class("NSArray").Send(sel("array")))
@@ -218,11 +222,12 @@ func (macSource) Open(out func([]float32, time.Time)) (Capture, error) {
 		cfg.Send(sel("setSampleRate:"), uintptr(SampleRate))
 		cfg.Send(sel("setChannelCount:"), uintptr(Channels))
 		cfg.Send(sel("setExcludesCurrentProcessAudio:"), true)
-		c.stream = class("SCStream").Send(sel("alloc")).Send(sel("initWithFilter:configuration:delegate:"), filter, cfg, objc.ID(0))
 		c.output = objc.ID(outputClass).Send(sel("alloc")).Send(sel("init"))
 		capturesMu.Lock()
 		byOutput[c.output] = c
 		capturesMu.Unlock()
+		// output 同时是 delegate（SCStream 不 retain 它，output 在 stream 之后释放）。
+		c.stream = class("SCStream").Send(sel("alloc")).Send(sel("initWithFilter:configuration:delegate:"), filter, cfg, c.output)
 		queue := dispatchQueueCreate("com.vuiki.portal.audio\x00", 0)
 		defer dispatchRelease(queue) // addStreamOutput 自己 retain 了队列
 		var nsErr objc.ID
@@ -317,6 +322,22 @@ func mainSCDisplay() (objc.ID, error) {
 		default:
 		}
 		return 0, errors.New("audio: SCShareableContent timed out")
+	}
+}
+
+// onStreamStopped 是 SCStreamDelegate 的回调：系统停掉了采集（拔掉显示器、停止共享、撤销权限……），之后不会再有声音。
+func onStreamStopped(self objc.ID, _ objc.SEL, _ objc.ID, nsErr objc.ID) {
+	capturesMu.Lock()
+	c := byOutput[self]
+	capturesMu.Unlock()
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if !closed {
+		c.fail(fmt.Errorf("audio: SCStream stopped: %s", describe(nsErr)))
 	}
 }
 

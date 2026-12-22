@@ -108,5 +108,5 @@
   "audio.idle": "idle",
   "audio.disabled": "off ({{.Reason}})",
   "reason.audioUnsupported": "not supported on this machine",
-  "notice.audioError": "Could not capture System Audio, will retry when someone listens: {{.Err}}"
+  "notice.audioError": "Could not capture System Audio, retrying while someone is listening: {{.Err}}"
 }

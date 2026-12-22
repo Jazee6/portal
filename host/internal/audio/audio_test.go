@@ -12,6 +12,7 @@ import (
 type fakeSource struct {
 	mu     sync.Mutex
 	out    func([]float32, time.Time)
+	fail   func(error)
 	opens  int
 	closes int
 	err    error
@@ -19,7 +20,7 @@ type fakeSource struct {
 	block chan struct{}
 }
 
-func (s *fakeSource) Open(out func([]float32, time.Time)) (Capture, error) {
+func (s *fakeSource) Open(out func([]float32, time.Time), fail func(error)) (Capture, error) {
 	if s.block != nil {
 		<-s.block
 	}
@@ -29,7 +30,7 @@ func (s *fakeSource) Open(out func([]float32, time.Time)) (Capture, error) {
 		return nil, s.err
 	}
 	s.opens++
-	s.out = out
+	s.out, s.fail = out, fail
 	return fakeCapture{s}, nil
 }
 
@@ -236,6 +237,64 @@ func TestHubOpenError(t *testing.T) {
 	h.SetListening(w, false)
 	h.SetListening(w, true)
 	waitStatus(t, h, active)
+}
+
+// 打开失败后仍有收听者时自动重试；运行中断后也重新打开。相同的错误只通知一次。
+func TestHubRetries(t *testing.T) {
+	oldMin, oldMax := retryMin, retryMax
+	retryMin, retryMax = 5*time.Millisecond, 10*time.Millisecond
+	defer func() { retryMin, retryMax = oldMin, oldMax }()
+	src := &fakeSource{err: errors.New("no device")}
+	var mu sync.Mutex
+	errs := 0
+	h := NewHub(src, func(s Status) {
+		mu.Lock()
+		defer mu.Unlock()
+		if s.Err != nil {
+			errs++
+		}
+	})
+	defer h.Close()
+	w := &fakeWriter{}
+	h.SetListening(w, true)
+	time.Sleep(50 * time.Millisecond)
+	src.mu.Lock()
+	src.err = nil
+	src.mu.Unlock()
+	waitStatus(t, h, active)
+	mu.Lock()
+	if errs != 1 {
+		t.Errorf("相同的错误通知了 %d 次", errs)
+	}
+	mu.Unlock()
+
+	src.mu.Lock()
+	fail := src.fail
+	src.mu.Unlock()
+	fail(errors.New("stream stopped"))
+	waitStatus(t, h, func(s Status) bool { opens, closes := src.counts(); return s.Active && opens == 2 && closes == 1 })
+	// 旧采集迟到的中断不影响新的。
+	fail(errors.New("stream stopped"))
+	time.Sleep(20 * time.Millisecond)
+	if opens, _ := src.counts(); opens != 2 {
+		t.Errorf("打开了 %d 次", opens)
+	}
+
+	// 没有收听者时不再重试。
+	src.mu.Lock()
+	src.err = errors.New("no device")
+	fail = src.fail
+	src.mu.Unlock()
+	fail(errors.New("stream stopped"))
+	waitStatus(t, h, func(s Status) bool { return s.Err != nil })
+	h.SetListening(w, false)
+	src.mu.Lock()
+	src.err = nil
+	src.mu.Unlock()
+	time.Sleep(50 * time.Millisecond)
+	if opens, _ := src.counts(); opens != 2 {
+		t.Errorf("没有收听者时又打开了（%d 次）", opens)
+	}
 }
 
 // 打开采集很慢（锁屏时 SCK 要等到超时）：SetListening 和其他方法不等它；打开期间收听者都走了，打开完成后直接关掉。

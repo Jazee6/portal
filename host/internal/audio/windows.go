@@ -122,7 +122,8 @@ type winCapture struct {
 	done chan struct{}
 }
 
-func (winSource) Open(out func([]float32, time.Time)) (Capture, error) {
+// Open 不用 fail：设备换了或失效时 run 自己重新打开。
+func (winSource) Open(out func([]float32, time.Time), _ func(error)) (Capture, error) {
 	c := &winCapture{out: out, stop: make(chan struct{}), done: make(chan struct{})}
 	ready := make(chan error, 1)
 	go c.run(ready)

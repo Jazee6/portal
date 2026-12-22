@@ -36,7 +36,7 @@ const (
 	NoticeHDRFallback
 	// NoticeOpenH264：没有硬件编码器，Desktop 用上了 OpenH264；Err 非空时是加载（下载）失败。
 	NoticeOpenH264
-	// NoticeAudioError：打不开 System Audio 的采集（见 Notice.Err），下次有人收听时重试。
+	// NoticeAudioError：打不开 System Audio 的采集或采集中断（见 Notice.Err），有人收听时自动重试。
 	NoticeAudioError
 	// NoticeTurnQuota：本 Portal 用完了 Beacon 的 TURN 配额，需要中继的连接会断开（每个 Portal 只提示一次）。
 	NoticeTurnQuota

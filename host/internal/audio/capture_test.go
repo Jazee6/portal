@@ -35,7 +35,7 @@ func TestCaptureReal(t *testing.T) {
 		calls++
 		last = at
 		all = append(all, pcm...)
-	})
+	}, func(err error) { t.Errorf("采集中断：%v", err) })
 	if err != nil {
 		t.Fatal(err)
 	}

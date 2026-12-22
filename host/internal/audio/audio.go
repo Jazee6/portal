@@ -30,7 +30,8 @@ const (
 type Source interface {
 	// Open 开始采集默认输出设备的系统混音。out 在同一个 goroutine 上按顺序调用，pcm 是 48 kHz 立体声交错的 float32，
 	// at 是 pcm 第一个样本的采集时刻。out 不能在 Open 返回之前调用；回调里不能保留 pcm。
-	Open(out func(pcm []float32, at time.Time)) (Capture, error)
+	// fail 在采集中断、不会自己恢复时调用，在任意 goroutine 上；调用方随后仍会 Close 这次采集。
+	Open(out func(pcm []float32, at time.Time), fail func(error)) (Capture, error)
 }
 
 // Capture 是一次采集。
@@ -48,9 +49,18 @@ type Writer interface {
 type Status struct {
 	// Active：正在采集并转发。
 	Active bool
-	// Err 是最近一次打开采集的错误，打开成功后清除。
+	// Err 是最近一次打开采集失败或采集中断的错误，打开成功后清除。
 	Err error
 }
+
+// 采集打开失败或中断后，仍有收听者时的重试间隔（可在测试中调整）。
+var (
+	retryMin = time.Second
+	retryMax = 30 * time.Second
+)
+
+// retryReset：运行了这么久才中断的采集，重试间隔从头算。
+const retryReset = 30 * time.Second
 
 // Hub 管理采集与编码：至少有一个收听者时打开，最后一个收听者离开 idleClose 之后关闭。
 type Hub struct {
@@ -67,9 +77,13 @@ type Hub struct {
 	opening bool
 	closed  bool
 	idle    *time.Timer
-	ceiling int
-	est     int
-	status  Status
+	// retry 是安排好的重新打开，retryWait 是上次的间隔；openedAt 是最近一次打开成功的时间。
+	retry     *time.Timer
+	retryWait time.Duration
+	openedAt  time.Time
+	ceiling   int
+	est       int
+	status    Status
 
 	// enc 以下只在采集回调与 setRate 中使用，由 encMu 保护。
 	encMu    sync.Mutex
@@ -126,6 +140,7 @@ func (h *Hub) SetListening(w Writer, on bool) {
 		h.open()
 		return
 	}
+	h.stopRetry()
 	if (h.capture != nil || h.opening) && h.idle == nil {
 		h.idle = time.AfterFunc(idleClose, h.closeIdle)
 	}
@@ -163,6 +178,7 @@ func (h *Hub) open() {
 	if h.capture != nil || h.opening || h.closed {
 		return
 	}
+	h.stopRetry()
 	enc, err := newEncoder(h.currentRate())
 	if err != nil {
 		h.setStatus(Status{Err: err})
@@ -177,8 +193,61 @@ func (h *Hub) open() {
 	go h.opened(gen, h.src.Open)
 }
 
-func (h *Hub) opened(gen int, open func(func([]float32, time.Time)) (Capture, error)) {
-	c, err := open(func(pcm []float32, at time.Time) { h.onPCM(gen, pcm, at) })
+// scheduleRetry 在仍有收听者时退避后重新打开采集；调用方持有 h.mu。
+func (h *Hub) scheduleRetry() {
+	if h.closed || len(h.listeners) == 0 || h.retry != nil {
+		return
+	}
+	h.retryWait = min(max(h.retryWait*2, retryMin), retryMax)
+	var t *time.Timer
+	t = time.AfterFunc(h.retryWait, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.retry != t {
+			return
+		}
+		h.retry = nil
+		if len(h.listeners) > 0 {
+			h.open()
+		}
+	})
+	h.retry = t
+}
+
+func (h *Hub) stopRetry() {
+	if h.retry != nil {
+		h.retry.Stop()
+		h.retry = nil
+	}
+}
+
+// failed 处理运行中断的采集：关掉它，仍有收听者时退避后重新打开。
+func (h *Hub) failed(gen int, err error) {
+	h.mu.Lock()
+	h.encMu.Lock()
+	current := gen == h.gen
+	if current && h.opening {
+		// 打开还没返回就中断了：作废，由 opened 关掉并重试。
+		h.gen++
+		h.enc = nil
+	}
+	h.encMu.Unlock()
+	if !current || h.capture == nil {
+		h.mu.Unlock()
+		return
+	}
+	c := h.stop()
+	h.setStatus(Status{Err: err})
+	if time.Since(h.openedAt) >= retryReset {
+		h.retryWait = 0
+	}
+	h.scheduleRetry()
+	h.mu.Unlock()
+	c.Close()
+}
+
+func (h *Hub) opened(gen int, open func(func([]float32, time.Time), func(error)) (Capture, error)) {
+	c, err := open(func(pcm []float32, at time.Time) { h.onPCM(gen, pcm, at) }, func(err error) { go h.failed(gen, err) })
 	h.mu.Lock()
 	h.opening = false
 	h.encMu.Lock()
@@ -193,10 +262,11 @@ func (h *Hub) opened(gen int, open func(func([]float32, time.Time)) (Capture, er
 			h.encMu.Unlock()
 		}
 		h.setStatus(Status{Err: err})
+		h.scheduleRetry()
 		h.mu.Unlock()
 		return
 	case !current || h.closed || len(h.listeners) == 0:
-		// 打开期间收听者都走了（或 Hub 已关闭）：不保留。
+		// 打开期间收听者都走了、采集已经中断（或 Hub 已关闭）：不保留。
 		if current {
 			h.encMu.Lock()
 			h.gen++
@@ -207,11 +277,12 @@ func (h *Hub) opened(gen int, open func(func([]float32, time.Time)) (Capture, er
 			h.idle.Stop()
 			h.idle = nil
 		}
+		h.scheduleRetry()
 		h.mu.Unlock()
 		c.Close()
 		return
 	}
-	h.capture = c
+	h.capture, h.openedAt = c, time.Now()
 	h.setStatus(Status{Active: true})
 	h.mu.Unlock()
 }
@@ -232,7 +303,8 @@ func (h *Hub) stop() Capture {
 }
 
 func (h *Hub) setStatus(s Status) {
-	if s == h.status {
+	// 重试时每次都是新的错误值，内容相同就不再通知。
+	if s == h.status || (s.Err != nil && h.status.Err != nil && s.Err.Error() == h.status.Err.Error()) {
 		return
 	}
 	h.status = s
@@ -256,6 +328,7 @@ func (h *Hub) Close() {
 		h.idle.Stop()
 		h.idle = nil
 	}
+	h.stopRetry()
 	c := h.stop()
 	h.mu.Unlock()
 	if c != nil {

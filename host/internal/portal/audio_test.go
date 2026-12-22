@@ -25,7 +25,7 @@ type fakeAudioCapture struct {
 	once sync.Once
 }
 
-func (f *fakeAudio) Open(out func([]float32, time.Time)) (audio.Capture, error) {
+func (f *fakeAudio) Open(out func([]float32, time.Time), _ func(error)) (audio.Capture, error) {
 	f.opens.Add(1)
 	f.open.Add(1)
 	c := &fakeAudioCapture{f: f, stop: make(chan struct{})}
