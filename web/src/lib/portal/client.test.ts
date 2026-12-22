@@ -479,6 +479,81 @@ describe("链接进入", () => {
     expect(hello?.resumeToken).toEqual(new Uint8Array(32).fill(7));
   });
 
+  test("续连时名额已满或限流：退避重试，不结束会话", async () => {
+    storeLink(host.portalKey);
+    const c = newClient();
+    c.enter("Alice");
+    await until(c, (st) => st.phase === "admitted");
+    const deliver = FakeSocket.prototype.deliver;
+    const reasons = [
+      DisconnectReason.PORTAL_BUSY,
+      DisconnectReason.RATE_LIMITED,
+    ];
+    const at: number[] = [];
+    FakeSocket.prototype.deliver = function (f: FrameInit) {
+      const reason = f?.case === "welcome" ? reasons.shift() : undefined;
+      if (f?.case === "welcome") at.push(Date.now());
+      if (reason === undefined) return deliver.call(this, f);
+      deliver.call(this, { case: "disconnected", value: { reason } });
+      this.close();
+    };
+    try {
+      sockets[0]!.close();
+      await vi.waitFor(
+        () => {
+          expect(sockets.length).toBe(4);
+          expect(c.getState()).toMatchObject({
+            phase: "admitted",
+            rtc: "connecting",
+          });
+        },
+        { timeout: 8000 },
+      );
+      // 第二次被拒后的等待加倍。
+      expect(at[2]! - at[1]!).toBeGreaterThan(1900);
+    } finally {
+      FakeSocket.prototype.deliver = deliver;
+    }
+  }, 10_000);
+
+  test("首次进入时名额已满：直接结束", async () => {
+    host.hello = "silent";
+    storeLink(host.portalKey);
+    const c = newClient({ replyTimeoutMs: 5000 });
+    c.enter("Alice");
+    await vi.waitFor(() => expect(hello).not.toBeNull());
+    sockets[0]!.deliver({
+      case: "disconnected",
+      value: { reason: DisconnectReason.PORTAL_BUSY },
+    });
+    expect(await until(c, (st) => st.phase === "closed")).toMatchObject({
+      reason: "portalBusy",
+    });
+  });
+
+  test("反复接纳但 P2P 一直连不上：续连窗口到期后结束", async () => {
+    storeLink(host.portalKey);
+    const c = newClient();
+    c.enter("Alice");
+    await until(c, (st) => st.phase === "admitted");
+    sockets[0]!.close();
+    await vi.waitFor(() => expect(sockets.length).toBe(2), { timeout: 3000 });
+    await until(c, (st) => st.phase === "admitted" && st.rtc === "connecting");
+    const now = Date.now();
+    const spy = vi.spyOn(Date, "now").mockReturnValue(now + 61_000);
+    try {
+      sockets[1]!.close();
+      await vi.waitFor(() =>
+        expect(c.getState()).toMatchObject({
+          phase: "closed",
+          reason: "connectionLost",
+        }),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   test("接纳前信令断开", async () => {
     host.hello = "silent";
     storeLink(host.portalKey);

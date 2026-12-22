@@ -137,6 +137,9 @@ type ControlListener = (
 ) => void;
 
 const RESUME_WINDOW_MS = 60_000;
+const RESUME_RETRY_MS = 1000;
+// 续连时 Beacon 报名额已满或限流，每次等待加倍，最多这么久：来源的频率限制按分钟算，一直每秒重试只会耗尽它。
+const RESUME_BACKOFF_MAX_MS = 10_000;
 // WebSocket.OPEN（测试里的 WebSocket 是替身，不用它的静态常量）。
 const WS_OPEN = 1;
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -261,6 +264,8 @@ export class PortalClient {
 
   // 续连。
   private resumeDeadline = 0;
+  // 续连中连续被 Beacon 以名额已满或限流拒绝的次数（见 RESUME_BACKOFF_MAX_MS）。
+  private resumeRefused = 0;
   private resumeTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
   private hostOnline = false;
@@ -306,6 +311,7 @@ export class PortalClient {
     clearTimeout(this.resumeTimer);
     this.resumeTimer = undefined;
     this.resumeDeadline = 0;
+    this.resumeRefused = 0;
     this.turnQuotaExceeded = false;
     const stored = storage.load(this.portalId);
     if (!stored) return this.close("linkInvalid");
@@ -325,6 +331,7 @@ export class PortalClient {
     this.portalKey = null;
     this.resumeToken = null;
     this.resumeDeadline = 0;
+    this.resumeRefused = 0;
     this.turnQuotaExceeded = false;
     // 旧链接留下的凭据已经作废：Join 失败后的“重试”不能拿它去连。
     storage.forget(this.portalId);
@@ -498,7 +505,21 @@ export class PortalClient {
     if (reason === DisconnectReason.PORTAL_NOT_FOUND && this.resumeToken) {
       return this.close("portalClosed");
     }
-    this.close(map[reason] ?? "network");
+    const mapped = map[reason] ?? "network";
+    // 续连时名额已满或限流多半是暂时的：在续连窗口内退避重试，不丢掉页面上的状态（如未保存的编辑）。
+    if (
+      (reason === DisconnectReason.PORTAL_BUSY ||
+        reason === DisconnectReason.RATE_LIMITED) &&
+      this.state.phase === "admitted" &&
+      this.state.rtc !== "connected"
+    ) {
+      const delay = Math.min(
+        RESUME_RETRY_MS * 2 ** this.resumeRefused++,
+        RESUME_BACKOFF_MAX_MS,
+      );
+      return this.lost(mapped, delay);
+    }
+    this.close(mapped);
   }
 
   // WebSocket 意外断开。
@@ -767,8 +788,7 @@ export class PortalClient {
   private onAdmitted(a: { accessLevel: AccessLevel; resumeToken: Uint8Array }) {
     this.admitted = true;
     this.resumeToken = copy(a.resumeToken);
-    // TURN 已被吊销时，重新进入不算恢复：只能中继的连接会一直连不上，续连窗口到期后结束。
-    if (!this.turnQuotaExceeded) this.resumeDeadline = 0;
+    // 重新接纳不算恢复，续连期限要等 control 通道打开才清零：P2P 一直连不上时，窗口到期后结束。
     storage.update(this.portalId, { resumeToken: this.resumeToken });
     this.set({
       phase: "admitted",
@@ -878,6 +898,7 @@ export class PortalClient {
       clearTimeout(this.connectTimer);
       this.connectTimer = undefined;
       this.resumeDeadline = 0;
+      this.resumeRefused = 0;
       this.patchAdmitted({ rtc: "connected" });
       void this.updateRoute();
     };
@@ -1075,7 +1096,7 @@ export class PortalClient {
   // ===== 断线与续连 =====
 
   // 已接纳之后断线：凭 resumeToken 在 60 秒内重试，否则结束。
-  private lost(reason: CloseReason) {
+  private lost(reason: CloseReason, delayMs = RESUME_RETRY_MS) {
     if (this.disposed || this.state.phase === "closed") return;
     if (!this.resumeToken || !this.portalKey) return this.close(reason);
     const now = Date.now();
@@ -1089,7 +1110,7 @@ export class PortalClient {
     this.resumeTimer = setTimeout(() => {
       this.resumeTimer = undefined;
       if (!this.disposed && this.state.phase === "admitted") this.connect(null);
-    }, 1000);
+    }, delayMs);
   }
 
   private close(reason: CloseReason) {
