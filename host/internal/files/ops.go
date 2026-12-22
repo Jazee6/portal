@@ -85,16 +85,17 @@ func (f *FS) List(p string) (*portalv1.FsDirectory, error) {
 		}
 		return out, nil
 	}
+	// 打开之前先确认是目录：打开没有写入方的 FIFO 会一直阻塞。
+	if st, err := l.b.Stat(l.name); err != nil {
+		return nil, err
+	} else if !st.IsDir() {
+		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_NOT_A_DIRECTORY, "%s", l.virtual)
+	}
 	d, err := l.b.Open(l.name)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = d.Close() }()
-	if st, err := d.Stat(); err != nil {
-		return nil, err
-	} else if !st.IsDir() {
-		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_NOT_A_DIRECTORY, "%s", l.virtual)
-	}
 	names, err := d.Readdirnames(-1)
 	if err != nil {
 		return nil, err
@@ -166,11 +167,29 @@ func (f *FS) Rename(from, to string) error {
 	if err != nil {
 		return err
 	}
-	// 不区分大小写的文件系统上，"a" → "A" 找到的是同一项。
-	if dst, err := b.b.Lstat(b.name); err == nil && !os.SameFile(src, dst) {
+	if dst, err := b.b.Lstat(b.name); err == nil && (!os.SameFile(src, dst) || f.listed(b, baseName(a.virtual))) {
 		return errorf(portalv1.ErrorCode_ERROR_CODE_ALREADY_EXISTS, "%s", b.virtual)
 	}
 	return a.b.Rename(a.name, b.name)
+}
+
+// listed 报告 l 所在的目录里是否真有一项叫这个名字（不计 from 这一项）。不区分大小写的文件系统上，
+// "a" → "A" 找到的是同一项，目录里却没有 "A"；硬链接则两个名字都在，系统的 rename 会什么都不做还返回成功。
+func (f *FS) listed(l loc, from string) bool {
+	dir, err := f.resolve(parent(l.virtual))
+	if err != nil {
+		return false
+	}
+	d, err := dir.b.Open(dir.name)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = d.Close() }()
+	names, _ := d.Readdirnames(-1)
+	base := baseName(l.virtual)
+	return slices.ContainsFunc(names, func(n string) bool {
+		return n == base || (n != from && strings.EqualFold(n, base))
+	})
 }
 
 // Delete 递归删除；遇到错误时继续删除其余各项，返回第一个错误。

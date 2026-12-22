@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"slices"
 	"sync"
 	"time"
@@ -136,7 +137,7 @@ func (s *Service) uploadOpen(c *Conn, req *portalv1.UploadOpen) (*portalv1.Uploa
 		}
 		// 同一路径：正在接收数据的拒绝；之前中断的作废（多半是另一个标签页里丢了 transferId）。
 		u.mu.Lock()
-		active := u.att != nil
+		active := u.att != nil && !u.att.closed.Load()
 		if !active && u.state == stateOpen {
 			u.discard()
 		}
@@ -181,13 +182,20 @@ func targetMode(target loc) (mode fs.FileMode, exists bool) {
 	return fi.Mode().Perm(), true
 }
 
+// maxName 是文件名的上限：Linux 按字节算，macOS 与 Windows 按 UTF-16 单元算（不会比字节数多）。
+const maxName = 255
+
 // createPart 新建上传的临时文件 <目标>.portal-part。只新建、不打开已有的文件（O_EXCL 也不跟随符号链接）：
 // 已有同名文件（上次异常退出留下的、用户自己的，或指向别处的链接）时不动它，改用 <目标>.<随机>.portal-part。
+// 目标的名字太长、加不下后缀时用 .<随机>.portal-part。
 func (s *Service) createPart(target loc, perm fs.FileMode) (loc, *os.File, error) {
 	for i := range 4 {
 		name := target.virtual + PartSuffix
 		if i > 0 {
 			name = target.virtual + "." + newID()[:8] + PartSuffix
+		}
+		if len(baseName(name)) > maxName {
+			name = path.Join(parent(target.virtual), "."+newID()+PartSuffix)
 		}
 		part, err := s.fs.resolve(name)
 		if err != nil {
@@ -307,7 +315,7 @@ func (u *upload) detach(ch *channel, idle time.Duration) {
 
 func (u *upload) write(ch *channel, b []byte) {
 	u.mu.Lock()
-	if u.att != ch || u.state != stateOpen {
+	if u.att != ch || ch.closed.Load() || u.state != stateOpen {
 		u.mu.Unlock()
 		return
 	}
@@ -604,7 +612,17 @@ func (d *download) copyFile(w io.Writer) error {
 	if errors.Is(err, io.EOF) && uint64(n) < d.size-d.offset {
 		return errorf(portalv1.ErrorCode_ERROR_CODE_FILE_CHANGED, "%s shrank", d.l.virtual)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	// 发送期间被改写（长度可能不变）：对方拿到的是新旧混合的内容。
+	if fi, err = f.Stat(); err != nil {
+		return err
+	}
+	if uint64(fi.Size()) != d.size || fi.ModTime().UnixMilli() != d.mtime {
+		return errorf(portalv1.ErrorCode_ERROR_CODE_FILE_CHANGED, "%s changed while downloading", d.l.virtual)
+	}
+	return nil
 }
 
 // chunkWriter 把字节流切成不超过 cap(buf) 的消息发送。

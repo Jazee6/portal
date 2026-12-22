@@ -300,26 +300,35 @@ func (p *Portal) openFilesChannel(c *controller, dc *webrtc.DataChannel, in *cha
 				return
 			}
 			sink, maxMsg := rtc.NewSender(dc), c.peer.MaxMessageSize()
-			var handler func([]byte)
-			var closeFn func()
+			attach := func(handler func([]byte), closeFn func()) {
+				dc.OnClose(closeFn)
+				// 已缓存的上传数据先写完再关闭，续传才能从写入的位置继续。
+				in.set(handler, func() {
+					if s := dc.ReadyState(); s == webrtc.DataChannelStateClosing || s == webrtc.DataChannelStateClosed {
+						closeFn()
+					}
+				})
+			}
 			if label == "fs" {
 				conn := p.files.OpenFs(c.id, sink, maxMsg)
-				handler, closeFn = conn.Handle, conn.Close
-			} else {
+				attach(conn.Handle, conn.Close)
+				return
+			}
+			// 接入传输要拿它的锁，磁盘挂起时可能一直等：不占住事件循环。
+			go func() {
 				f, err := p.files.AttachFile(c.id, strings.TrimPrefix(label, "file:"), sink, maxMsg)
 				if err != nil {
 					_ = dc.Close()
 					return
 				}
-				handler, closeFn = f.Write, f.Close
-			}
-			dc.OnClose(closeFn)
-			// 已缓存的上传数据先写完再关闭，续传才能从写入的位置继续。
-			in.set(handler, func() {
-				if s := dc.ReadyState(); s == webrtc.DataChannelStateClosing || s == webrtc.DataChannelStateClosed {
-					closeFn()
-				}
-			})
+				attach(f.Write, f.Close)
+				p.post(func() {
+					// 接入期间离开或降为 View 的，DetachController 可能没赶上这条通道。
+					if p.controllers[c.id] != c || p.capabilityError(c, portalv1.Capability_CAPABILITY_FILES) != 0 {
+						f.Close()
+					}
+				})
+			}()
 		})
 	})
 }

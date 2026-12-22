@@ -120,7 +120,7 @@ func (s *Service) track(controllerID string, sink Sink, onClose func()) *channel
 	return c
 }
 
-// close 关闭通道。可重复调用；调用方不能持有 upload / download 的锁（onClose 会获取它们）。
+// close 关闭通道。可重复调用，不阻塞。
 func (c *channel) close() {
 	if !c.closed.CompareAndSwap(false, true) {
 		return
@@ -136,8 +136,9 @@ func (c *channel) close() {
 	c.s.chMu.Unlock()
 	// Pion 关闭通道时可能同步回调 OnClose，不在调用方的上下文里关闭。
 	go func() { _ = c.sink.Close() }()
+	// onClose 要拿传输的锁，磁盘挂起时写盘会一直占着它：不能让调用方（Portal 的事件循环）跟着等。
 	if c.onClose != nil {
-		c.onClose()
+		go c.onClose()
 	}
 }
 

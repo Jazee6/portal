@@ -1053,3 +1053,30 @@ func TestListChunks(t *testing.T) {
 func itoa(i int) string {
 	return strings.TrimLeft(string([]byte{byte('0' + i/100), byte('0' + i/10%10), byte('0' + i%10)}), "")
 }
+
+// 名字接近上限（加不下 .portal-part 后缀）的文件也能上传。
+func TestUploadLongName(t *testing.T) {
+	s, dir := newService(t)
+	c := newClient(t, s)
+	p := "/" + strings.Repeat("n", 250)
+	data := []byte("hello")
+	r := c.do(uploadOpen(p, uint64(len(data)), false, ""))
+	if errOf(r) != nil {
+		t.Fatal(errOf(r))
+	}
+	id := r.GetUploadOpened().GetTransferId()
+	f, err := s.AttachFile("c", id, newSink(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Write(data)
+	if r := c.do(commit(id, data)); errOf(r) != nil {
+		t.Fatal(errOf(r))
+	}
+	if _, err := os.Stat(filepath.Join(dir, p)); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".*"+PartSuffix)); len(left) != 0 {
+		t.Fatalf("留下临时文件：%v", left)
+	}
+}
