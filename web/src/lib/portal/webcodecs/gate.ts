@@ -95,6 +95,31 @@ export class DecodeGate {
   }
 }
 
+// 看门狗检查的间隔，以及连续多少次“收包在涨、worker 却什么都没收到”才请求关键帧。
+export const STALL_CHECK_MS = 1000;
+const STALL_CHECKS = 2;
+
+// StallWatch 发现丢包后组不出帧的情况：H.264 / HEVC 有一个包始终没补回来时，浏览器不再把之后的帧交给 worker，
+// DecodeGate 也就看不到丢帧，而 Host 忽略这个 Controller 的 PLI，画面会一直冻结到下一个周期关键帧。
+// 画面静止时没有包，不算。
+export class StallWatch {
+  private packets = -1;
+  private heard = -1;
+  private stalled = 0;
+
+  // packets 是累计收包数，heard 是累计收到的 worker 消息数。返回是否该请求关键帧。
+  check(packets: number, heard: number): boolean {
+    const silent =
+      this.packets >= 0 && packets > this.packets && heard === this.heard;
+    this.packets = packets;
+    this.heard = heard;
+    this.stalled = silent ? this.stalled + 1 : 0;
+    if (this.stalled < STALL_CHECKS) return false;
+    this.stalled = 0;
+    return true;
+  }
+}
+
 // AV1 固定为 Main profile、8 bit（见 ADR-0008）；level 只是提示，取 5.3（seq_level_idx 15）覆盖原生档。
 export const AV1_CODEC = "av01.0.15M.08";
 

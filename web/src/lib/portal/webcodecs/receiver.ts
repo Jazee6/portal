@@ -9,6 +9,7 @@ import type {
   ToWorker,
   TransformOptions,
 } from "./messages";
+import { STALL_CHECK_MS, StallWatch } from "./gate";
 
 // aux 为真时是色度辅助轨（4:4:4）的帧，rtp 与主视频轨用同一个时钟（见 ./chroma.ts）。
 export type FrameListener = (
@@ -46,10 +47,14 @@ export class WebCodecsReceiver {
   private frameListener: FrameListener | null = null;
   private failListeners = new Set<(reason: string) => void>();
   private stats: WebCodecsStats = EMPTY_STATS;
+  // worker 发来的消息数（有帧到达就有消息），看门狗据此判断是否还有帧到达 worker。
+  private heard = 0;
+  private watchdog: ReturnType<typeof setInterval> | undefined;
 
   constructor(private readonly client: PortalClient) {
     client.onDispose(() => {
       this.frameListener = null;
+      clearInterval(this.watchdog);
       this.port = this.auxPort = null;
       this.worker?.terminate();
       this.worker = null;
@@ -64,7 +69,42 @@ export class WebCodecsReceiver {
     if (on === this.enabled) return;
     this.enabled = on;
     this.stats = EMPTY_STATS;
+    clearInterval(this.watchdog);
+    if (on) this.startWatchdog();
     this.apply();
+  }
+
+  // 收包在涨但没有帧到达 worker 时请求关键帧（见 StallWatch）。
+  private startWatchdog() {
+    let watch = new StallWatch();
+    let watched: RTCRtpReceiver | null = null;
+    this.watchdog = setInterval(() => {
+      const r = this.receiver;
+      if (!r || !this.port) return;
+      if (r !== watched) {
+        watched = r;
+        watch = new StallWatch();
+      }
+      const w = watch;
+      const heard = this.heard;
+      void r.getStats().then(
+        (stats) => {
+          let packets = 0;
+          stats.forEach((s) => {
+            if (s.type === "inbound-rtp") packets += s.packetsReceived ?? 0;
+          });
+          if (w.check(packets, heard) && this.enabled && r === this.receiver)
+            this.requestKeyframe();
+        },
+        () => {},
+      );
+    }, STALL_CHECK_MS);
+  }
+
+  private requestKeyframe() {
+    void this.client
+      .request({ request: { case: "requestKeyframe", value: {} } })
+      .catch(() => {});
   }
 
   // 画面组件接收解出的帧；同一时刻只有一个组件。没有组件时帧直接丢掉。
@@ -198,6 +238,7 @@ export class WebCodecsReceiver {
   }
 
   private onMessage(m: ToMain) {
+    this.heard++;
     switch (m.type) {
       case "frame":
         if (this.enabled && this.frameListener)
@@ -205,9 +246,7 @@ export class WebCodecsReceiver {
         else m.frame.close();
         break;
       case "keyframe":
-        void this.client
-          .request({ request: { case: "requestKeyframe", value: {} } })
-          .catch(() => {});
+        this.requestKeyframe();
         break;
       case "codec":
         this.stats = { ...this.stats, codec: m.codec };

@@ -120,6 +120,30 @@ describe("WebCodecsReceiver", () => {
     expect(failed).toHaveBeenCalledWith("worker: 404");
   });
 
+  it("asks for a keyframe when packets arrive but no frame reaches the worker", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, receiver, requests } = setup();
+      let packets = 0;
+      (receiver() as unknown as { getStats: unknown }).getStats = async () =>
+        new Map([
+          ["v", { type: "inbound-rtp", packetsReceived: (packets += 50) }],
+        ]);
+      const rx = new WebCodecsReceiver(client);
+      rx.setEnabled(true);
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(requests).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(requests).toEqual(["requestKeyframe"]);
+      rx.setEnabled(false);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(requests).toEqual(["requestKeyframe"]);
+      transformOf(receiver())!.options.port.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("attaches the chroma aux receiver in aux mode, only once path B is on", async () => {
     const { client, receiver, addAux, requests } = setup();
     const rx = new WebCodecsReceiver(client);

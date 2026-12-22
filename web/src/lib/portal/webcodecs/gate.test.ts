@@ -7,6 +7,7 @@ import {
   decoderCodec,
   h264Codec,
   RtpClock,
+  StallWatch,
 } from "./gate";
 
 const h264 = (
@@ -163,5 +164,28 @@ describe("RtpClock", () => {
     expect(c.micros(0x200 + 90_000)).toBe(
       Math.round(((0x300 + 90_000) * 100) / 9),
     );
+  });
+});
+
+describe("StallWatch", () => {
+  it("收包在涨、连续两次没有帧到达时请求关键帧，之后重新计", () => {
+    const w = new StallWatch();
+    expect(w.check(100, 5)).toBe(false);
+    expect(w.check(200, 5)).toBe(false);
+    expect(w.check(300, 5)).toBe(true);
+    expect(w.check(400, 5)).toBe(false);
+    expect(w.check(500, 5)).toBe(true);
+  });
+
+  it("画面静止（没有包）或有帧到达时不请求", () => {
+    const w = new StallWatch();
+    w.check(100, 5);
+    expect(w.check(100, 5)).toBe(false);
+    expect(w.check(100, 5)).toBe(false);
+    // 一个包刚到、帧消息晚一步：下一次就归零。
+    expect(w.check(101, 5)).toBe(false);
+    expect(w.check(101, 6)).toBe(false);
+    expect(w.check(200, 7)).toBe(false);
+    expect(w.check(300, 8)).toBe(false);
   });
 });
