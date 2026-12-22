@@ -247,6 +247,7 @@ func openDevice(enum com) (*device, error) {
 		d.client.release()
 		d.client = 0
 		if err := d.initMix(dev); err != nil {
+			d.client.release()
 			return nil, err
 		}
 	}
@@ -283,8 +284,8 @@ func (d *device) initMix(dev com) error {
 	defer syscallN(procCoTaskMemFree, p)
 	f := (*waveFormatExtensible)(cPtr(p))
 	float := f.FormatTag == waveFormatIEEEFloat || (f.FormatTag == waveFormatTagExtensible && f.SubFormat == subtypeIEEEFloat)
-	if !float || f.BitsPerSample != 32 || f.Channels == 0 {
-		return fmt.Errorf("audio: unsupported mix format (tag 0x%x, %d bit)", f.FormatTag, f.BitsPerSample)
+	if !float || f.BitsPerSample != 32 || f.Channels == 0 || f.SamplesPerSec == 0 {
+		return fmt.Errorf("audio: unsupported mix format (tag 0x%x, %d bit, %d ch, %d Hz)", f.FormatTag, f.BitsPerSample, f.Channels, f.SamplesPerSec)
 	}
 	var mask uint32
 	if f.FormatTag == waveFormatTagExtensible {
