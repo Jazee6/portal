@@ -20,6 +20,8 @@ type flakySource struct {
 	// entered 在进入 Open 时递增（在等待 block 之前）。
 	entered atomic.Int32
 	fails   atomic.Int32
+	// failErr 是 fails 用的错误，nil 时为普通错误。
+	failErr error
 	opens   atomic.Int32
 	block   chan struct{}
 	last    atomic.Pointer[flakyStream]
@@ -36,6 +38,9 @@ func (f *flakySource) Open(_ string, cfg StreamConfig, out func(Sample)) (Stream
 	}
 	f.opens.Add(1)
 	if f.fails.Add(-1) >= 0 {
+		if f.failErr != nil {
+			return nil, f.failErr
+		}
 		return nil, errors.New("boom")
 	}
 	if cfg.Codec == CodecAV1 && f.av1Fails.Add(-1) >= 0 {
@@ -380,5 +385,61 @@ func TestHubAV1RuntimeFallback(t *testing.T) {
 	eventually(t, "通知回落", func() bool { return fallbacks.Load() == 1 })
 	if src.last.Load().codec != CodecH264 {
 		t.Fatal("旧采集的 Fail 又触发了重新打开")
+	}
+}
+
+// 采集打不开（锁屏、UAC）与编码无关：退避后按原来的编码重试，不停用 AV1。
+func TestHubCaptureErrorKeepsCodec(t *testing.T) {
+	shortRetry(t)
+	src := &flakySource{av1: true, failErr: captureError(errors.New("access denied"))}
+	src.fails.Store(3)
+	h := NewHub(src)
+	defer h.Close()
+	var fallbacks atomic.Int32
+	h.OnFallback(func(Codec, error) { fallbacks.Add(1) })
+	w := &countWriter{}
+	h.SetCodecs(w, []Codec{CodecAV1}, "")
+	if err := h.Attach("1", w); err != nil {
+		t.Fatal(err)
+	}
+	receives(t, h, src, w, CodecAV1)
+	if n := fallbacks.Load(); n != 0 {
+		t.Fatalf("不应停用 AV1，通知了 %d 次", n)
+	}
+}
+
+// 运行中采集中断，或 H.264 编码器出错：关掉这一路，退避后按原来的编码重新打开。
+func TestHubReopensAfterCaptureStops(t *testing.T) {
+	shortRetry(t)
+	for _, tc := range []struct {
+		codec Codec
+		err   error
+	}{
+		{CodecAV1, captureError(errors.New("stream stopped"))},
+		{CodecH264, captureError(errors.New("stream stopped"))},
+		{CodecH264, errors.New("encoder failed")},
+	} {
+		src := &flakySource{av1: tc.codec == CodecAV1}
+		h := NewHub(src)
+		w := &countWriter{}
+		h.SetCodecs(w, []Codec{CodecAV1}, "")
+		if err := h.Attach("1", w); err != nil {
+			t.Fatal(err)
+		}
+		receives(t, h, src, w, tc.codec)
+		old := src.last.Load()
+		old.fail(tc.err)
+		eventually(t, "重新打开", func() bool { return src.last.Load() != old })
+		receives(t, h, src, w, tc.codec)
+		if !old.closed.Load() {
+			t.Fatal("中断的采集没有关闭")
+		}
+		opens := src.opens.Load()
+		old.fail(tc.err)
+		time.Sleep(50 * time.Millisecond)
+		if src.opens.Load() != opens {
+			t.Fatal("旧采集的 Fail 又触发了重新打开")
+		}
+		h.Close()
 	}
 }

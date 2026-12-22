@@ -85,7 +85,8 @@ type StreamConfig struct {
 	// Codec 是编码。只有实现了 AV1Source 且 AV1() 为真的 Source 才会收到 CodecAV1；HEVCSource 同理收到 CodecHEVC，
 	// HDRSource 同理收到 CodecHEVC10（这时 Source 输出 BT.2020 PQ 的 10 bit 画面，码流的 VUI 也按此标记）。
 	Codec Codec
-	// Fail 在编码器运行中出错、无法继续时调用（只用于 H.264 以外的编码），在任意 goroutine 上，可以为 nil。
+	// Fail 在运行中出错、无法继续时调用（至多一次），在任意 goroutine 上，可以为 nil。标了 errCapture 的是采集中断，
+	// 其余是编码器出错：H.264 以外的编码不再使用，H.264 重新打开。Windows 的采集循环自己恢复，H.264 出错时不调用。
 	Fail func(error)
 	// Cursor 在光标的形状、位置或是否隐藏变化时调用，在任意 goroutine 上按顺序调用，不能在 Open 返回之前调用。
 	// 为 nil 时光标画进画面（macOS 打开 showsCursor）；取不到光标的平台也不调用。
@@ -160,6 +161,9 @@ var (
 	openRetryMax = 10 * time.Second
 )
 
+// retryReset：运行了这么久才中断的采集，重新打开的间隔从头算。
+const retryReset = 30 * time.Second
+
 // Hub 按显示器共享采集编码：每个显示器一个 Stream，编码结果写给所有观看该显示器的 Writer。
 type Hub struct {
 	src Source
@@ -191,8 +195,11 @@ type stream struct {
 	dead bool
 	// keyWanted：打开之前收到的关键帧请求。
 	keyWanted bool
-	// retry 是打开失败后的重试间隔。
-	retry   time.Duration
+	// retry 是打开失败或运行中断后的重试间隔；openedAt 是最近一次打开成功的时间。
+	retry    time.Duration
+	openedAt time.Time
+	// broken：打开还没返回，采集就已报告中断（见 streamFailed），打开完成后要重来。
+	broken  bool
 	viewers map[Writer]*viewer
 	// gen 在观看者增减时递增，用来作废延迟关闭。
 	gen      int
@@ -294,11 +301,13 @@ func (h *Hub) open(displayID string, st *stream) {
 	epoch, q, codec := st.epoch, h.encodeQuality(st), st.codec
 	fps, set := h.fpsCap(st), h.settings
 	h.mu.Unlock()
-	cfg := StreamConfig{Quality: q, FPS: fps, Buffer: set.Buffer, HighBitRate: set.HighBitRate, Codec: codec, Fail: func(err error) { h.codecFailed(st, epoch, err) },
+	cfg := StreamConfig{Quality: q, FPS: fps, Buffer: set.Buffer, HighBitRate: set.HighBitRate, Codec: codec, Fail: func(err error) { h.streamFailed(displayID, st, epoch, err) },
 		Cursor: func(c Cursor) { h.cursor(displayID, st, epoch, c) }}
 	s, err := h.src.Open(displayID, cfg, func(smp Sample) { h.write(st, epoch, codec, smp) })
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	broken := st.broken
+	st.broken = false
 	if err != nil {
 		if h.streams[displayID] != st || st.dead || h.closed {
 			return
@@ -308,7 +317,8 @@ func (h *Hub) open(displayID string, st *stream) {
 			go h.open(displayID, st)
 			return
 		}
-		if codec != CodecH264 {
+		encoder := codec != CodecH264 && !errors.Is(err, errCapture)
+		if encoder {
 			// AV1 / HEVC 编码器打不开：之后不再用这种编码。
 			h.disable(codec, err)
 		}
@@ -317,24 +327,12 @@ func (h *Hub) open(displayID string, st *stream) {
 			delete(h.streams, displayID)
 			return
 		}
-		if codec != CodecH264 {
+		if encoder {
 			// 已经改用其他编码（recodec），马上重新打开，不等退避。
 			go h.open(displayID, st)
 			return
 		}
-		st.retry = min(max(st.retry*2, openRetryMin), openRetryMax)
-		time.AfterFunc(st.retry, func() {
-			h.mu.Lock()
-			again := h.streams[displayID] == st && !st.dead && !h.closed
-			if again && len(st.viewers) == 0 {
-				delete(h.streams, displayID)
-				again = false
-			}
-			h.mu.Unlock()
-			if again {
-				h.open(displayID, st)
-			}
-		})
+		h.retryOpen(displayID, st)
 		return
 	}
 	if st.dead || h.closed {
@@ -349,7 +347,12 @@ func (h *Hub) open(displayID string, st *stream) {
 		}()
 		return
 	}
-	st.s = s
+	if broken {
+		go s.Close()
+		h.retryOpen(displayID, st)
+		return
+	}
+	st.s, st.openedAt = s, time.Now()
 	// 新的编码器按档位码率创建，交一次当前的码率与帧率；按帧大小限的帧率作废（尺寸或编码器变了）。
 	st.rate.fresh, st.rate.capFrame, st.rate.over, st.rate.floorEst, st.rate.floorOver, st.rate.deep = true, 0, 0, 0, 0, false
 	h.retarget(displayID, st)
@@ -359,6 +362,23 @@ func (h *Hub) open(displayID string, st *stream) {
 		st.keyWanted = false
 		h.keyframe(st)
 	}
+}
+
+// retryOpen 退避后重新打开采集；那时已经没有观看者时移除，下次 Attach 重新打开。调用方持有 h.mu，st.s 为 nil。
+func (h *Hub) retryOpen(displayID string, st *stream) {
+	st.retry = min(max(st.retry*2, openRetryMin), openRetryMax)
+	time.AfterFunc(st.retry, func() {
+		h.mu.Lock()
+		again := h.streams[displayID] == st && !st.dead && !h.closed
+		if again && len(st.viewers) == 0 {
+			delete(h.streams, displayID)
+			again = false
+		}
+		h.mu.Unlock()
+		if again {
+			h.open(displayID, st)
+		}
+	})
 }
 
 // Detach 让 w 停止接收；最后一个观看者离开 idleClose 之后停止采集。
@@ -754,14 +774,40 @@ func (h *Hub) recodec(id string, st *stream) {
 	}
 }
 
-// codecFailed 处理运行中的 H.264 以外的编码器出错：只处理仍在使用的那一路采集。
-func (h *Hub) codecFailed(st *stream, epoch int, err error) {
+// streamFailed 处理运行中出错的采集，只处理仍在使用的那一路。H.264 以外的编码器出错时停用这种编码；
+// 采集中断（errCapture）或 H.264 出错时退避后按原来的编码重新打开，期间画面停住。
+func (h *Hub) streamFailed(displayID string, st *stream, epoch int, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.closed || st.dead || st.epoch != epoch || st.codec == CodecH264 {
+	if h.closed || st.dead || st.epoch != epoch {
 		return
 	}
-	h.disable(st.codec, err)
+	if st.codec != CodecH264 && !errors.Is(err, errCapture) {
+		h.disable(st.codec, err)
+		return
+	}
+	if rateLog != nil {
+		rateLog.Printf("display %s: %v, reopening", displayID, err)
+	}
+	old := st.s
+	if old == nil {
+		st.broken = true
+		return
+	}
+	st.epoch++
+	st.s, st.keyWanted = nil, true
+	for _, v := range st.viewers {
+		v.waitKey = true
+	}
+	if time.Since(st.openedAt) >= retryReset {
+		st.retry = 0
+	}
+	go func() {
+		old.Close()
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.retryOpen(displayID, st)
+	}()
 }
 
 // disable 停用 AV1、HEVC 或 HEVC Main10（各自独立），把正在用它的显示器改为其他编码。

@@ -234,6 +234,9 @@ func doLoadMac() (err error) {
 	outputClass, err = objc.RegisterClass("PortalStreamOutput", objc.GetClass("NSObject"), protos, nil, []objc.MethodDef{{
 		Cmd: objc.RegisterName("stream:didOutputSampleBuffer:ofType:"),
 		Fn:  onCapturedFrame,
+	}, {
+		Cmd: objc.RegisterName("stream:didStopWithError:"),
+		Fn:  onStreamStopped,
 	}})
 	if err != nil {
 		return err
@@ -348,7 +351,7 @@ type macStream struct {
 	// cursor 轮询光标并推送；为 nil 时光标由 showsCursor 画进画面。
 	cursor *cursorWatch
 
-	// fail 是 StreamConfig.Fail：VideoToolbox 运行中出错时调用一次（HEVC 时 Hub 据此改用其他编码）。
+	// fail 是 StreamConfig.Fail：VideoToolbox 运行中出错，或系统停掉了采集（见 onStreamStopped）时调用一次。
 	fail     func(error)
 	failOnce sync.Once
 	stopping atomic.Bool
@@ -361,7 +364,7 @@ type macStream struct {
 // keyRetryGap 是重新请求丢失的关键帧的最小间隔。
 const keyRetryGap = 500 * time.Millisecond
 
-// failed 报告运行中的编码错误。异步调用 fail：可能在持有 mu 时调用，而 Hub 持有自己的锁时也会调用 Stream 的方法。
+// failed 报告运行中的编码错误或采集中断。异步调用 fail：可能在持有 mu 时调用，而 Hub 持有自己的锁时也会调用 Stream 的方法。
 func (s *macStream) failed(err error) {
 	if s.fail == nil || s.stopping.Load() {
 		return
@@ -393,7 +396,7 @@ func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 	}
 	display, err := findSCDisplay(id)
 	if err != nil {
-		return nil, err
+		return nil, captureError(err)
 	}
 	// 编码器打不开时也要释放（SCContentFilter 自己 retain 了显示器）。
 	defer withPool(func() { display.Send(sel("release")) })
@@ -424,7 +427,7 @@ func (macSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 	if err := s.startCapture(display, w, h); err != nil {
 		s.cursor = nil
 		s.Close()
-		return nil, err
+		return nil, captureError(err)
 	}
 	if s.cursor != nil {
 		s.cursor.run()
@@ -581,11 +584,12 @@ func (s *macStream) startCapture(display objc.ID, w, h int) error {
 		cfg.Send(sel("setQueueDepth:"), uintptr(5))
 		msgSendCMTime(cfg, sel("setMinimumFrameInterval:"), cmTime{Value: 1, Timescale: int32(s.fpsCap), Flags: cmTimeValid})
 
-		s.scStream = class("SCStream").Send(sel("alloc")).Send(sel("initWithFilter:configuration:delegate:"), filter, cfg, objc.ID(0))
 		s.output = objc.ID(outputClass).Send(sel("alloc")).Send(sel("init"))
 		streamsMu.Lock()
 		byOutput[s.output] = s
 		streamsMu.Unlock()
+		// output 同时是 delegate（SCStream 不 retain 它，output 在 stream 之后释放）。
+		s.scStream = class("SCStream").Send(sel("alloc")).Send(sel("initWithFilter:configuration:delegate:"), filter, cfg, s.output)
 		queue := dispatchQueueCreate("com.vuiki.portal.capture\x00", 0)
 		defer dispatchRelease(queue) // addStreamOutput 自己 retain 了队列
 		var nsErr objc.ID
@@ -612,6 +616,16 @@ func (s *macStream) startCapture(display objc.ID, w, h int) error {
 		return err
 	case <-time.After(10 * time.Second):
 		return errors.New("desktop: startCapture timed out")
+	}
+}
+
+// onStreamStopped 是 SCStreamDelegate 的回调：系统停掉了采集（拔掉显示器、停止共享、撤销权限……），之后不会再有画面。
+func onStreamStopped(self objc.ID, _ objc.SEL, _ objc.ID, nsErr objc.ID) {
+	streamsMu.Lock()
+	s := byOutput[self]
+	streamsMu.Unlock()
+	if s != nil {
+		s.failed(captureError(fmt.Errorf("SCStream stopped: %s", describe(nsErr))))
 	}
 }
 

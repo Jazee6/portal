@@ -340,7 +340,7 @@ func (winSource) Open(displayID string, cfg StreamConfig, out func(Sample)) (Str
 		}
 	case <-time.After(openTimeout):
 		s.Close()
-		return nil, errors.New("desktop: open timed out")
+		return nil, captureError(errors.New("open timed out"))
 	}
 	close(s.start)
 	return s, nil
@@ -673,7 +673,7 @@ func (s *winStream) rebuild(c *capture) bool {
 func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), cursor func(Cursor), zeroCopy bool) error {
 	adapter, output, err := findOutput(display)
 	if err != nil {
-		return err
+		return captureError(err)
 	}
 	defer adapter.release()
 	defer output.release()
@@ -690,12 +690,13 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), curs
 		}
 	}
 	if err != nil {
-		return err
+		return captureError(err)
 	}
 	c.mt = protectDevice(c.dev)
+	// 锁屏或 UAC 的安全桌面上会拒绝访问（E_ACCESSDENIED）。
 	dup1, err := c.duplicate(output, true)
 	if err != nil {
-		return err
+		return captureError(err)
 	}
 	var dd outduplDesc
 	vcall(c.dup, dupGetDesc, uintptr(unsafe.Pointer(&dd)))
@@ -744,12 +745,12 @@ func (c *capture) setup(display string, cfg StreamConfig, out func(Sample), curs
 			c.hdrOn = false
 			releaseAll(&c.dup)
 			if _, err := c.duplicate(output, false); err != nil {
-				return err
+				return captureError(err)
 			}
 			vcall(c.dup, dupGetDesc, uintptr(unsafe.Pointer(&dd)))
 			c.format = dd.Format
 			if int(dd.Width) != c.w || int(dd.Height) != c.h {
-				return fmt.Errorf("desktop: display size changed during setup")
+				return captureError(errors.New("display size changed during setup"))
 			}
 		}
 	}
