@@ -801,10 +801,14 @@ func TestUploadCancelAndTakeover(t *testing.T) {
 		t.Fatalf("取消：%v", r)
 	}
 	sink.waitClosed(t, "取消后")
-	if fi, err := os.Stat(filepath.Join(dir, "x.bin"+PartSuffix)); err != nil || fi.Size() != 4 {
-		t.Fatalf("取消后应保留 .portal-part：%v", err)
+	if _, err := os.Stat(filepath.Join(dir, "x.bin"+PartSuffix)); !os.IsNotExist(err) {
+		t.Fatalf("取消后 .portal-part 还在：%v", err)
+	}
+	if r := c.do(uploadOpen("/x.bin", 10, false, o.GetTransferId())); r.GetError().GetCode() != portalv1.ErrorCode_ERROR_CODE_NOT_FOUND {
+		t.Fatalf("取消后不能续传：%v", r)
 	}
 	// 没有通道的同路径上传被新上传取代。
+	o = c.do(uploadOpen("/x.bin", 10, false, "")).GetUploadOpened()
 	o2 := c.do(uploadOpen("/x.bin", 2, false, "")).GetUploadOpened()
 	if o2.GetTransferId() == o.GetTransferId() || o2.GetOffset() != 0 {
 		t.Fatalf("取代：%v", o2)
@@ -826,6 +830,97 @@ func TestUploadCancelAndTakeover(t *testing.T) {
 	c2 := newClient(t, s)
 	if o3 := c2.do(uploadOpen("/x.bin", 2, false, o2.GetTransferId())).GetUploadOpened(); o3.GetOffset() != 1 {
 		t.Fatalf("离开后续传：%v", o3)
+	}
+}
+
+// 没有接入通道的上传闲置太久就作废：不占名额，也不留下 .portal-part。接入着的不受影响。
+func TestUploadIdleExpires(t *testing.T) {
+	dir := tempDir(t)
+	s := New(Options{FS: openFS(t, dir), UploadIdleTimeout: 50 * time.Millisecond})
+	defer s.Close()
+	c := newClient(t, s)
+	idle := c.do(uploadOpen("/idle.bin", 10, false, "")).GetUploadOpened()
+	busy := c.do(uploadOpen("/busy.bin", 10, false, "")).GetUploadOpened()
+	sink := newSink()
+	if _, err := s.AttachFile("ctrl", busy.GetTransferId(), sink, 0); err != nil {
+		t.Fatal(err)
+	}
+	gone := func(id string) bool { return s.lookup(id) == nil }
+	wait := func(id string) {
+		t.Helper()
+		for range 200 {
+			if gone(id) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("闲置的上传没有作废")
+	}
+	wait(idle.GetTransferId())
+	if _, err := os.Stat(filepath.Join(dir, "idle.bin"+PartSuffix)); !os.IsNotExist(err) {
+		t.Fatalf(".portal-part 还在：%v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if gone(busy.GetTransferId()) {
+		t.Fatal("接入着的上传被作废")
+	}
+	s.DetachController("ctrl")
+	wait(busy.GetTransferId())
+}
+
+// 替换已有文件时保留它的权限位，上传期间的临时文件也不能比它宽。
+func TestUploadOverwriteKeepsMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 没有 Unix 权限位")
+	}
+	s, dir := newService(t)
+	c := newClient(t, s)
+	for _, mode := range []os.FileMode{0o600, 0o755} {
+		p := filepath.Join(dir, "x.sh")
+		mustWrite(t, p, "old")
+		if err := os.Chmod(p, mode); err != nil {
+			t.Fatal(err)
+		}
+		o := c.do(uploadOpen("/x.sh", 3, true, "")).GetUploadOpened()
+		if fi, err := os.Stat(p + PartSuffix); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("临时文件：%v %v", fi, err)
+		}
+		f, err := s.AttachFile("ctrl", o.GetTransferId(), newSink(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Write([]byte("new"))
+		if r := c.do(commit(o.GetTransferId(), []byte("new"))); r.GetEntry().GetMode() != uint32(mode) {
+			t.Fatalf("替换后：%v，期望权限 %o", r, mode)
+		}
+	}
+}
+
+// 非 UTF-8 的名字与链接目标不能让整个目录编码失败。macOS 的文件系统不允许这样的文件名，用链接目标代替。
+func TestInvalidUTF8(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 的文件名是 UTF-16")
+	}
+	s, dir := newService(t)
+	c := newClient(t, s)
+	mustWrite(t, filepath.Join(dir, "ok.txt"), "")
+	if err := os.Symlink("caf\xe9", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	named := os.WriteFile(filepath.Join(dir, "caf\xe9.txt"), nil, 0o600) == nil
+	r := c.do(&portalv1.FsRequest{Request: &portalv1.FsRequest_List{List: &portalv1.FsList{Path: "/"}}})
+	got := map[string]*portalv1.FileEntry{}
+	for _, e := range r.GetDirectory().GetEntries() {
+		got[e.GetName()] = e
+	}
+	if got["ok.txt"] == nil || got["ok.txt"].GetInvalidName() || got["link"].GetLinkTarget() != `caf\xe9` {
+		t.Fatalf("列表：%v", r)
+	}
+	if named && !got[`caf\xe9.txt`].GetInvalidName() {
+		t.Fatalf("没有标出非法的名字：%v", r)
+	}
+	if e := protoError(errors.New("open caf\xe9: denied")); e.GetMessage() != `open caf\xe9: denied` {
+		t.Fatalf("错误信息：%q", e.GetMessage())
 	}
 }
 

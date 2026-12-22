@@ -54,6 +54,37 @@ type upload struct {
 	changed chan struct{}
 	// committing：有一个 UploadCommit 在等待，重复的直接拒绝，不再各起一个 goroutine 等。
 	committing bool
+	// idle 在没有接入通道期间计时，到时作废（见 Options.UploadIdleTimeout）；idleSince 是这段时间的起点。
+	idle      *time.Timer
+	idleSince time.Time
+}
+
+// startIdle 从现在起重新计算闲置时间，需持有 u.mu。
+func (u *upload) startIdle(timeout time.Duration) {
+	u.idleSince = time.Now()
+	u.idle.Reset(timeout)
+}
+
+// expire 作废闲置太久的上传：它占着名额、文件句柄和磁盘。
+func (u *upload) expire(s *Service) {
+	u.mu.Lock()
+	expired := u.state == stateOpen && u.att == nil && time.Since(u.idleSince) >= s.opts.UploadIdleTimeout
+	if expired {
+		u.discard()
+	}
+	u.mu.Unlock()
+	if expired {
+		s.remove(u.id)
+	}
+}
+
+// discard 结束上传并删除 .portal-part，需持有 u.mu 且 state 为 stateOpen。
+func (u *upload) discard() {
+	u.state = stateDone
+	u.idle.Stop()
+	_ = u.f.Close()
+	_ = u.part.b.Remove(u.part.name)
+	u.broadcast()
 }
 
 // broadcast 需持有 u.mu。
@@ -106,11 +137,8 @@ func (s *Service) uploadOpen(c *Conn, req *portalv1.UploadOpen) (*portalv1.Uploa
 		// 同一路径：正在接收数据的拒绝；之前中断的作废（多半是另一个标签页里丢了 transferId）。
 		u.mu.Lock()
 		active := u.att != nil
-		if !active {
-			u.state = stateDone
-			_ = u.f.Close()
-			_ = u.part.b.Remove(u.part.name)
-			u.broadcast()
+		if !active && u.state == stateOpen {
+			u.discard()
 		}
 		u.mu.Unlock()
 		if active {
@@ -122,9 +150,9 @@ func (s *Service) uploadOpen(c *Conn, req *portalv1.UploadOpen) (*portalv1.Uploa
 	if n >= maxUploads {
 		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_RATE_LIMITED, "too many uploads")
 	}
-	// 编辑保存可能是私密文件：0600，完成时恢复原来的权限；新上传按 0644 创建，用户的 umask 照常生效。
+	// 覆盖或编辑保存的可能是私密文件：0600，完成时恢复原来的权限；新上传按 0644 创建，用户的 umask 照常生效。
 	perm := fs.FileMode(0o644)
-	if req.GetExpected() != nil {
+	if _, exists := targetMode(target); exists {
 		perm = 0o600
 	}
 	part, f, err := s.createPart(target, perm)
@@ -135,8 +163,22 @@ func (s *Service) uploadOpen(c *Conn, req *portalv1.UploadOpen) (*portalv1.Uploa
 		id: newID(), target: target, part: part, size: req.GetSize(), overwrite: req.GetOverwrite(),
 		expected: req.GetExpected(), f: f, h: sha256.New(), notify: c, changed: make(chan struct{}),
 	}
+	// expire 同样先取 u.mu：它运行时 idle 已经设好。
+	u.mu.Lock()
+	u.idleSince = time.Now()
+	u.idle = time.AfterFunc(s.opts.UploadIdleTimeout, func() { u.expire(s) })
+	u.mu.Unlock()
 	s.transfers[u.id] = u
 	return &portalv1.UploadOpened{TransferId: u.id}, nil
+}
+
+// targetMode 返回要被替换的普通文件的权限位；目标不存在或不是普通文件时 exists 为 false。
+func targetMode(target loc) (mode fs.FileMode, exists bool) {
+	fi, err := target.b.Lstat(target.name)
+	if err != nil || !fi.Mode().IsRegular() {
+		return 0, false
+	}
+	return fi.Mode().Perm(), true
 }
 
 // createPart 新建上传的临时文件 <目标>.portal-part。只新建、不打开已有的文件（O_EXCL 也不跟随符号链接）：
@@ -220,6 +262,7 @@ func (s *Service) uploadResume(c *Conn, id string, req *portalv1.UploadOpen) (*p
 		_, err = u.f.Seek(int64(u.written), io.SeekStart)
 	}
 	u.notify, u.overwrite = c, req.GetOverwrite()
+	u.startIdle(s.opts.UploadIdleTimeout)
 	offset := u.written
 	u.broadcast()
 	u.mu.Unlock()
@@ -234,7 +277,7 @@ func (s *Service) uploadResume(c *Conn, id string, req *portalv1.UploadOpen) (*p
 
 func (u *upload) attach(s *Service, controllerID string, sink Sink) (*File, error) {
 	var ch *channel
-	ch = s.track(controllerID, sink, func() { u.detach(ch) })
+	ch = s.track(controllerID, sink, func() { u.detach(ch, s.opts.UploadIdleTimeout) })
 	u.mu.Lock()
 	if u.state != stateOpen || u.att != nil || ch.closed.Load() {
 		u.mu.Unlock()
@@ -242,28 +285,24 @@ func (u *upload) attach(s *Service, controllerID string, sink Sink) (*File, erro
 		return nil, errorf(portalv1.ErrorCode_ERROR_CODE_ALREADY_EXISTS, "transfer %s already has a channel", u.id)
 	}
 	u.att, u.attached = ch, true
+	u.idle.Stop()
 	u.broadcast()
 	u.mu.Unlock()
 	return &File{ch: ch, write: func(b []byte) { u.write(ch, b) }}, nil
 }
 
-func (u *upload) detach(ch *channel) {
+// detach 在通道关闭时调用：保留已写入的数据以便续传，闲置太久则作废。
+func (u *upload) detach(ch *channel, idle time.Duration) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.att == ch {
-		u.att = nil
-		u.broadcast()
+	if u.att != ch {
+		return
 	}
-}
-
-// detachAll 断开当前通道（取消），保留已写入的数据以便续传。
-func (u *upload) detachAll() {
-	u.mu.Lock()
-	att := u.att
-	u.mu.Unlock()
-	if att != nil {
-		att.close()
+	u.att = nil
+	if u.state == stateOpen {
+		u.startIdle(idle)
 	}
+	u.broadcast()
 }
 
 func (u *upload) write(ch *channel, b []byte) {
@@ -283,6 +322,7 @@ func (u *upload) write(ch *channel, b []byte) {
 	}
 	if failed != nil {
 		u.att = nil
+		u.startIdle(ch.s.opts.UploadIdleTimeout)
 	}
 	written, notify := u.written, u.notify
 	u.broadcast()
@@ -297,10 +337,7 @@ func (u *upload) write(ch *channel, b []byte) {
 func (u *upload) abort() {
 	u.mu.Lock()
 	if u.state == stateOpen {
-		u.state = stateDone
-		_ = u.f.Close()
-		_ = u.part.b.Remove(u.part.name)
-		u.broadcast()
+		u.discard()
 	}
 	att := u.att
 	u.att = nil
@@ -380,6 +417,7 @@ func (u *upload) waitComplete(timeout time.Duration, done, gone <-chan struct{})
 // finish 校验并把 .portal-part 重命名为目标。需持有 u.mu；之后传输结束。
 func (u *upload) finish(fsys *FS, sum []byte) (*portalv1.FileEntry, error) {
 	u.state = stateDone
+	u.idle.Stop()
 	u.broadcast()
 	var err error
 	if !bytes.Equal(u.h.Sum(nil), sum) {
@@ -396,6 +434,10 @@ func (u *upload) finish(fsys *FS, sum []byte) (*portalv1.FileEntry, error) {
 		}
 	default:
 		err = checkTarget(u.target, u.overwrite)
+		// 替换已有文件时保留它的权限位：0600 的不能变成别人可读，0755 的不能丢掉执行位。
+		if mode, exists := targetMode(u.target); err == nil && exists && !fsys.windows {
+			err = u.f.Chmod(mode)
+		}
 	}
 	if cerr := u.f.Close(); err == nil {
 		err = cerr

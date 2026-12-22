@@ -40,6 +40,8 @@ type Options struct {
 	OpenTimeout time.Duration
 	// CommitTimeout 是 UploadCommit 等待剩余数据、期间没有任何进展的最长时间，默认 60 秒。
 	CommitTimeout time.Duration
+	// UploadIdleTimeout 是没有接入通道的上传保留多久等待续传，默认 30 分钟。
+	UploadIdleTimeout time.Duration
 }
 
 // Service 是一个 Portal 的 Files：fs 通道上的请求与全部传输。可从任意 goroutine 调用。
@@ -65,6 +67,9 @@ func New(opts Options) *Service {
 	}
 	if opts.CommitTimeout == 0 {
 		opts.CommitTimeout = 60 * time.Second
+	}
+	if opts.UploadIdleTimeout == 0 {
+		opts.UploadIdleTimeout = 30 * time.Minute
 	}
 	return &Service{
 		fs: opts.FS, opts: opts, done: make(chan struct{}),
@@ -244,7 +249,13 @@ func (c *Conn) serve() {
 func (c *Conn) send(r *portalv1.FsResponse) {
 	b, err := proto.Marshal(r)
 	if err != nil {
-		return
+		// 编码不了也要回应，否则网页要等到超时，还会当成断线。
+		b, err = proto.Marshal(&portalv1.FsResponse{Id: r.GetId(), Result: &portalv1.FsResponse_Error{
+			Error: &portalv1.Error{Code: portalv1.ErrorCode_ERROR_CODE_INTERNAL, Message: "cannot encode response"},
+		}})
+		if err != nil {
+			return
+		}
 	}
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
@@ -376,7 +387,8 @@ func (s *Service) AttachFile(controllerID, transferID string, sink Sink, maxMess
 func (s *Service) cancel(id string) error {
 	switch t := s.lookup(id).(type) {
 	case *upload:
-		t.detachAll()
+		s.remove(id)
+		t.abort()
 		return nil
 	case *download:
 		t.cancel(s)

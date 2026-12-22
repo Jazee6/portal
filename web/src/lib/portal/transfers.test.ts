@@ -577,3 +577,39 @@ describe("F-10 Host 报错的 TransferFinished", () => {
     expect(err).toMatchObject({ code: ErrorCode.FILE_CHANGED });
   });
 });
+
+// M-29：不再续传的上传要让 Host 丢弃，否则一直占着名额与磁盘。
+describe("上传结束时通知 Host 丢弃", () => {
+  const file = () => new File([sample(1000)], "a.bin");
+
+  test("等待 uploadOpen 时取消：打开后补发取消，不打开 file 通道", async () => {
+    const host = new FakeFs();
+    const gate = deferred();
+    const open = host.uploadOpen;
+    host.uploadOpen = async (v) => {
+      await gate.promise;
+      return open(v);
+    };
+    const t = new Transfers(host.fs);
+    t.upload([{ file: file(), path: "/a.bin" }]);
+    await tick();
+    t.cancel(1);
+    expect(host.cancels).toEqual([]);
+    gate.resolve();
+    await expect.poll(() => host.cancels).toEqual(["u1"]);
+    expect(host.transfers).toEqual([]);
+    expect(status(t)?.status).toBe("cancelled");
+  });
+
+  test("上传失败：取消 Host 上的传输", async () => {
+    const host = new FakeFs();
+    host.onTransfer = (id, dc) => {
+      host.finish(id, 0, ErrorCode.IO);
+      dc.close();
+    };
+    const t = new Transfers(host.fs);
+    t.upload([{ file: file(), path: "/a.bin" }]);
+    await expect.poll(() => status(t)?.status).toBe("failed");
+    expect(host.cancels).toEqual(["u1"]);
+  });
+});

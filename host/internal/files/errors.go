@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
 )
@@ -57,5 +58,23 @@ func protoError(err error) *portalv1.Error {
 	if err == nil {
 		return nil
 	}
-	return &portalv1.Error{Code: Code(err), Message: err.Error()}
+	return &portalv1.Error{Code: Code(err), Message: displayName(err.Error())}
+}
+
+// displayName 把非法的 UTF-8 字节写成 \xNN：protobuf 的 string 必须是合法 UTF-8，否则整条消息都编码不了。
+func displayName(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	var b strings.Builder
+	for len(s) > 0 {
+		r, n := utf8.DecodeRuneInString(s)
+		if r == utf8.RuneError && n == 1 {
+			fmt.Fprintf(&b, "\\x%02x", s[0])
+		} else {
+			b.WriteString(s[:n])
+		}
+		s = s[n:]
+	}
+	return b.String()
 }

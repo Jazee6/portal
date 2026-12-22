@@ -57,6 +57,7 @@ enum FileKind {
 }
 
 message FileEntry {
+  // 文件名。不是合法 UTF-8 时（见 invalid_name）非法字节写成 \xNN。
   string name = 1;
   FileKind kind = 2;
   uint64 size = 3;
@@ -67,6 +68,8 @@ message FileEntry {
   string link_target = 6;
   // 符号链接指向的是否为目录。
   bool link_to_directory = 7;
+  // 文件名不是合法 UTF-8：name 只供显示，不能用它拼路径，无法打开、下载、重命名或删除这一项。
+  bool invalid_name = 8;
 }
 
 message FsList {
@@ -108,7 +111,7 @@ message FsDelete {
 // 3. UploadCommit：Host 等累计写入达到 size 后校验 SHA-256，通过则重命名为 path，返回最终的 FileEntry。
 //    通道在写够之前关闭时返回 CANCELLED；校验失败返回 CHECKSUM_MISMATCH，并删除 .portal-part、作废该传输。
 // 断点续传：在同一标签页内用 resume_transfer_id 重新 UploadOpen（path、size 须与首次一致），
-// 从返回的 offset 续写；Host 先断开该传输原有的通道。写入出错时 Host 推送 TransferFinished 并关闭通道，可以续传。
+// 从返回的 offset 续写；Host 先断开该传输原有的通道。没有接入通道的上传最多保留 30 分钟。写入出错时 Host 推送 TransferFinished 并关闭通道，可以续传。
 // 编辑保存：带上 expected（打开时的版本）。UploadOpen 与 UploadCommit 时目标都必须仍是普通文件且大小、修改时间一致，
 // 否则返回 FILE_CHANGED（目标被删除或变成符号链接也是）；通过时覆盖目标并保留它的权限位。续传沿用首次的 expected。
 
@@ -164,7 +167,7 @@ message DownloadOpened {
   bool archive = 4;
 }
 
-// 取消上传或下载。上传的 .portal-part 保留以便续传，Portal 关闭时清理。
+// 取消上传或下载，传输随之作废；上传的 .portal-part 一并删除，不能再续传。
 message TransferCancel {
   string transfer_id = 1;
 }

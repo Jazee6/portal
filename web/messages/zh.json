@@ -142,6 +142,7 @@
   "files_error_busy": "同时进行的传输过多。",
   "files_error_disconnected": "没有连接到 Host。",
   "files_error_failed": "出错了，请重试。",
+  "files_name_not_utf8": "名称不是有效的 UTF-8，无法在这里操作。",
   "files_back": "返回文件夹",
   "files_preview_failed": "无法打开此文件",
   "files_too_large": "文件太大，无法预览",

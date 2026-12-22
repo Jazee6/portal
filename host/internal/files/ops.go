@@ -5,6 +5,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
 )
@@ -43,7 +44,7 @@ func (f *FS) entry(l loc, name string) (*portalv1.FileEntry, error) {
 		return nil, err
 	}
 	e := &portalv1.FileEntry{
-		Name: name, Kind: kindOf(fi.Mode()), ModifiedAtUnixMs: fi.ModTime().UnixMilli(),
+		Name: displayName(name), InvalidName: !utf8.ValidString(name), Kind: kindOf(fi.Mode()), ModifiedAtUnixMs: fi.ModTime().UnixMilli(),
 	}
 	if e.Kind == portalv1.FileKind_FILE_KIND_FILE {
 		e.Size = uint64(fi.Size())
@@ -55,7 +56,7 @@ func (f *FS) entry(l loc, name string) (*portalv1.FileEntry, error) {
 		// Windows 的目录联接（junction）报告为 irregular，但同样可以读取目标。
 		if target, err := l.b.Readlink(l.name); err == nil {
 			e.Kind = portalv1.FileKind_FILE_KIND_SYMLINK
-			e.LinkTarget = target
+			e.LinkTarget = displayName(target)
 			// 目标越出 --root 或不存在时视为不指向目录，不影响列表。
 			st, err := l.b.Stat(l.name)
 			e.LinkToDirectory = err == nil && st.IsDir()

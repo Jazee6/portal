@@ -267,6 +267,8 @@ export class Transfers {
       } else {
         j.t.status = "failed";
         j.t.error = e instanceof FsError ? e.code : ErrorCode.INTERNAL;
+        // 不再续传：让 Host 丢弃已收到的部分，不占着上传名额与磁盘。
+        if (j.kind === "upload" && j.transferId) this.fs.cancel(j.transferId);
         j.transferId = "";
         if (j.kind === "download") await j.target.abort();
       }
@@ -329,6 +331,8 @@ export class Transfers {
       throw e;
     }
     j.transferId = opened.transferId;
+    // 等 Host 打开期间已取消：那时还没有 transferId，补发取消。
+    if (j.cancelled) return this.fs.cancel(j.transferId);
     let pos = Number(opened.offset);
     j.base = pos;
     this.progress(j, pos);

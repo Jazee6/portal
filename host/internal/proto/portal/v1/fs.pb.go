@@ -452,19 +452,22 @@ func (*FsResponse_DownloadOpened) isFsResponse_Result() {}
 func (*FsResponse_TransferFinished) isFsResponse_Result() {}
 
 type FileEntry struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	Name             string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	Kind             FileKind               `protobuf:"varint,2,opt,name=kind,proto3,enum=portal.v1.FileKind" json:"kind,omitempty"`
-	Size             uint64                 `protobuf:"varint,3,opt,name=size,proto3" json:"size,omitempty"`
-	ModifiedAtUnixMs int64                  `protobuf:"varint,4,opt,name=modified_at_unix_ms,json=modifiedAtUnixMs,proto3" json:"modified_at_unix_ms,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 文件名。不是合法 UTF-8 时（见 invalid_name）非法字节写成 \xNN。
+	Name             string   `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Kind             FileKind `protobuf:"varint,2,opt,name=kind,proto3,enum=portal.v1.FileKind" json:"kind,omitempty"`
+	Size             uint64   `protobuf:"varint,3,opt,name=size,proto3" json:"size,omitempty"`
+	ModifiedAtUnixMs int64    `protobuf:"varint,4,opt,name=modified_at_unix_ms,json=modifiedAtUnixMs,proto3" json:"modified_at_unix_ms,omitempty"`
 	// Unix 权限位；Windows 上为 0。
 	Mode uint32 `protobuf:"varint,5,opt,name=mode,proto3" json:"mode,omitempty"`
 	// 仅 SYMLINK：链接目标（原样，不保证在 --root 之内）。
 	LinkTarget string `protobuf:"bytes,6,opt,name=link_target,json=linkTarget,proto3" json:"link_target,omitempty"`
 	// 符号链接指向的是否为目录。
 	LinkToDirectory bool `protobuf:"varint,7,opt,name=link_to_directory,json=linkToDirectory,proto3" json:"link_to_directory,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// 文件名不是合法 UTF-8：name 只供显示，不能用它拼路径，无法打开、下载、重命名或删除这一项。
+	InvalidName   bool `protobuf:"varint,8,opt,name=invalid_name,json=invalidName,proto3" json:"invalid_name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *FileEntry) Reset() {
@@ -542,6 +545,13 @@ func (x *FileEntry) GetLinkTarget() string {
 func (x *FileEntry) GetLinkToDirectory() bool {
 	if x != nil {
 		return x.LinkToDirectory
+	}
+	return false
+}
+
+func (x *FileEntry) GetInvalidName() bool {
+	if x != nil {
+		return x.InvalidName
 	}
 	return false
 }
@@ -1215,7 +1225,7 @@ func (x *DownloadOpened) GetArchive() bool {
 	return false
 }
 
-// 取消上传或下载。上传的 .portal-part 保留以便续传，Portal 关闭时清理。
+// 取消上传或下载，传输随之作废；上传的 .portal-part 一并删除，不能再续传。
 type TransferCancel struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TransferId    string                 `protobuf:"bytes,1,opt,name=transfer_id,json=transferId,proto3" json:"transfer_id,omitempty"`
@@ -1352,7 +1362,7 @@ const file_portal_v1_fs_proto_rawDesc = "" +
 	"\rupload_opened\x18\x06 \x01(\v2\x17.portal.v1.UploadOpenedH\x00R\fuploadOpened\x12D\n" +
 	"\x0fdownload_opened\x18\a \x01(\v2\x19.portal.v1.DownloadOpenedH\x00R\x0edownloadOpened\x12J\n" +
 	"\x11transfer_finished\x18\b \x01(\v2\x1b.portal.v1.TransferFinishedH\x00R\x10transferFinishedB\b\n" +
-	"\x06result\"\xec\x01\n" +
+	"\x06result\"\x8f\x02\n" +
 	"\tFileEntry\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12'\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x13.portal.v1.FileKindR\x04kind\x12\x12\n" +
@@ -1361,7 +1371,8 @@ const file_portal_v1_fs_proto_rawDesc = "" +
 	"\x04mode\x18\x05 \x01(\rR\x04mode\x12\x1f\n" +
 	"\vlink_target\x18\x06 \x01(\tR\n" +
 	"linkTarget\x12*\n" +
-	"\x11link_to_directory\x18\a \x01(\bR\x0flinkToDirectory\"\x1c\n" +
+	"\x11link_to_directory\x18\a \x01(\bR\x0flinkToDirectory\x12!\n" +
+	"\finvalid_name\x18\b \x01(\bR\vinvalidName\"\x1c\n" +
 	"\x06FsList\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\"k\n" +
 	"\vFsDirectory\x12\x12\n" +

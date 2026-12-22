@@ -142,6 +142,7 @@
   "files_error_busy": "Too many transfers at once.",
   "files_error_disconnected": "Not connected to the Host.",
   "files_error_failed": "Something went wrong. Please try again.",
+  "files_name_not_utf8": "The name isn't valid UTF-8, so it can't be managed here.",
   "files_back": "Back to folder",
   "files_preview_failed": "Can't open this file",
   "files_too_large": "Too large to preview",

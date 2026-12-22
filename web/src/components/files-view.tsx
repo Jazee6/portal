@@ -174,6 +174,20 @@ function NameCell({ r }: { r: Row }) {
       <span className="truncate">{r.name}</span>
     </>
   );
+  // 名字不是 UTF-8，Host 找不回这一项：只显示。
+  if (r.invalidName)
+    return (
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <span className="inline-flex max-w-full items-center gap-1.5 text-muted-foreground" />
+          }
+        >
+          {label}
+        </TooltipTrigger>
+        <TooltipContent>{m.files_name_not_utf8()}</TooltipContent>
+      </Tooltip>
+    );
   return (
     <Button
       variant="link"
@@ -188,6 +202,7 @@ function NameCell({ r }: { r: Row }) {
 
 function ActionsCell({ r }: { r: Row }) {
   const actions = useActions();
+  if (r.invalidName) return null;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -240,6 +255,7 @@ const columns = helper.columns([
     cell: ({ row }) => (
       <Checkbox
         checked={row.getIsSelected()}
+        disabled={!row.getCanSelect()}
         onCheckedChange={(v) => row.toggleSelected(v)}
         aria-label={m.files_select({ name: row.original.name })}
       />
@@ -500,11 +516,12 @@ export function FilesView({
     getRowId: (r) => r.name,
     manualSorting: true,
     enableSortingRemoval: false,
+    enableRowSelection: (row) => !row.original.invalidName,
     state: { sorting, rowSelection },
     onSortingChange: setSorting,
     onRowSelectionChange: setRowSelection,
   });
-  const selected = rows.filter((r) => rowSelection[r.name]);
+  const selected = rows.filter((r) => rowSelection[r.name] && !r.invalidName);
 
   const upload = async (picked: Picked) => {
     if (picked.skipped)
@@ -616,7 +633,9 @@ export function FilesView({
             <TableRow
               key={row.id}
               data-state={row.getIsSelected() ? "selected" : undefined}
-              onDoubleClick={() => actions.open(row.original)}
+              onDoubleClick={() => {
+                if (!row.original.invalidName) actions.open(row.original);
+              }}
             >
               {row.getAllCells().map((cell) => (
                 <TableCell
