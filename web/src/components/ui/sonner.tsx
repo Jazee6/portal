@@ -6,12 +6,14 @@ import {
   OctagonXIcon,
   Loader2Icon,
 } from "lucide-react";
+import { themePreference, usePreference } from "@/lib/preferences";
 
 const Toaster = ({ ...props }: ToasterProps) => {
-  // 深浅色跟随系统（main.tsx 同样按 prefers-color-scheme 切换），不需要 next-themes 的 ThemeProvider。
+  // 深浅色取自设置（main.tsx 用的是同一项），不需要 next-themes 的 ThemeProvider。
+  const theme = usePreference(themePreference);
   return (
     <Sonner
-      theme="system"
+      theme={theme}
       className="toaster group"
       icons={{
         success: <CircleCheckIcon className="size-4" />,

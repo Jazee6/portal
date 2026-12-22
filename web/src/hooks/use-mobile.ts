@@ -1,21 +1,6 @@
-import * as React from "react";
+import { useMediaQuery } from "@/hooks/use-media-query";
 
-const MOBILE_BREAKPOINT = 768;
-
+// 与 Tailwind 的 md 断点一致。第一次渲染就要取到正确的值，否则弹窗会先以 Dialog 闪一下再变成 Drawer。
 export function useIsMobile() {
-  const [isMobile, setIsMobile] = React.useState<boolean | undefined>(
-    undefined,
-  );
-
-  React.useEffect(() => {
-    const mql = window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT - 1}px)`);
-    const onChange = () => {
-      setIsMobile(window.innerWidth < MOBILE_BREAKPOINT);
-    };
-    mql.addEventListener("change", onChange);
-    setIsMobile(window.innerWidth < MOBILE_BREAKPOINT);
-    return () => mql.removeEventListener("change", onChange);
-  }, []);
-
-  return !!isMobile;
+  return useMediaQuery("(width < 48rem)");
 }
