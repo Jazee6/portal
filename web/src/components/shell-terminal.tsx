@@ -4,10 +4,26 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { type ITheme, Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import {
+  KeyBarFrame,
+  KeyButton,
+  KeyRow,
+  ModButton,
+} from "@/components/key-bar";
 import { usePortal } from "@/components/portal-context";
+import { useKeyboardInset } from "@/hooks/use-keyboard-inset";
+import { useCoarsePointer } from "@/hooks/use-media-query";
 import { shellSessions } from "@/lib/portal/shell";
+import {
+  type Arrow,
+  arrowSequence,
+  type ShellMods,
+  withMods,
+} from "@/lib/portal/shell-keys";
 import { ShellReplay } from "@/lib/portal/shell-replay";
+import { StickyMods } from "@/lib/portal/touch";
+import { terminalFontSizePreference } from "@/lib/preferences";
 
 // 最近一次测得的终端尺寸，新建 Shell Session 时作为初始尺寸。
 export const lastSize = { cols: 80, rows: 24 };
@@ -51,6 +67,18 @@ function terminalTheme(): ITheme {
   };
 }
 
+function heldMods(mods: StickyMods): ShellMods {
+  const s = mods.getSnapshot();
+  return { ctrl: s.ctrl !== "off", alt: s.alt !== "off" };
+}
+
+const ARROWS: [Arrow, string][] = [
+  ["left", "←"],
+  ["up", "↑"],
+  ["down", "↓"],
+  ["right", "→"],
+];
+
 // 接入一个 Shell Session 的终端：先回放 Host 的回滚缓冲，再接实时输出。
 // 显示尺寸取本机可容纳的尺寸与 Shell Session 当前尺寸（所有接入者的最小值）中的较小者。
 export function ShellTerminal({ session }: { session: ShellSession }) {
@@ -63,6 +91,10 @@ export function ShellTerminal({ session }: { session: ShellSession }) {
   const layout = useRef<(force?: boolean) => void>(() => {});
   const connected = state.rtc === "connected";
   const sessionId = session.id;
+  const coarse = useCoarsePointer();
+  const inset = useKeyboardInset();
+  // 按键条上的 Ctrl / Alt，作用于下一个输入的字符。
+  const [mods] = useState(() => new StickyMods());
 
   // 终端实例随 Shell Session 创建与销毁。
   useEffect(() => {
@@ -70,7 +102,7 @@ export function ShellTerminal({ session }: { session: ShellSession }) {
     const term = new Terminal({
       cursorBlink: true,
       fontFamily: getComputedStyle(el).fontFamily,
-      fontSize: 13,
+      fontSize: terminalFontSizePreference.get(),
       scrollback: 10_000,
       theme: terminalTheme(),
     });
@@ -125,8 +157,13 @@ export function ShellTerminal({ session }: { session: ShellSession }) {
       attributes: true,
       attributeFilter: ["class"],
     });
+    const offFontSize = terminalFontSizePreference.subscribe(() => {
+      term.options.fontSize = terminalFontSizePreference.get();
+      layout.current();
+    });
     term.focus();
     return () => {
+      offFontSize();
       clearTimeout(timer);
       observer.disconnect();
       themeObserver.disconnect();
@@ -235,7 +272,11 @@ export function ShellTerminal({ session }: { session: ShellSession }) {
       flush();
     };
     const onData = term.onData((d) => {
-      if (!replay.drops(d)) send(encoder.encode(d));
+      if (replay.drops(d)) return;
+      // 只改单个字符：终端自己的应答、粘贴和输入法的整段文字不受影响。
+      const single = [...d].length === 1;
+      send(encoder.encode(single ? withMods(d, heldMods(mods)) : d));
+      if (single) mods.consume();
     });
     const onBinary = term.onBinary((d) =>
       send(Uint8Array.from(d, (ch) => ch.charCodeAt(0) & 0xff)),
@@ -248,13 +289,53 @@ export function ShellTerminal({ session }: { session: ShellSession }) {
       onBinary.dispose();
       dc?.close();
     };
-  }, [connected, sessionId, client, store]);
+  }, [connected, sessionId, client, store, mods]);
+
+  // 当作用户输入，和键盘走同一条路（上面的 onData）。
+  const type = (data: string) => terminal.current?.term.input(data);
+  const arrow = (a: Arrow) => {
+    const term = terminal.current?.term;
+    if (!term) return;
+    type(
+      arrowSequence(a, heldMods(mods), term.modes.applicationCursorKeysMode),
+    );
+    mods.consume();
+  };
 
   return (
-    <div className="relative min-h-0 flex-1 bg-background">
-      <div className="absolute inset-0 p-2 font-mono">
-        <div ref={container} className="size-full" />
+    <div
+      className="flex min-h-0 flex-1 flex-col"
+      style={{ paddingBottom: inset }}
+    >
+      <div className="relative min-h-0 flex-1 bg-background">
+        <div className="absolute inset-0 p-2 font-mono">
+          <div ref={container} className="size-full" />
+        </div>
       </div>
+      {coarse && (
+        <KeyBarFrame>
+          <KeyRow>
+            <KeyButton onClick={() => type("\x1b")}>Esc</KeyButton>
+            <KeyButton onClick={() => type("\t")}>Tab</KeyButton>
+            <ModButton mods={mods} mod="ctrl">
+              Ctrl
+            </ModButton>
+            <ModButton mods={mods} mod="alt">
+              Alt
+            </ModButton>
+            {ARROWS.map(([a, label]) => (
+              <KeyButton key={a} onClick={() => arrow(a)}>
+                {label}
+              </KeyButton>
+            ))}
+            {["|", "/", "-", "~"].map((ch) => (
+              <KeyButton key={ch} onClick={() => type(ch)}>
+                {ch}
+              </KeyButton>
+            ))}
+          </KeyRow>
+        </KeyBarFrame>
+      )}
     </div>
   );
 }

@@ -26,7 +26,7 @@ function PortalPage() {
       // 停在结束页（如“链接已失效”）时粘贴了新链接：直接用它重新进入。
       if (!taken || client.getState().phase !== "closed") return;
       const name =
-        storage.load(portalId)?.displayName || storage.lastDisplayName();
+        storage.lastDisplayName() || storage.load(portalId)?.displayName;
       if (name) client.enter(name);
     };
     window.addEventListener("hashchange", onHash);
@@ -39,7 +39,7 @@ function PortalPage() {
   // 填过显示名（这个标签页里，或以前在这个浏览器里）就直接用它进入，从没填过才显示表单。
   // 刷新页面时同样走这里：enter 会带上本标签页保存的 resumeToken 续连。
   const knownName = stored
-    ? stored.displayName || storage.lastDisplayName()
+    ? storage.lastDisplayName() || (stored.displayName ?? "")
     : "";
   const autoName = state.phase === "idle" ? knownName : "";
   useEffect(() => {
@@ -76,7 +76,7 @@ function PortalPage() {
       break;
     case "closed": {
       const retryName =
-        stored && (stored.displayName || storage.lastDisplayName());
+        stored && (storage.lastDisplayName() || stored.displayName);
       content = (
         <Closed
           reason={state.reason}

@@ -4,14 +4,14 @@ import {
   Outlet,
   useParams,
 } from "@tanstack/react-router";
-import { LanguageMenu } from "@/components/language-menu";
+import { Settings, SettingsButton } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { docPages, docTitle } from "@/lib/docs";
 import { m } from "@/paraglide/messages.js";
 
 export const Route = createFileRoute("/docs")({ component: DocsLayout });
 
-// 文档页的布局：顶部是首页链接、各页导航和语言菜单。
+// 文档页的布局：顶部是首页链接、各页导航和设置。
 function DocsLayout() {
   const { page } = useParams({ strict: false });
   return (
@@ -38,11 +38,12 @@ function DocsLayout() {
             </Button>
           ))}
         </nav>
-        <LanguageMenu />
+        <SettingsButton />
       </header>
       <main className="mx-auto w-full max-w-3xl px-6 pt-2 pb-24">
         <Outlet />
       </main>
+      <Settings />
     </div>
   );
 }

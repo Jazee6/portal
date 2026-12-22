@@ -32,6 +32,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { ViewToolbar } from "@/components/view-toolbar";
 import { ShellError, shellSessions } from "@/lib/portal/shell";
 import { m } from "@/paraglide/messages.js";
 
@@ -172,11 +173,11 @@ export function ShellView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
+      <ViewToolbar>
         <Tabs
           value={selected.id}
           onValueChange={(v) => onSelect(String(v))}
-          className="min-w-0 overflow-x-auto"
+          className="no-scrollbar min-w-0 overflow-x-auto"
         >
           <TabsList variant="line">
             {sessions.map((s) => (
@@ -219,7 +220,7 @@ export function ShellView({
           </TooltipTrigger>
           <TooltipContent>{m.shell_end()}</TooltipContent>
         </Tooltip>
-      </div>
+      </ViewToolbar>
       <ShellTerminal key={selected.id} session={selected} />
       <AlertDialog
         open={!!confirmTarget}

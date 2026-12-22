@@ -4,8 +4,10 @@ import { InstallCommand } from "@/components/install-command";
 import { JoinCodeForm } from "@/components/join-code-form";
 import { NameForm } from "@/components/name-form";
 import { CenteredPage } from "@/components/page";
+import { PortalMark } from "@/components/portal-mark";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
+import { useTitle } from "@/hooks/use-title";
 import { type JoinCode, resolveNameplate } from "@/lib/portal/client";
 import { getClient } from "@/lib/portal/registry";
 import { lastDisplayName } from "@/lib/portal/storage";
@@ -16,6 +18,7 @@ export const Route = createFileRoute("/")({ component: Home });
 // 首页：Host 的一行命令 + Join Code 输入。先解析编号，再填显示名（填过就直接用上次的），随后在 /p/$portalId 完成 CPace 与进入。
 function Home() {
   const navigate = useNavigate();
+  useTitle();
   const [joining, setJoining] = useState<{
     code: JoinCode;
     portalId: string;
@@ -74,12 +77,19 @@ function Home() {
       ) : (
         <>
           <div className="flex flex-col gap-3">
+            <PortalMark className="size-8" />
             <h1 className="text-2xl font-semibold">{m.app_name()}</h1>
             <p className="text-muted-foreground">{m.home_tagline()}</p>
-            <InstallCommand />
           </div>
-          <Separator />
-          <JoinCodeForm onSubmit={resolve} />
+          {/* 手机不能当 Host，Join Code 放在前面。 */}
+          <div className="flex flex-col-reverse gap-6 md:flex-col">
+            <section className="flex flex-col gap-3">
+              <h2 className="text-sm font-medium">{m.home_open_title()}</h2>
+              <InstallCommand />
+            </section>
+            <Separator />
+            <JoinCodeForm onSubmit={resolve} />
+          </div>
         </>
       )}
     </CenteredPage>

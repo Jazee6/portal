@@ -19,13 +19,18 @@ import {
   FolderSymlinkIcon,
   FolderUpIcon,
   MoreHorizontalIcon,
+  PencilIcon,
+  PlusIcon,
   RefreshCwIcon,
+  SearchIcon,
   Trash2Icon,
   UploadIcon,
+  XIcon,
 } from "lucide-react";
 import {
   createContext,
   type DragEvent,
+  type MouseEvent,
   type ReactNode,
   useCallback,
   useContext,
@@ -76,6 +81,12 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@/components/ui/empty";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+} from "@/components/ui/input-group";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -91,6 +102,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { ViewToolbar } from "@/components/view-toolbar";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { startDownload } from "@/lib/download";
 import { formatBytes, formatTime, fsErrorText } from "@/lib/files-format";
 import {
@@ -142,7 +155,8 @@ function SortHeader({
   onClick?: (e: unknown) => void;
 }) {
   return (
-    <Button variant="ghost" size="sm" onClick={onClick}>
+    // 抵消按钮的内边距，文字与下面的单元格对齐。
+    <Button variant="ghost" size="sm" className="-ml-3" onClick={onClick}>
       {label}
       {sorted === "asc" && <ArrowUpIcon />}
       {sorted === "desc" && <ArrowDownIcon />}
@@ -226,6 +240,7 @@ function ActionsCell({ r }: { r: Row }) {
           {m.files_download()}
         </DropdownMenuItem>
         <DropdownMenuItem onClick={() => actions.rename(r)}>
+          <PencilIcon />
           {m.files_rename()}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
@@ -443,6 +458,8 @@ export function FilesView({
   const [deleting, setDeleting] = useState<Row[] | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [filter, setFilter] = useState("");
+  const mobile = useIsMobile();
   const filesInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
 
@@ -495,10 +512,17 @@ export function FilesView({
     };
   }, [queue, path, load]);
 
-  const rows = useMemo(
-    () => (listing.status === "ready" ? sortRows(listing.rows, sorting) : []),
-    [listing, sorting],
-  );
+  // 被过滤掉的行不参与全选、下载和删除（selected 只取自 rows）。
+  const rows = useMemo(() => {
+    if (listing.status !== "ready") return [];
+    const q = filter.trim().toLowerCase();
+    return sortRows(
+      q
+        ? listing.rows.filter((r) => r.name.toLowerCase().includes(q))
+        : listing.rows,
+      sorting,
+    );
+  }, [listing, sorting, filter]);
 
   const download = (items: Row[]) => startDownload(queue, items);
 
@@ -602,6 +626,25 @@ export function FilesView({
         </EmptyContent>
       </Empty>
     );
+  } else if (!rows.length && listing.rows.length) {
+    body = (
+      <Empty>
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <SearchIcon />
+          </EmptyMedia>
+          <EmptyTitle>{m.files_filter_empty()}</EmptyTitle>
+          <EmptyDescription>
+            {m.files_filter_empty_description({ query: filter.trim() })}
+          </EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button variant="outline" onClick={() => setFilter("")}>
+            {m.files_filter_clear()}
+          </Button>
+        </EmptyContent>
+      </Empty>
+    );
   } else if (!rows.length) {
     body = (
       <Empty>
@@ -616,7 +659,7 @@ export function FilesView({
     );
   } else {
     body = (
-      <Table>
+      <Table density="compact">
         <TableHeader>
           {table.getHeaderGroups().map((g) => (
             <TableRow key={g.id}>
@@ -633,8 +676,14 @@ export function FilesView({
             <TableRow
               key={row.id}
               data-state={row.getIsSelected() ? "selected" : undefined}
-              onDoubleClick={() => {
-                if (!row.original.invalidName) actions.open(row.original);
+              className="cursor-default"
+              // 点空白处选中，双击打开；点在按钮、勾选框或行菜单（挂在 body 上）里的不算。
+              onClick={(e) => {
+                if (onBlank(e) && row.getCanSelect()) row.toggleSelected();
+              }}
+              onDoubleClick={(e) => {
+                if (onBlank(e) && !row.original.invalidName)
+                  actions.open(row.original);
               }}
             >
               {row.getAllCells().map((cell) => (
@@ -652,11 +701,77 @@ export function FilesView({
     );
   }
 
+  const filterInput = (
+    <InputGroup className="h-8 min-w-0 md:w-44">
+      <InputGroupAddon>
+        <SearchIcon />
+      </InputGroupAddon>
+      <InputGroupInput
+        aria-label={m.files_filter()}
+        placeholder={m.files_filter()}
+        value={filter}
+        onChange={(e) => setFilter(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setFilter("");
+        }}
+      />
+      {filter && (
+        <InputGroupAddon align="inline-end">
+          <InputGroupButton
+            size="icon-xs"
+            aria-label={m.files_filter_clear()}
+            onClick={() => setFilter("")}
+          >
+            <XIcon />
+          </InputGroupButton>
+        </InputGroupAddon>
+      )}
+    </InputGroup>
+  );
+  const uploadItems = (
+    <>
+      <DropdownMenuItem onClick={() => filesInput.current?.click()}>
+        <FileIcon />
+        {mobile ? m.files_upload_files_long() : m.files_upload_files()}
+      </DropdownMenuItem>
+      <DropdownMenuItem onClick={() => folderInput.current?.click()}>
+        <FolderIcon />
+        {mobile ? m.files_upload_folder_long() : m.files_upload_folder()}
+      </DropdownMenuItem>
+    </>
+  );
+  const upButton = (
+    <ToolButton
+      label={m.files_up()}
+      onClick={() => onNavigate(parent)}
+      disabled={path === "/"}
+    >
+      <FolderUpIcon />
+    </ToolButton>
+  );
+  const refreshButton = (
+    <ToolButton
+      label={m.files_refresh()}
+      onClick={() => load()}
+      disabled={!usable}
+    >
+      {listing.status === "loading" && connected ? (
+        <Spinner />
+      ) : (
+        <RefreshCwIcon />
+      )}
+    </ToolButton>
+  );
+
   return (
     <ActionsContext.Provider value={actions}>
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
-          <PathBreadcrumb path={path} onNavigate={onNavigate} />
+        <ViewToolbar>
+          {mobile ? (
+            <div className="flex-1" />
+          ) : (
+            <PathBreadcrumb path={path} onNavigate={onNavigate} />
+          )}
           {selected.length > 0 && (
             <>
               <span className="text-sm whitespace-nowrap text-muted-foreground">
@@ -680,21 +795,18 @@ export function FilesView({
               </ButtonGroup>
             </>
           )}
+          {!mobile && filterInput}
           <ButtonGroup>
-            <ToolButton
-              label={m.files_up()}
-              onClick={() => onNavigate(parent)}
-              disabled={path === "/"}
-            >
-              <FolderUpIcon />
-            </ToolButton>
-            <ToolButton
-              label={m.files_new_folder()}
-              onClick={() => setMkdirOpen(true)}
-              disabled={!usable}
-            >
-              <FolderPlusIcon />
-            </ToolButton>
+            {!mobile && upButton}
+            {!mobile && (
+              <ToolButton
+                label={m.files_new_folder()}
+                onClick={() => setMkdirOpen(true)}
+                disabled={!usable}
+              >
+                <FolderPlusIcon />
+              </ToolButton>
+            )}
             <DropdownMenu>
               <Tooltip>
                 <TooltipTrigger
@@ -704,40 +816,41 @@ export function FilesView({
                         <Button
                           variant="outline"
                           size="icon-sm"
-                          aria-label={m.files_upload()}
+                          aria-label={mobile ? m.files_add() : m.files_upload()}
                           disabled={!usable}
                         />
                       }
                     />
                   }
                 >
-                  <UploadIcon />
+                  {mobile ? <PlusIcon /> : <UploadIcon />}
                 </TooltipTrigger>
-                <TooltipContent>{m.files_upload()}</TooltipContent>
+                <TooltipContent>
+                  {mobile ? m.files_add() : m.files_upload()}
+                </TooltipContent>
               </Tooltip>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => filesInput.current?.click()}>
-                  <FileIcon />
-                  {m.files_upload_files()}
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => folderInput.current?.click()}>
-                  <FolderIcon />
-                  {m.files_upload_folder()}
-                </DropdownMenuItem>
+                {uploadItems}
+                {mobile && (
+                  <DropdownMenuItem onClick={() => setMkdirOpen(true)}>
+                    <FolderPlusIcon />
+                    {m.files_new_folder()}
+                  </DropdownMenuItem>
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
-            <ToolButton
-              label={m.files_refresh()}
-              onClick={() => load()}
-              disabled={!usable}
-            >
-              {listing.status === "loading" && connected ? (
-                <Spinner />
-              ) : (
-                <RefreshCwIcon />
-              )}
-            </ToolButton>
+            {refreshButton}
           </ButtonGroup>
+        </ViewToolbar>
+        {/* 顶栏在手机上放不下路径与过滤，单独一行。 */}
+        {mobile && (
+          <div className="flex shrink-0 items-center gap-2 border-b px-2 py-1.5">
+            {upButton}
+            <PathBreadcrumb path={path} onNavigate={onNavigate} />
+            <div className="w-32 shrink-0">{filterInput}</div>
+          </div>
+        )}
+        <div hidden>
           <input
             ref={filesInput}
             type="file"
@@ -844,6 +957,15 @@ export function FilesView({
         </AlertDialog>
       </div>
     </ActionsContext.Provider>
+  );
+}
+
+// 事件是否落在行内的空白处。
+function onBlank(e: MouseEvent<HTMLElement>): boolean {
+  const target = e.target as Element;
+  return (
+    e.currentTarget.contains(target) &&
+    !target.closest("button, [role=checkbox]")
   );
 }
 

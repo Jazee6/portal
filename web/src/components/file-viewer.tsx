@@ -7,7 +7,9 @@ import {
   ArrowLeftIcon,
   DownloadIcon,
   ExternalLinkIcon,
+  EyeIcon,
   FileIcon,
+  PencilIcon,
   SaveIcon,
 } from "lucide-react";
 import {
@@ -49,6 +51,8 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ViewToolbar } from "@/components/view-toolbar";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { startDownload } from "@/lib/download";
 import {
   MEDIA_MAX,
@@ -305,12 +309,14 @@ export function FileViewer({
 function Frame({
   name,
   badge,
+  tabs,
   onClose,
   tools,
   children,
 }: {
   name: string;
   badge?: ReactNode;
+  tabs?: ReactNode;
   onClose: () => void;
   tools: ReactNode;
   children: ReactNode;
@@ -318,16 +324,18 @@ function Frame({
   const { client } = usePortal();
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
+      <ViewToolbar>
         <ToolButton label={m.files_back()} onClick={onClose}>
           <ArrowLeftIcon />
         </ToolButton>
-        <FileIcon className="size-4 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 truncate text-sm font-medium">{name}</span>
+        <span className="min-w-0 truncate text-sm font-medium" title={name}>
+          {name}
+        </span>
         {badge}
         <div className="flex-1" />
+        {tabs}
         <ButtonGroup>{tools}</ButtonGroup>
-      </div>
+      </ViewToolbar>
       <div className="relative flex min-h-0 flex-1 flex-col overflow-auto">
         {children}
       </div>
@@ -464,6 +472,7 @@ function TextEditor({
   );
   const [previewText, setPreviewText] = useState(load.file.text);
   const editable = load.editable;
+  const mobile = useIsMobile();
 
   useEffect(() => {
     onDirtyChange?.(dirty);
@@ -531,8 +540,33 @@ function TextEditor({
           <Badge variant="outline">{m.files_unsaved()}</Badge>
         ) : null
       }
+      tabs={
+        markdown &&
+        !mobile && (
+          <Tabs
+            value={mode}
+            onValueChange={(v) => switchMode(v as "preview" | "edit")}
+          >
+            <TabsList>
+              <TabsTrigger value="preview">{m.files_preview()}</TabsTrigger>
+              <TabsTrigger value="edit">{m.files_edit()}</TabsTrigger>
+            </TabsList>
+          </Tabs>
+        )
+      }
       tools={
         <>
+          {/* 手机上放不下标签，换成一个来回切换的按钮。 */}
+          {markdown && mobile && (
+            <ToolButton
+              label={mode === "preview" ? m.files_edit() : m.files_preview()}
+              onClick={() =>
+                switchMode(mode === "preview" ? "edit" : "preview")
+              }
+            >
+              {mode === "preview" ? <PencilIcon /> : <EyeIcon />}
+            </ToolButton>
+          )}
           {editable && (
             <ToolButton
               label={m.files_save()}
@@ -552,19 +586,6 @@ function TextEditor({
         </>
       }
     >
-      {markdown && (
-        <div className="flex shrink-0 justify-center border-b py-2">
-          <Tabs
-            value={mode}
-            onValueChange={(v) => switchMode(v as "preview" | "edit")}
-          >
-            <TabsList>
-              <TabsTrigger value="preview">{m.files_preview()}</TabsTrigger>
-              <TabsTrigger value="edit">{m.files_edit()}</TabsTrigger>
-            </TabsList>
-          </Tabs>
-        </div>
-      )}
       <Suspense
         fallback={
           <div className="flex flex-1 flex-col gap-2 p-4">

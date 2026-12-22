@@ -1,28 +1,13 @@
-import { AccessLevel } from "@portal/proto/common";
-import {
-  type AudioBitRate,
-  type Display,
-  Quality,
-} from "@portal/proto/control";
 import { MouseButton } from "@portal/proto/input";
 import {
-  ClipboardIcon,
   EllipsisIcon,
-  GaugeIcon,
-  HandIcon,
-  KeyboardIcon,
-  CommandIcon,
   LockIcon,
-  MaximizeIcon,
-  MinimizeIcon,
   MonitorIcon,
   MousePointer2Icon,
   Volume2Icon,
-  VolumeXIcon,
 } from "lucide-react";
 import {
   type RefObject,
-  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -30,21 +15,17 @@ import {
   useSyncExternalStore,
 } from "react";
 import { toast } from "sonner";
+import { DesktopToolbar } from "@/components/desktop-toolbar";
+import { FullscreenToolbar } from "@/components/fullscreen-toolbar";
+import {
+  KeyBarFrame,
+  KeyButton,
+  KeyRow,
+  ModButton,
+} from "@/components/key-bar";
 import { usePortal } from "@/components/portal-context";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import {
   Empty,
   EmptyDescription,
@@ -54,29 +35,18 @@ import {
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+import { ViewToolbar } from "@/components/view-toolbar";
+import { useKeyboardInset } from "@/hooks/use-keyboard-inset";
+import { useCoarsePointer } from "@/hooks/use-media-query";
+import { useIsMobile } from "@/hooks/use-mobile";
 import {
   clipFromDataTransfer,
   desktopClipboard,
   isMac,
   isPasteShortcut,
 } from "@/lib/portal/clipboard";
-import { StreamSettingsDialog } from "@/components/stream-settings-dialog";
-import type { CodecPreference } from "@/lib/portal/codecs";
 import { cssCursor, cursorScale, hostCursor } from "@/lib/portal/cursor";
-import { desktop, presetCaps } from "@/lib/portal/desktop";
-import {
-  displayMode,
-  type EncodeSettings,
-  type PresetCaps,
-  type ReceiveSettings,
-  streamModes,
-  type StreamMode,
-} from "@/lib/portal/stream-mode";
+import { desktop } from "@/lib/portal/desktop";
 import { latencyMeter } from "@/lib/portal/latency";
 import {
   auxNewer,
@@ -112,6 +82,12 @@ import {
   type View,
   zoomView,
 } from "@/lib/portal/touch";
+import {
+  type ImeMode,
+  imePreference,
+  touchModePreference,
+  usePreference,
+} from "@/lib/preferences";
 import { cn } from "@/lib/utils";
 import { m } from "@/paraglide/messages.js";
 
@@ -129,18 +105,10 @@ async function playAudio(
   }
 }
 
-function touchModeLabel(mode: TouchMode): string {
-  return mode === "trackpad"
-    ? m.desktop_touch_trackpad()
-    : m.desktop_touch_direct();
-}
-
-function displayLabel(d: Display): string {
-  return m.desktop_display_item({
-    name: d.name,
-    width: d.width,
-    height: d.height,
-  });
+// 整个页面进入全屏，再让画面铺满（见 DesktopView 的容器）：菜单、弹窗和提示都挂在 body 上，只把画面全屏它们就看不见了。
+function toggleFullscreen() {
+  if (document.fullscreenElement) void document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(noop);
 }
 
 export function DesktopView() {
@@ -179,17 +147,11 @@ export function DesktopView() {
   const [fullscreen, setFullscreen] = useState(false);
   const input = desktopInput(client);
   const inputOn = useSyncExternalStore(input.subscribe, input.getEnabled);
-  const coarse = useMediaQuery(COARSE_QUERY);
+  const coarse = useCoarsePointer();
   // 小屏放不下整排按钮：次要操作收进菜单。
-  const compact = useMediaQuery(COMPACT_QUERY);
-  const [touchMode, setTouchMode] = useState(loadTouchMode);
-  const [ime, setIme] = useState(loadIme);
-  const changeIme = (next: ImeMode) => {
-    setIme(next);
-    try {
-      localStorage.setItem(IME_KEY, next);
-    } catch {}
-  };
+  const compact = useIsMobile();
+  const touchMode = usePreference(touchModePreference);
+  const ime = usePreference(imePreference);
   const [mods] = useState(() => new StickyMods());
   const textRef = useRef<HTMLTextAreaElement>(null);
   const [focused, setKeyboardOpen] = useState(false);
@@ -199,12 +161,6 @@ export function DesktopView() {
     if (inputOn) return;
     mods.clear();
   }, [inputOn, mods]);
-  const changeTouchMode = (next: TouchMode) => {
-    setTouchMode(next);
-    try {
-      localStorage.setItem(TOUCH_MODE_KEY, next);
-    } catch {}
-  };
   // 在点击处理函数里同步调用 focus，iOS 才会弹出软键盘。
   const toggleKeyboard = () => {
     const t = textRef.current;
@@ -230,7 +186,8 @@ export function DesktopView() {
   useEffect(() => {
     // 切回路径 A 时是新挂载的 <video>，要重新接上视频轨。
     const v = webcodecs ? null : videoRef.current;
-    if (!v) return;
+    // 断线时视频轨先变成 null：留着旧的，画面停在最后一帧，直到换上新的。
+    if (!v || !stream) return;
     v.srcObject = stream;
     // blank 只用来在 <video> / <audio> 重新挂载后再跑一次。
     // oxlint-disable-next-line react/exhaustive-deps, react/exhaustive-effect-dependencies
@@ -314,13 +271,13 @@ export function DesktopView() {
 
   useEffect(() => {
     const onChange = () =>
-      // 显示器列表变空时容器已经卸载，两边都是 null，不能当作仍在全屏。
-      setFullscreen(
-        document.fullscreenElement !== null &&
-          document.fullscreenElement === containerRef.current,
-      );
+      setFullscreen(document.fullscreenElement === document.documentElement);
+    onChange();
     document.addEventListener("fullscreenchange", onChange);
-    return () => document.removeEventListener("fullscreenchange", onChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", onChange);
+      if (document.fullscreenElement) void document.exitFullscreen();
+    };
   }, []);
 
   // 全屏且能输入时用 Keyboard Lock 捕获系统快捷键（仅 Chromium）；按住 Esc 退出全屏。
@@ -340,11 +297,6 @@ export function DesktopView() {
       kb.unlock?.();
     };
   }, [fullscreen, inputOn]);
-
-  const toggleFullscreen = () => {
-    if (document.fullscreenElement) void document.exitFullscreen();
-    else void containerRef.current?.requestFullscreen();
-  };
 
   const empty = snap.unsupported
     ? {
@@ -375,178 +327,44 @@ export function DesktopView() {
 
   const current = snap.displays.find((d) => d.id === snap.displayId);
 
+  const toolbar = (
+    <DesktopToolbar
+      snap={snap}
+      inputOn={inputOn}
+      coarse={coarse}
+      compact={compact}
+      mods={mods}
+      textRef={textRef}
+      keyboardOpen={keyboardOpen}
+      onKeyboard={toggleKeyboard}
+      onAudio={() => (snap.audioMuted ? unmute() : store.setAudioMuted(true))}
+      fullscreen={fullscreen}
+      onFullscreen={toggleFullscreen}
+    />
+  );
+  // 断线重连：画面还停在最后一帧，压暗它并说明。切换显示器或接收路径时旧画面不对，用骨架屏。
+  const live = playing && state.rtc === "connected";
+  const frozen =
+    !live &&
+    played !== null &&
+    played.displayId === snap.displayId &&
+    played.webcodecs === webcodecs;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-12 shrink-0 items-center gap-1 border-b px-3 sm:gap-2">
-        {snap.displays.length > 1 && current && (
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
-                <Button
-                  variant="outline"
-                  size="sm"
-                  aria-label={displayLabel(current)}
-                />
-              }
-            >
-              <MonitorIcon />
-              <span className="hidden sm:inline">{displayLabel(current)}</span>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              <DropdownMenuRadioGroup
-                value={snap.displayId}
-                onValueChange={(v) => store.select(v as string)}
-              >
-                {snap.displays.map((d) => (
-                  <DropdownMenuRadioItem key={d.id} value={d.id}>
-                    {displayLabel(d)}
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
-        <div className="ml-auto flex min-w-0 items-center gap-1 sm:gap-2">
-          {coarse && inputOn && !compact && (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={touchModeLabel(touchMode)}
-                    onClick={() =>
-                      changeTouchMode(
-                        touchMode === "trackpad" ? "direct" : "trackpad",
-                      )
-                    }
-                  />
-                }
-              >
-                {touchMode === "trackpad" ? (
-                  <MousePointer2Icon />
-                ) : (
-                  <HandIcon />
-                )}
-              </TooltipTrigger>
-              <TooltipContent>{touchModeLabel(touchMode)}</TooltipContent>
-            </Tooltip>
-          )}
-          {coarse && inputOn && (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant={keyboardOpen ? "secondary" : "ghost"}
-                    size="icon"
-                    aria-label={m.desktop_keyboard()}
-                    aria-pressed={keyboardOpen}
-                    onPointerDown={(e) => e.preventDefault()}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={toggleKeyboard}
-                  />
-                }
-              >
-                <KeyboardIcon />
-              </TooltipTrigger>
-              <TooltipContent>{m.desktop_keyboard()}</TooltipContent>
-            </Tooltip>
-          )}
-          {inputOn && (
-            <ShortcutControls
-              mods={mods}
-              textRef={textRef}
-              coarse={coarse}
-              hostOs={state.phase === "admitted" ? state.hostOs : ""}
-              ime={ime}
-              onIme={changeIme}
-            />
-          )}
-          {snap.audioHost && !compact && (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={
-                      snap.audioMuted
-                        ? m.desktop_audio_unmute()
-                        : m.desktop_audio_mute()
-                    }
-                    onClick={() =>
-                      snap.audioMuted ? unmute() : store.setAudioMuted(true)
-                    }
-                  />
-                }
-              >
-                {snap.audioMuted ? <VolumeXIcon /> : <Volume2Icon />}
-              </TooltipTrigger>
-              <TooltipContent>
-                {snap.audioMuted
-                  ? m.desktop_audio_unmute()
-                  : m.desktop_audio_mute()}
-              </TooltipContent>
-            </Tooltip>
-          )}
-          <QualityControls
-            quality={snap.quality}
-            codecPreference={snap.codecPreference}
-            av1={snap.av1}
-            hevc={snap.hevcSdr}
-            stream={snap.stream}
-            receive={snap.receive}
-            webcodecs={snap.webcodecs === true && snap.webcodecsHost}
-            highQuality={snap.highQualityHost}
-            caps={presetCaps(snap)}
-            audio={snap.audioHost}
-            audioBitRate={snap.audioBitRate}
-          />
-          <ClipboardControls canSend={inputOn} />
-          <DriverControls requested={snap.requested} />
-          {compact && (
-            <MoreMenu
-              touchMode={coarse && inputOn ? touchMode : null}
-              onTouchMode={changeTouchMode}
-              audioMuted={snap.audioHost ? snap.audioMuted : null}
-              onAudio={() =>
-                snap.audioMuted ? unmute() : store.setAudioMuted(true)
-              }
-              fullscreen={fullscreen}
-              onFullscreen={toggleFullscreen}
-            />
-          )}
-          {document.fullscreenEnabled && !compact && (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={
-                      fullscreen
-                        ? m.desktop_exit_fullscreen()
-                        : m.desktop_fullscreen()
-                    }
-                    onClick={toggleFullscreen}
-                  />
-                }
-              >
-                {fullscreen ? <MinimizeIcon /> : <MaximizeIcon />}
-              </TooltipTrigger>
-              <TooltipContent>
-                {fullscreen
-                  ? m.desktop_exit_fullscreen()
-                  : m.desktop_fullscreen()}
-              </TooltipContent>
-            </Tooltip>
-          )}
-        </div>
-      </div>
+      {!fullscreen && <ViewToolbar>{toolbar}</ViewToolbar>}
       <div
         ref={containerRef}
-        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black"
+        className={cn(
+          "relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black",
+          fullscreen && "fixed inset-0 z-40",
+        )}
       >
+        {fullscreen && (
+          <FullscreenToolbar surface={containerRef}>
+            {toolbar}
+          </FullscreenToolbar>
+        )}
         {webcodecs ? (
           <WebCodecsCanvas
             canvasRef={canvasRef}
@@ -580,8 +398,18 @@ export function DesktopView() {
             onKeyboard={setKeyboardOpen}
           />
         )}
-        {(!playing || state.rtc !== "connected") && (
-          <Skeleton className="absolute inset-0 rounded-none" />
+        {frozen ? (
+          <div
+            role="status"
+            className="absolute inset-0 flex items-center justify-center bg-black/60"
+          >
+            <Badge variant="secondary">
+              <Spinner />
+              {m.desktop_reconnecting()}
+            </Badge>
+          </div>
+        ) : (
+          !live && <Skeleton className="absolute inset-0 rounded-none" />
         )}
         <audio ref={audioRef} muted={snap.audioMuted} />
         {audioBlocked && !snap.audioMuted && (
@@ -597,64 +425,6 @@ export function DesktopView() {
         )}
       </div>
     </div>
-  );
-}
-
-// 小屏上收起来的次要操作：触控模式、静音、全屏。null 表示这一项不适用。
-function MoreMenu({
-  touchMode,
-  onTouchMode,
-  audioMuted,
-  onAudio,
-  fullscreen,
-  onFullscreen,
-}: {
-  touchMode: TouchMode | null;
-  onTouchMode: (mode: TouchMode) => void;
-  audioMuted: boolean | null;
-  onAudio: () => void;
-  fullscreen: boolean;
-  onFullscreen: () => void;
-}) {
-  const actions = audioMuted !== null || document.fullscreenEnabled;
-  if (touchMode === null && !actions) return null;
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button variant="ghost" size="icon" aria-label={m.desktop_more()} />
-        }
-      >
-        <EllipsisIcon />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        {touchMode !== null && (
-          <DropdownMenuRadioGroup
-            value={touchMode}
-            onValueChange={(v) => onTouchMode(v as TouchMode)}
-          >
-            {(["trackpad", "direct"] as const).map((mode) => (
-              <DropdownMenuRadioItem key={mode} value={mode}>
-                {touchModeLabel(mode)}
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        )}
-        {touchMode !== null && actions && <DropdownMenuSeparator />}
-        {audioMuted !== null && (
-          <DropdownMenuItem onClick={onAudio}>
-            {audioMuted ? <Volume2Icon /> : <VolumeXIcon />}
-            {audioMuted ? m.desktop_audio_unmute() : m.desktop_audio_mute()}
-          </DropdownMenuItem>
-        )}
-        {document.fullscreenEnabled && (
-          <DropdownMenuItem onClick={onFullscreen}>
-            {fullscreen ? <MinimizeIcon /> : <MaximizeIcon />}
-            {fullscreen ? m.desktop_exit_fullscreen() : m.desktop_fullscreen()}
-          </DropdownMenuItem>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
   );
 }
 
@@ -857,65 +627,6 @@ function lockedOn(el: Element | null): boolean {
   return !!el && document.pointerLockElement === el;
 }
 
-// 触控设备（手机、平板）上显示触控模式切换、键盘按钮与修饰键工具条。看主要指针：
-// 带触摸屏的电脑（any-pointer 为 coarse）主要用鼠标和实体键盘，工具条只会挡住画面。
-const COARSE_QUERY = "(pointer: coarse)";
-// 与 Tailwind 的 sm 断点一致。
-const COMPACT_QUERY = "(width < 40rem)";
-function useMediaQuery(query: string): boolean {
-  const subscribe = useCallback(
-    (l: () => void) => {
-      const q = matchMedia(query);
-      q.addEventListener("change", l);
-      return () => q.removeEventListener("change", l);
-    },
-    [query],
-  );
-  return useSyncExternalStore(subscribe, () => matchMedia(query).matches);
-}
-
-// 物理键盘的输入法：host 时按键原样转发，由 Host 的输入法组合；local 时由本机输入法组合，结果作为文字发送。
-// 触屏总是用本机的（只读会收起软键盘）。
-type ImeMode = "host" | "local";
-const IME_KEY = "portal.ime";
-function loadIme(): ImeMode {
-  try {
-    return localStorage.getItem(IME_KEY) === "local" ? "local" : "host";
-  } catch {
-    return "host";
-  }
-}
-
-const TOUCH_MODE_KEY = "portal.touchMode";
-function loadTouchMode(): TouchMode {
-  try {
-    return localStorage.getItem(TOUCH_MODE_KEY) === "direct"
-      ? "direct"
-      : "trackpad";
-  } catch {
-    return "trackpad";
-  }
-}
-
-// 软键盘挡住的高度：iOS 弹出键盘时不缩小布局视口，工具条要按 visualViewport 抬高。
-function useKeyboardInset(): number {
-  const [inset, setInset] = useState(0);
-  useEffect(() => {
-    const vv = window.visualViewport;
-    if (!vv) return;
-    const update = () =>
-      setInset(Math.max(0, window.innerHeight - vv.height - vv.offsetTop));
-    update();
-    vv.addEventListener("resize", update);
-    vv.addEventListener("scroll", update);
-    return () => {
-      vv.removeEventListener("resize", update);
-      vv.removeEventListener("scroll", update);
-    };
-  }, []);
-  return inset;
-}
-
 // 软键盘的这些输入不经过 keydown 的 code，按 inputType 换算为按键。
 const INPUT_KEYS: Record<string, string> = {
   insertLineBreak: "Enter",
@@ -981,7 +692,7 @@ function Surface({
   const input = desktopInput(client);
   const clipboard = desktopClipboard(client);
   const clip = useSyncExternalStore(clipboard.subscribe, clipboard.getSnapshot);
-  const coarse = useMediaQuery(COARSE_QUERY);
+  const coarse = useCoarsePointer();
   const modState = useSyncExternalStore(mods.subscribe, mods.getSnapshot);
   // 物理键盘用 Host 的输入法，或者有粘滞修饰键（如“Win + 下一个按键”）时，textarea 设为只读，本地输入法不接管按键；
   // 触屏上不这样做，只读会收起软键盘。
@@ -1724,11 +1435,6 @@ const MOD_LABELS: Record<"mac" | "other", Record<Mod, string>> = {
   mac: { ctrl: "⌃", alt: "⌥", meta: "⌘", shift: "⇧" },
   other: { ctrl: "Ctrl", alt: "Alt", meta: "Win", shift: "Shift" },
 };
-const MOD_VARIANT = {
-  off: "outline",
-  once: "secondary",
-  locked: "default",
-} as const;
 const MAIN_KEYS: [code: string, label: string][] = [
   ["Escape", "Esc"],
   ["Tab", "Tab"],
@@ -1761,39 +1467,23 @@ function KeyBar({
   hostOs: string;
   onKey: (code: string) => void;
 }) {
-  const state = useSyncExternalStore(mods.subscribe, mods.getSnapshot);
   const [more, setMore] = useState(false);
   const inset = useKeyboardInset();
   const labels = MOD_LABELS[hostOs === "darwin" ? "mac" : "other"];
   const key = ([code, label]: [string, string]) => (
-    <Button key={code} variant="outline" size="sm" onClick={() => onKey(code)}>
+    <KeyButton key={code} onClick={() => onKey(code)}>
       {label}
-    </Button>
+    </KeyButton>
   );
   return (
-    <div
-      className="fixed inset-x-0 z-40 flex flex-col gap-1 border-t bg-background p-1"
-      style={{ bottom: inset }}
-      onPointerDown={(e) => e.preventDefault()}
-      onMouseDown={(e) => e.preventDefault()}
-    >
-      {more && (
-        <div className="flex gap-1 overflow-x-auto [scrollbar-width:none]">
-          {MORE_KEYS.map(key)}
-        </div>
-      )}
-      <div className="flex gap-1 overflow-x-auto [scrollbar-width:none]">
+    <KeyBarFrame className="fixed inset-x-0 z-40" style={{ bottom: inset }}>
+      {more && <KeyRow>{MORE_KEYS.map(key)}</KeyRow>}
+      <KeyRow>
         {MAIN_KEYS.map(key)}
         {MOD_ORDER.map((mod) => (
-          <Button
-            key={mod}
-            variant={MOD_VARIANT[state[mod]]}
-            size="sm"
-            aria-pressed={state[mod] !== "off"}
-            onClick={() => mods.tap(mod)}
-          >
+          <ModButton key={mod} mods={mods} mod={mod}>
             {labels[mod]}
-          </Button>
+          </ModButton>
         ))}
         {ARROW_KEYS.map(key)}
         <Button
@@ -1805,543 +1495,7 @@ function KeyBar({
         >
           <EllipsisIcon />
         </Button>
-      </div>
-    </div>
-  );
-}
-
-async function clipboardAction(f: () => Promise<boolean>, done: string) {
-  if (await f()) toast.success(done);
-  else toast.error(m.desktop_clipboard_failed());
-}
-
-// 剪贴板：Host 支持时显示。远端内容没能自动写入本机时按钮上有标记。
-function ClipboardControls({ canSend }: { canSend: boolean }) {
-  const { client } = usePortal();
-  const clipboard = desktopClipboard(client);
-  const snap = useSyncExternalStore(clipboard.subscribe, clipboard.getSnapshot);
-  if (!snap.available) return null;
-
-  const label = snap.pending
-    ? m.desktop_clipboard_updated()
-    : m.desktop_clipboard();
-  return (
-    <DropdownMenu>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <DropdownMenuTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="relative"
-                  aria-label={label}
-                />
-              }
-            />
-          }
-        >
-          <ClipboardIcon />
-          {snap.pending && (
-            <span className="absolute top-1.5 right-1.5 size-2 rounded-full bg-primary" />
-          )}
-        </TooltipTrigger>
-        <TooltipContent>{label}</TooltipContent>
-      </Tooltip>
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem
-          disabled={!snap.hasRemote}
-          onClick={() =>
-            clipboardAction(
-              () => clipboard.copyToLocal(),
-              m.desktop_clipboard_copied(),
-            )
-          }
-        >
-          {m.desktop_clipboard_copy()}
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          disabled={!canSend}
-          onClick={() =>
-            clipboardAction(
-              () => clipboard.sendLocal(),
-              m.desktop_clipboard_sent(),
-            )
-          }
-        >
-          {m.desktop_clipboard_send()}
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-// 输入权：申请、让出与当前 Driver。
-// 快捷键菜单：Mac 键盘按不出或会被本机拦下的组合。
-type Shortcut = {
-  label: () => string;
-  keys: string[];
-  hint: string;
-  os?: "windows";
-};
-const SHORTCUTS: Shortcut[] = [
-  { label: () => m.desktop_shortcut_start(), keys: ["MetaLeft"], hint: "Win" },
-  {
-    label: () => m.desktop_shortcut_show_desktop(),
-    keys: ["MetaLeft", "KeyD"],
-    hint: "Win+D",
-  },
-  {
-    label: () => m.desktop_shortcut_explorer(),
-    keys: ["MetaLeft", "KeyE"],
-    hint: "Win+E",
-    os: "windows",
-  },
-  {
-    label: () => m.desktop_shortcut_screenshot(),
-    keys: ["MetaLeft", "ShiftLeft", "KeyS"],
-    hint: "Win+Shift+S",
-    os: "windows",
-  },
-  {
-    label: () => m.desktop_shortcut_task_manager(),
-    keys: ["ControlLeft", "ShiftLeft", "Escape"],
-    hint: "Ctrl+Shift+Esc",
-    os: "windows",
-  },
-  {
-    label: () => m.desktop_shortcut_switch_window(),
-    keys: ["AltLeft", "Tab"],
-    hint: "Alt+Tab",
-  },
-  {
-    label: () => m.desktop_shortcut_close_window(),
-    keys: ["AltLeft", "F4"],
-    hint: "Alt+F4",
-  },
-];
-
-// 快捷键菜单，只在操作 Windows / Linux 且自己是 Driver 时显示。
-// “Win + 下一个按键”借用粘滞修饰键：下一次按键或点击时带上 Win。
-function ShortcutControls({
-  mods,
-  textRef,
-  coarse,
-  hostOs,
-  ime,
-  onIme,
-}: {
-  mods: StickyMods;
-  textRef: RefObject<HTMLTextAreaElement | null>;
-  coarse: boolean;
-  hostOs: string;
-  ime: ImeMode;
-  onIme: (ime: ImeMode) => void;
-}) {
-  const { client } = usePortal();
-  const input = desktopInput(client);
-  const modState = useSyncExternalStore(mods.subscribe, mods.getSnapshot);
-  // Windows 的快捷键只在 Host 不是 macOS 时有；输入法的选择只在物理键盘上有。
-  const shortcuts = !!hostOs && hostOs !== "darwin";
-  if (!shortcuts && coarse) return null;
-  const winHeld = modState.meta !== "off";
-  const send = (keys: string[]) => {
-    for (const k of keys) input.key(k, true);
-    for (const k of keys.toReversed()) input.key(k, false);
-  };
-  const label = winHeld
-    ? m.desktop_shortcut_win_waiting()
-    : shortcuts
-      ? m.desktop_shortcuts()
-      : m.desktop_keyboard();
-  return (
-    <DropdownMenu>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <DropdownMenuTrigger
-              render={
-                <Button
-                  variant={winHeld ? "secondary" : "ghost"}
-                  size="icon"
-                  aria-label={label}
-                />
-              }
-            />
-          }
-        >
-          {shortcuts ? <CommandIcon /> : <KeyboardIcon />}
-        </TooltipTrigger>
-        <TooltipContent>{label}</TooltipContent>
-      </Tooltip>
-      {/* 桌面端关闭菜单后把焦点还给画面，接着按键就能发出；触屏上不弹出软键盘。 */}
-      <DropdownMenuContent
-        align="end"
-        className="w-64"
-        finalFocus={coarse ? undefined : textRef}
-      >
-        {shortcuts && (
-          <>
-            {SHORTCUTS.filter((s) => !s.os || s.os === hostOs).map((s) => (
-              <DropdownMenuItem key={s.hint} onClick={() => send(s.keys)}>
-                {s.label()}
-                <DropdownMenuShortcut>{s.hint}</DropdownMenuShortcut>
-              </DropdownMenuItem>
-            ))}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              onClick={() =>
-                winHeld ? mods.clearMod("meta") : mods.tap("meta")
-              }
-            >
-              {winHeld
-                ? m.desktop_shortcut_win_cancel()
-                : m.desktop_shortcut_win_next()}
-            </DropdownMenuItem>
-          </>
-        )}
-        {!coarse && (
-          <>
-            {shortcuts && <DropdownMenuSeparator />}
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>{m.desktop_ime()}</DropdownMenuLabel>
-              <DropdownMenuRadioGroup
-                value={ime}
-                onValueChange={(v) => onIme(v as ImeMode)}
-              >
-                <DropdownMenuRadioItem value="host">
-                  {m.desktop_ime_host()}
-                </DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="local">
-                  {m.desktop_ime_local()}
-                </DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
-            </DropdownMenuGroup>
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-const QUALITIES = [Quality.AUTO, Quality.NATIVE, Quality.CLEAR, Quality.SMOOTH];
-
-function qualityName(q: Quality): string {
-  if (q === Quality.AUTO) return m.desktop_quality_auto();
-  if (q === Quality.NATIVE) return m.desktop_quality_native();
-  if (q === Quality.SMOOTH) return m.desktop_quality_smooth();
-  return m.desktop_quality_clear();
-}
-
-function qualityDescription(q: Quality): string {
-  if (q === Quality.AUTO) return m.desktop_quality_auto_description();
-  if (q === Quality.NATIVE) return m.desktop_quality_native_description();
-  if (q === Quality.SMOOTH) return m.desktop_quality_smooth_description();
-  return m.desktop_quality_clear_description();
-}
-
-function modeName(mode: StreamMode): string {
-  switch (mode) {
-    case "balanced":
-      return m.desktop_mode_balanced();
-    case "lowLatency":
-      return m.desktop_mode_low_latency();
-    case "highQuality":
-      return m.desktop_mode_high_quality();
-  }
-}
-
-function modeDescription(mode: StreamMode): string {
-  switch (mode) {
-    case "balanced":
-      return m.desktop_mode_balanced_description();
-    case "lowLatency":
-      return m.desktop_mode_low_latency_description();
-    case "highQuality":
-      return m.desktop_mode_high_quality_description();
-  }
-}
-
-const CODEC_PREFERENCES: CodecPreference[] = ["auto", "av1", "hevc", "h264"];
-
-function codecPreferenceName(p: CodecPreference): string {
-  switch (p) {
-    case "auto":
-      return m.desktop_codec_auto();
-    case "av1":
-      return m.desktop_codec_av1();
-    case "hevc":
-      return m.desktop_codec_hevc();
-    case "h264":
-      return m.desktop_codec_h264();
-  }
-}
-
-function codecPreferenceDescription(
-  p: CodecPreference,
-  av1: boolean | null,
-  hevc: boolean | null,
-): string {
-  switch (p) {
-    case "auto":
-      return av1 === false && hevc === false
-        ? m.desktop_codec_auto_unsupported()
-        : m.desktop_codec_auto_description();
-    case "av1":
-    case "hevc":
-      return (p === "av1" ? av1 : hevc) === false
-        ? m.desktop_codec_prefer_unsupported()
-        : m.desktop_codec_prefer_description();
-    case "h264":
-      return m.desktop_codec_h264_description();
-  }
-}
-
-// 画质与模式：所有人都能看到，只有 Driver 能改；模式的接收侧单项与编码偏好每个 Controller 自己设定。
-// Host 没有推送过模式（旧版）时不显示模式。
-function QualityControls({
-  quality,
-  codecPreference,
-  av1,
-  hevc,
-  stream,
-  receive,
-  webcodecs,
-  highQuality,
-  caps,
-  audio,
-  audioBitRate,
-}: {
-  quality: Quality;
-  codecPreference: CodecPreference;
-  av1: boolean | null;
-  hevc: boolean | null;
-  stream: EncodeSettings | null;
-  receive: ReceiveSettings;
-  // 接收路径 B 可选（浏览器与 Host 都支持）。
-  webcodecs: boolean;
-  // Host 支持高画质的单项。
-  highQuality: boolean;
-  // 预设里取决于两端能力的部分（4:4:4、高画质的接收路径）。
-  caps: PresetCaps;
-  // Host 转发 System Audio；audioBitRate 是它的码率上限。
-  audio: boolean;
-  audioBitRate: AudioBitRate;
-}) {
-  const { client, state } = usePortal();
-  const store = desktop(client);
-  const [busy, setBusy] = useState(false);
-  const [panel, setPanel] = useState(false);
-  const canSet = !!state.driver?.you && state.rtc === "connected";
-  const mode = stream ? displayMode(stream, receive, caps) : null;
-
-  const run = async (f: () => Promise<void>) => {
-    setBusy(true);
-    try {
-      await f();
-    } catch {
-      toast.error(m.desktop_request_failed());
-    } finally {
-      setBusy(false);
-    }
-  };
-  const change = (q: Quality) => {
-    if (q !== quality) void run(() => store.setQuality(q));
-  };
-  const changeMode = (next: StreamMode) => {
-    if (next !== mode) void run(() => store.setMode(next));
-  };
-
-  return (
-    <>
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <Button
-              variant="ghost"
-              size="sm"
-              aria-label={m.desktop_quality()}
-              disabled={busy}
-            />
-          }
-        >
-          {busy ? <Spinner /> : <GaugeIcon />}
-          <span className="hidden sm:inline">{qualityName(quality)}</span>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-64">
-          <DropdownMenuGroup>
-            <DropdownMenuLabel>
-              {canSet ? m.desktop_quality() : m.desktop_quality_driver_only()}
-            </DropdownMenuLabel>
-            <DropdownMenuRadioGroup
-              value={quality}
-              onValueChange={(v) => void change(v as Quality)}
-            >
-              {QUALITIES.map((q) => (
-                <DropdownMenuRadioItem key={q} value={q} disabled={!canSet}>
-                  <div className="flex flex-col">
-                    <span>{qualityName(q)}</span>
-                    <span className="text-muted-foreground text-xs">
-                      {qualityDescription(q)}
-                    </span>
-                  </div>
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuGroup>
-          {mode && (
-            <>
-              <DropdownMenuSeparator />
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>
-                  {canSet ? m.desktop_mode() : m.desktop_mode_driver_only()}
-                </DropdownMenuLabel>
-                <DropdownMenuRadioGroup
-                  value={mode}
-                  onValueChange={(v) => {
-                    if (v !== "custom") changeMode(v as StreamMode);
-                  }}
-                >
-                  {streamModes(highQuality).map((md) => (
-                    <DropdownMenuRadioItem
-                      key={md}
-                      value={md}
-                      disabled={!canSet}
-                    >
-                      <div className="flex flex-col">
-                        <span>{modeName(md)}</span>
-                        <span className="text-muted-foreground text-xs">
-                          {modeDescription(md)}
-                        </span>
-                      </div>
-                    </DropdownMenuRadioItem>
-                  ))}
-                  <DropdownMenuRadioItem
-                    value="custom"
-                    closeOnClick
-                    onClick={() => setPanel(true)}
-                  >
-                    {m.desktop_mode_custom()}
-                  </DropdownMenuRadioItem>
-                </DropdownMenuRadioGroup>
-              </DropdownMenuGroup>
-            </>
-          )}
-          <DropdownMenuSeparator />
-          <DropdownMenuGroup>
-            <DropdownMenuLabel>{m.desktop_codec()}</DropdownMenuLabel>
-            <DropdownMenuRadioGroup
-              value={codecPreference}
-              onValueChange={(v) =>
-                store.setCodecPreference(v as CodecPreference)
-              }
-            >
-              {CODEC_PREFERENCES.map((p) => (
-                <DropdownMenuRadioItem key={p} value={p}>
-                  <div className="flex flex-col">
-                    <span>{codecPreferenceName(p)}</span>
-                    <span className="text-muted-foreground text-xs">
-                      {codecPreferenceDescription(p, av1, hevc)}
-                    </span>
-                  </div>
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      {stream && (
-        <StreamSettingsDialog
-          open={panel}
-          onOpenChange={setPanel}
-          store={store}
-          stream={stream}
-          receive={receive}
-          canSet={canSet}
-          webcodecs={webcodecs}
-          highQuality={highQuality}
-          chroma444={caps.chroma444}
-          hdr={caps.hdr}
-          audio={audio}
-          audioBitRate={audioBitRate}
-        />
-      )}
-    </>
-  );
-}
-
-function DriverControls({ requested }: { requested: boolean }) {
-  const { client, state } = usePortal();
-  const store = desktop(client);
-  const [busy, setBusy] = useState(false);
-  const driver = state.driver;
-
-  if (state.access !== AccessLevel.FULL) {
-    return <Badge variant="secondary">{m.desktop_view_only()}</Badge>;
-  }
-  if (!driver || state.rtc !== "connected") return null;
-
-  const run = async (f: () => Promise<void>) => {
-    setBusy(true);
-    try {
-      await f();
-    } catch {
-      toast.error(m.desktop_request_failed());
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (driver.you) {
-    return (
-      <>
-        {driver.inputUnavailable ? (
-          <Badge variant="destructive">{m.desktop_input_unavailable()}</Badge>
-        ) : (
-          // 小屏放不下：“让出控制”已经说明了。
-          <Badge className="hidden sm:inline-flex">
-            {m.desktop_you_control()}
-          </Badge>
-        )}
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={busy}
-          onClick={() => run(() => store.releaseDriver())}
-        >
-          {busy && <Spinner />}
-          {m.desktop_release()}
-        </Button>
-      </>
-    );
-  }
-
-  let status: string | null = null;
-  if (driver.hostLocked) status = m.desktop_host_locked();
-  else if (driver.hasDriver)
-    status = m.desktop_controlled_by({ name: driver.name });
-  const free = !driver.hasDriver && !driver.hostLocked;
-  return (
-    <>
-      {status && (
-        <Badge variant="outline" className="min-w-0 shrink">
-          <span className="truncate">{status}</span>
-        </Badge>
-      )}
-      <Button
-        variant={free ? "default" : "outline"}
-        size="sm"
-        disabled={busy || requested}
-        onClick={() => run(() => store.requestDriver())}
-      >
-        {busy && <Spinner />}
-        {requested
-          ? m.desktop_requested()
-          : free
-            ? m.desktop_take_control()
-            : m.desktop_request_control()}
-      </Button>
-    </>
+      </KeyRow>
+    </KeyBarFrame>
   );
 }

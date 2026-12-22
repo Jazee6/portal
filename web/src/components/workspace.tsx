@@ -6,14 +6,17 @@ import {
   useRouter,
 } from "@tanstack/react-router";
 import {
+  ChevronDownIcon,
   FolderIcon,
   type LucideIcon,
   LogOutIcon,
   MonitorIcon,
+  SettingsIcon,
   TerminalIcon,
 } from "lucide-react";
 import {
   type ReactNode,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -22,10 +25,18 @@ import {
 import { toast } from "sonner";
 import { DebugSheet } from "@/components/debug-sheet";
 import { DriverRequestToasts } from "@/components/driver-request-toasts";
-import { LanguageMenu } from "@/components/language-menu";
 import { type Admitted, usePortal } from "@/components/portal-context";
+import { PortalMark } from "@/components/portal-mark";
+import { openSettings, Settings } from "@/components/settings";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Empty,
   EmptyDescription,
@@ -46,7 +57,6 @@ import {
   SidebarMenuItem,
   SidebarProvider,
   SidebarTrigger,
-  useSidebar,
 } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -54,6 +64,9 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { ViewToolbarSlot } from "@/components/view-toolbar";
+import { useIsMobile } from "@/hooks/use-mobile";
+import { useTitle } from "@/hooks/use-title";
 import { accessName, capabilityName } from "@/lib/i18n";
 import { codecLabel } from "@/lib/portal/codecs";
 import { desktop } from "@/lib/portal/desktop";
@@ -80,7 +93,7 @@ export function viewAvailable(
 
 const noSubscribe = () => () => {};
 
-// 视图导航。手机上侧边栏是抽屉：点选之后收起，不挡住新视图。
+// 桌面端的视图导航。
 function ViewNav({
   state,
   portalId,
@@ -90,7 +103,6 @@ function ViewNav({
   portalId: string;
   current: View | undefined;
 }) {
-  const { isMobile, setOpenMobile } = useSidebar();
   return (
     <SidebarMenu>
       {views.map(({ view, capability, icon: Icon }) => (
@@ -101,9 +113,6 @@ function ViewNav({
             className={
               viewAvailable(state, capability) ? undefined : "opacity-50"
             }
-            onClick={() => {
-              if (isMobile) setOpenMobile(false);
-            }}
             render={<Link to={`/p/$portalId/${view}`} params={{ portalId }} />}
           >
             <Icon />
@@ -112,6 +121,59 @@ function ViewNav({
         </SidebarMenuItem>
       ))}
     </SidebarMenu>
+  );
+}
+
+// 手机上没有侧边栏：标题是菜单，切换视图、设置与离开都在里面。
+function ViewMenu({
+  state,
+  portalId,
+  title,
+  onLeave,
+}: {
+  state: Admitted;
+  portalId: string;
+  title: string;
+  onLeave: () => void;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={`${m.view_switch()}: ${title}`}
+          />
+        }
+      >
+        {title}
+        <ChevronDownIcon />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start">
+        {views.map(({ view, capability, icon: Icon }) => (
+          <DropdownMenuItem
+            key={view}
+            className={
+              viewAvailable(state, capability) ? undefined : "opacity-50"
+            }
+            render={<Link to={`/p/$portalId/${view}`} params={{ portalId }} />}
+          >
+            <Icon />
+            {capabilityName(capability)}
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => openSettings()}>
+          <SettingsIcon />
+          {m.settings()}
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={onLeave}>
+          <LogOutIcon />
+          {m.leave()}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -145,7 +207,9 @@ function ConnectionStatus({ state }: { state: Admitted }) {
           ) : (
             <>
               {state.route === "relay" ? m.route_relay() : m.route_direct()}
-              {codec && ` · ${codecLabel(codec)}`}
+              {codec && (
+                <span className="hidden lg:inline">· {codecLabel(codec)}</span>
+              )}
             </>
           )}
         </TooltipTrigger>
@@ -184,75 +248,111 @@ export function Workspace({ children }: { children: ReactNode }) {
     matchRoute({ to: `/p/$portalId/${v.view}`, params: { portalId } }),
   );
 
+  const title = current ? capabilityName(current.capability) : "";
+  useTitle(title);
+  const mobile = useIsMobile();
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const [defaultOpen] = useState(sidebarWasOpen);
+
+  const onLeave = useCallback(() => {
+    // 先导航：未保存的修改可能拦下导航，用户选择留下时连接与凭据都还在。
+    // 被拦下时这个 Promise 不会决议，之后别的导航完成时才决议，所以要再看一眼当前位置。
+    void navigate({ to: "/" }).then(() => {
+      if (router.state.location.pathname === "/") leave(portalId);
+    });
+  }, [navigate, router, portalId]);
+
   return (
-    <SidebarProvider className="h-svh">
-      <Sidebar collapsible="icon">
-        <SidebarHeader>
-          <SidebarMenu>
-            <SidebarMenuItem>
-              {/* 只是标题，不是按钮；折叠成图标栏时隐藏文字，免得被裁成半个词。 */}
-              <SidebarMenuButton
-                render={<div />}
-                size="lg"
-                className="font-semibold hover:bg-transparent active:bg-transparent"
-              >
-                <span className="truncate group-data-[collapsible=icon]:hidden">
-                  {m.app_name()}
-                </span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          </SidebarMenu>
-        </SidebarHeader>
-        <SidebarContent>
-          <SidebarGroup>
-            <SidebarGroupContent>
-              <ViewNav
-                state={state}
-                portalId={portalId}
-                current={current?.view}
-              />
-            </SidebarGroupContent>
-          </SidebarGroup>
-        </SidebarContent>
-        <SidebarFooter>
-          <SidebarMenu>
-            <SidebarMenuItem>
-              <SidebarMenuButton
-                tooltip={m.leave()}
-                onClick={() => {
-                  // 先导航：未保存的修改可能拦下导航，用户选择留下时连接与凭据都还在。
-                  // 被拦下时这个 Promise 不会决议，之后别的导航完成时才决议，所以要再看一眼当前位置。
-                  void navigate({ to: "/" }).then(() => {
-                    if (router.state.location.pathname === "/") leave(portalId);
-                  });
-                }}
-              >
-                <LogOutIcon />
-                <span>{m.leave()}</span>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          </SidebarMenu>
-        </SidebarFooter>
-      </Sidebar>
-      <SidebarInset className="min-h-0">
-        <header className="flex h-14 shrink-0 items-center gap-2 border-b px-3">
-          <SidebarTrigger />
-          <h1 className="font-medium">
-            {current ? capabilityName(current.capability) : null}
-          </h1>
-          <div className="ml-auto flex items-center gap-2">
-            <ConnectionStatus state={state} />
+    <SidebarProvider className="h-svh" defaultOpen={defaultOpen}>
+      {!mobile && (
+        <Sidebar collapsible="icon">
+          <SidebarHeader>
+            <SidebarMenu>
+              <SidebarMenuItem>
+                {/* 只是标题，不是按钮。 */}
+                <SidebarMenuButton
+                  render={<div />}
+                  className="font-semibold hover:bg-transparent active:bg-transparent"
+                >
+                  <PortalMark />
+                  <span>{m.app_name()}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            </SidebarMenu>
+          </SidebarHeader>
+          <SidebarContent>
+            <SidebarGroup>
+              <SidebarGroupContent>
+                <ViewNav
+                  state={state}
+                  portalId={portalId}
+                  current={current?.view}
+                />
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </SidebarContent>
+          <SidebarFooter>
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  tooltip={m.settings()}
+                  onClick={() => openSettings()}
+                >
+                  <SettingsIcon />
+                  <span>{m.settings()}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton tooltip={m.leave()} onClick={onLeave}>
+                  <LogOutIcon />
+                  <span>{m.leave()}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            </SidebarMenu>
+          </SidebarFooter>
+        </Sidebar>
+      )}
+      <SidebarInset className="min-h-0 min-w-0">
+        <header className="flex h-12 shrink-0 items-center gap-1 border-b px-2 md:gap-2">
+          {mobile ? (
+            <ViewMenu
+              state={state}
+              portalId={portalId}
+              title={title}
+              onLeave={onLeave}
+            />
+          ) : (
+            <>
+              <SidebarTrigger aria-label={m.sidebar_toggle()} />
+              <h1 className="text-sm font-medium">{title}</h1>
+            </>
+          )}
+          {/* 当前视图的工具（见 ViewToolbar）。 */}
+          <div
+            ref={setSlot}
+            className="flex min-w-0 flex-1 items-center gap-1 md:gap-2"
+          />
+          {/* 默认是 Full，只在受限时提示。 */}
+          {state.access !== AccessLevel.FULL && (
             <Badge variant="secondary">{accessName(state.access)}</Badge>
-            <LanguageMenu />
-          </div>
+          )}
+          <ConnectionStatus state={state} />
         </header>
-        <div className="flex min-h-0 flex-1 flex-col">{children}</div>
+        <ViewToolbarSlot value={slot}>
+          <div className="flex min-h-0 flex-1 flex-col">{children}</div>
+        </ViewToolbarSlot>
         {state.capabilities.includes(Capability.DESKTOP) && (
           <DriverRequestToasts />
         )}
+        <Settings />
       </SidebarInset>
     </SidebarProvider>
   );
+}
+
+// 侧边栏上次是否展开（ui/sidebar.tsx 写入的 cookie）；默认收成图标栏。
+function sidebarWasOpen(): boolean {
+  return /(?:^|; )sidebar_state=true(?:;|$)/.test(document.cookie);
 }
 
 // 尚未实现或不可用的视图。

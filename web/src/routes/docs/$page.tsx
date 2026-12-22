@@ -1,9 +1,8 @@
 import { createFileRoute, redirect } from "@tanstack/react-router";
-import { useEffect } from "react";
 import { DocsMarkdown } from "@/components/docs-markdown";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useTitle } from "@/hooks/use-title";
 import { docTitle, isDocPage } from "@/lib/docs";
-import { m } from "@/paraglide/messages.js";
 import { baseLocale, getLocale } from "@/paraglide/runtime.js";
 
 // 每页每种语言一个 Markdown 文件，按需加载。
@@ -31,13 +30,7 @@ export const Route = createFileRoute("/docs/$page")({
 function DocsPage() {
   const { page } = Route.useParams();
   const text = Route.useLoaderData();
-  useEffect(() => {
-    if (!isDocPage(page)) return;
-    document.title = `${docTitle(page)} · ${m.app_name()}`;
-    return () => {
-      document.title = m.app_name();
-    };
-  }, [page]);
+  useTitle(isDocPage(page) ? docTitle(page) : undefined);
   return <DocsMarkdown text={text} />;
 }
 
