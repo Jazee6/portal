@@ -21,8 +21,10 @@ type fakeSource struct {
 	codecs    []desktop.Codec
 	opens     atomic.Int32
 	keyframes atomic.Int32
-	mu        sync.Mutex
-	open      int
+	// rate 是最近一次 SetRate 的码率。
+	rate atomic.Int64
+	mu   sync.Mutex
+	open int
 	// cursors 是各显示器最近一次打开时的 StreamConfig.Cursor。
 	cursors map[string]func(desktop.Cursor)
 	// aux 为 true 时假装支持色度辅助码流；auxOn 是最近打开的 Stream 收到的 SetAux。
@@ -87,7 +89,7 @@ func (f *fakeSource) Open(id string, cfg desktop.StreamConfig, out func(desktop.
 	return s, nil
 }
 
-func (s *fakeStream) SetRate(int, int) {}
+func (s *fakeStream) SetRate(bitRate, _ int) { s.f.rate.Store(int64(bitRate)) }
 
 func (s *fakeStream) Keyframe() {
 	s.f.keyframes.Add(1)
@@ -181,6 +183,21 @@ func TestDesktopWatch(t *testing.T) {
 }
 
 // 延迟测量：观看后能取到视频时钟映射与 Host 内耗时。
+// 停止观看再观看：沿用已知的带宽估计，不从档位码率重新开始（审计 M-20）。
+func TestRewatchKeepsEstimate(t *testing.T) {
+	h, src := startDesktop(t, nil)
+	a := h.connected("Alice")
+	a.driverChanged()
+	watch(t, a, "1")
+	waitFor(t, "按档位码率打开", func() bool { return src.rate.Load() > 0 })
+	h.p.post(func() { h.p.onBandwidth(h.p.controllers[a.id], 1_000_000) })
+	watch(t, a, "")
+	waitFor(t, "停止采集", func() bool { return src.openCount() == 0 })
+	src.rate.Store(0)
+	watch(t, a, "1")
+	waitFor(t, "按已知的估计编码", func() bool { return src.rate.Load() == 900_000 })
+}
+
 func TestVideoTiming(t *testing.T) {
 	h, _ := startDesktop(t, nil)
 	a := h.connected("Alice")

@@ -493,6 +493,10 @@ func (p *Portal) watch(c *controller, displayID string) error {
 	p.syncInput()
 	p.sendCursor(c)
 	p.syncAudio(c)
+	if c.bandwidth > 0 {
+		// 停止观看时 Hub 忘掉了它的估计，GCC 又只在估计变化时回调：把已知的估计再交一次，不从档位码率重新灌。
+		p.onBandwidth(c, c.bandwidth)
+	}
 	return nil
 }
 
