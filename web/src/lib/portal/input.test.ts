@@ -108,6 +108,21 @@ describe("RelativeAccumulator", () => {
   });
 });
 
+describe("粘滞修饰键", () => {
+  it("实体 Shift 还按着时，粘滞 Shift 松开不会替它松开", () => {
+    const { client, sent } = fakeClient();
+    const input = new DesktopInput(client);
+    input.key("ShiftLeft", true);
+    input.key("ShiftLeft", true, false, undefined, "sticky:ShiftLeft");
+    input.key("KeyA", true);
+    input.key("KeyA", false);
+    input.key("ShiftLeft", false, false, undefined, "sticky:ShiftLeft");
+    expect(sent).toHaveLength(3);
+    input.key("ShiftLeft", false);
+    expect(sent).toHaveLength(4);
+  });
+});
+
 function fakeClient() {
   const sent: { label: string; data: Uint8Array }[] = [];
   const channel = (label: string) => ({

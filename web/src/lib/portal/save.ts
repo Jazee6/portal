@@ -11,6 +11,8 @@ export interface SaveTarget {
   // 提交已写入的内容。File System Access 的中断续传也先 close 再 open。
   close(): Promise<void>;
   abort(): Promise<void>;
+  // 用户取消：中止，并删掉这次下载留下的文件。没有实现时等同 abort。
+  discard?(): Promise<void>;
 }
 
 interface FsaWindow {
@@ -45,7 +47,11 @@ export async function pickTargets(names: string[]): Promise<SaveTarget[]> {
   const targets: SaveTarget[] = [];
   // 逐个探测并创建：所选目录里已有同名的文件或文件夹时改名，不覆盖。
   for (const n of await localNames(names, (x) => existsIn(dir, x)))
-    targets.push(new FsaTarget(await dir.getFileHandle(n, { create: true })));
+    targets.push(
+      new FsaTarget(await dir.getFileHandle(n, { create: true }), () =>
+        dir.removeEntry(n),
+      ),
+    );
   return targets;
 }
 
@@ -88,11 +94,37 @@ export async function localNames(
   return out;
 }
 
+// FileSystemHandle.remove() 只有 Chromium 有，lib.dom 里没有。
+type Removable = FileSystemFileHandle & { remove?(): Promise<void> };
+
 class FsaTarget implements SaveTarget {
   readonly resumable = true;
   private w: FileSystemWritableFileStream | null = null;
+  // 提交过内容（中断续传）：原来的文件已经被替换成半截的内容。
+  private committed = false;
 
-  constructor(private readonly handle: FileSystemFileHandle) {}
+  constructor(
+    private readonly handle: FileSystemFileHandle,
+    // 不提供时文件是在保存对话框里选的，可能是用户已有的文件。
+    private readonly remove?: () => Promise<void>,
+  ) {}
+
+  async discard() {
+    await this.abort();
+    try {
+      // 用户选了已有的文件来覆盖、又还没提交过：原来的内容还在，不能删。
+      if (
+        !this.remove &&
+        !this.committed &&
+        (await this.handle.getFile()).size > 0
+      )
+        return;
+      if (this.remove) await this.remove();
+      else await (this.handle as Removable).remove?.();
+    } catch {
+      // 已经删掉了，或浏览器不允许。
+    }
+  }
 
   async open(offset: number) {
     // truncate 会用零补齐：文件比 offset 短时不能续写。
@@ -118,6 +150,7 @@ class FsaTarget implements SaveTarget {
     const w = this.w;
     this.w = null;
     await w?.close();
+    if (w) this.committed = true;
   }
 
   async abort() {

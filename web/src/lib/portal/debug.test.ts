@@ -60,7 +60,14 @@ describe("summarizeStats", () => {
   it("computes rates from two samples", () => {
     const prev = report([
       ...base,
-      inbound(1000, { bytesReceived: 1000, framesDecoded: 10 }),
+      inbound(1000, {
+        bytesReceived: 1000,
+        framesDecoded: 10,
+        // 之前的抖动缓冲与解码都很慢：只看这个间隔里的平均。
+        jitterBufferDelay: 10,
+        jitterBufferEmittedCount: 20,
+        totalDecodeTime: 1,
+      }),
     ]);
     const cur = report([
       ...base,
@@ -70,9 +77,9 @@ describe("summarizeStats", () => {
         frameWidth: 1920,
         frameHeight: 1080,
         jitter: 0.004,
-        jitterBufferDelay: 2,
-        jitterBufferEmittedCount: 100,
-        totalDecodeTime: 0.39,
+        jitterBufferDelay: 12,
+        jitterBufferEmittedCount: 120,
+        totalDecodeTime: 1.36,
       }),
     ]);
     const v = summarizeStats(cur, prev).video!;

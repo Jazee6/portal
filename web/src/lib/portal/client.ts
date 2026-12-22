@@ -144,6 +144,7 @@ const RESUME_BACKOFF_MAX_MS = 10_000;
 // WebSocket.OPEN（测试里的 WebSocket 是替身，不用它的静态常量）。
 const WS_OPEN = 1;
 const REQUEST_TIMEOUT_MS = 10_000;
+const MAX_OFFERS = 64;
 const MAX_MESSAGE = 64 << 10;
 
 // control 请求没有得到响应：超时，或连接在响应之前断开。
@@ -256,6 +257,9 @@ export class PortalClient {
   private turnQuotaExceeded = false;
   private earlySignals: SignalMessage[] = [];
   private remoteCandidates: RTCIceCandidateInit[] = [];
+  // 处理过的 offer（按到达顺序，最多 MAX_OFFERS 个）与最近的一个，见 replayedOffer。
+  private offers = new Set<string>();
+  private lastOffer: { pc: RTCPeerConnection; sdp: string } | null = null;
   private capabilities: Capability[] = [];
   private hostVersion = "";
   private hostOs = "";
@@ -1034,13 +1038,28 @@ export class PortalClient {
     return n > 0 ? Math.min(MAX_MESSAGE, n) : MAX_MESSAGE;
   }
 
+  // 处理过的 offer 再次出现（Beacon 重放）：不能用它回退到旧的 ICE 凭证。
+  // 同一连接上最近的那个除外：重新应答一次没有副作用。
+  private replayedOffer(pc: RTCPeerConnection, sdp: string): boolean {
+    const last = this.lastOffer;
+    if (this.offers.has(sdp)) return last?.pc !== pc || last.sdp !== sdp;
+    this.offers.add(sdp);
+    if (this.offers.size > MAX_OFFERS)
+      for (const old of this.offers) {
+        this.offers.delete(old);
+        break;
+      }
+    this.lastOffer = { pc, sdp };
+    return false;
+  }
+
   private async onRtcSignal(m: SignalMessage) {
     const pc = this.pc;
     if (!pc) return;
     try {
       if (m.message.case === "description") {
         const d = m.message.value;
-        if (d.type !== SdpType.OFFER) return;
+        if (d.type !== SdpType.OFFER || this.replayedOffer(pc, d.sdp)) return;
         await pc.setRemoteDescription({ type: "offer", sdp: d.sdp });
         if (this.pc !== pc) return;
         const pending = this.remoteCandidates;

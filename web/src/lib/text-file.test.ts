@@ -9,6 +9,7 @@ describe("文本文件", () => {
     ["CRLF", "a\r\nb\r\n"],
     ["结尾没有换行", "a\r\nb"],
     ["空文件", ""],
+    ["换行符混用", "a\r\nb\nc\r\n\nd"],
     ["中文", "你好\n世界"],
   ])("%s 原样往返", (_, s) => {
     const f = decodeText(enc(s))!;
@@ -26,6 +27,15 @@ describe("文本文件", () => {
   test("编辑后按原来的换行符保存", () => {
     const f = decodeText(enc("a\r\nb"))!;
     expect(encodeText(`${f.text}\nc`, f)).toEqual(enc("a\r\nb\r\nc"));
+  });
+
+  test("换行符混用时没改过的行保持原样", () => {
+    const f = decodeText(enc("a\r\nb\nc\r\nd\n"))!;
+    expect(encodeText("a\nb\nX\nd\n", f)).toEqual(enc("a\r\nb\nX\r\nd\n"));
+    expect(encodeText("a\nb\nnew\nc\nd\n", f)).toEqual(
+      enc("a\r\nb\nnew\r\nc\r\nd\n"),
+    );
+    expect(encodeText("a\nd\n", f)).toEqual(enc("a\r\nd\n"));
   });
 
   test("二进制与非 UTF-8 返回 null", () => {

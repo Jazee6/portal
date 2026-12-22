@@ -184,7 +184,7 @@ export class Transfers {
     // 还没开始收数据时没有在途写入，直接中止（abort 可重复调用，打开之后 runDownload 会再中止一次）。
     if (j.kind === "download") {
       if (running && j.interrupt) j.interrupt();
-      else void j.target.abort();
+      else void discard(j.target);
     }
     j.t.status = "cancelled";
     this.changed();
@@ -407,7 +407,7 @@ export class Transfers {
     });
     if (j.cancelled) {
       this.fs.cancel(opened.transferId);
-      await j.target.abort();
+      await discard(j.target);
       return;
     }
     j.transferId = opened.transferId;
@@ -501,7 +501,7 @@ export class Transfers {
       await writing.catch(() => {});
       if (j.cancelled) {
         // 取消：不留下写了一半的文件。
-        await j.target.abort().catch(() => {});
+        await discard(j.target).catch(() => {});
       } else if (j.opened && j.target.resumable) {
         // 已写入的部分先提交，续传时从这里接着写。提交失败时这次写入的全部作废，退回上次提交的位置。
         try {
@@ -518,6 +518,11 @@ export class Transfers {
       this.finishedWaiters.delete(opened.transferId);
     }
   }
+}
+
+// discard 在用户取消时中止写入目标，不留下写了一半的文件。
+function discard(t: SaveTarget): Promise<void> {
+  return t.discard ? t.discard() : t.abort();
 }
 
 function isActive(s: TransferStatus): boolean {

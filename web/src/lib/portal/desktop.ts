@@ -77,6 +77,10 @@ export interface DesktopSnapshot {
   chroma444Host: boolean;
   // Host 支持 HDR（有 HEVC Main10 硬件编码器）；为假时面板不显示这一项，高画质也不开它。
   hdrHost: boolean;
+  // 正在看的显示器是否真的在用 HDR 编码；没开 HDR、没在看或旧版 Host 时为 undefined。
+  hdrActive: boolean | undefined;
+  // Host 确认开始观看 displayId 的时刻（performance.now()）；还没确认时为 null。
+  watchedAt: number | null;
   // Host 转发 System Audio（StreamSettingsChanged.audio）；为假时不显示静音按钮和音频码率上限。
   audioHost: boolean;
   // System Audio 的码率上限，所有收听者共用，只有 Driver 能改。
@@ -91,7 +95,7 @@ export function presetCaps(s: DesktopSnapshot): PresetCaps {
     chroma444: s.chroma444Host,
     webcodecs: s.webcodecs === true && s.webcodecsHost,
     hdr: s.hdrHost,
-    hdrView: s.hevc === true && s.hdrScreen,
+    hdrView: s.hevc === true && s.hdrScreen && s.hdrActive !== false,
   };
 }
 
@@ -126,6 +130,8 @@ export class Desktop {
     highQualityHost: false,
     chroma444Host: false,
     hdrHost: false,
+    hdrActive: undefined,
+    watchedAt: null,
     audioHost: false,
     audioBitRate: AudioBitRate.AUDIO_BIT_RATE_96K,
     audioMuted: loadAudioMuted(),
@@ -136,6 +142,8 @@ export class Desktop {
   private usable = false;
   // Host 上当前在看的显示器（"" 表示没有）。
   private watching = "";
+  // Host 确认过、正在发送的显示器。
+  private acked = "";
   private syncSeq = 0;
   // 本次连通后的编码上报；WatchDisplay 要等它完成，Host 才能一开始就按正确的编码打开采集。
   private reported: Promise<void> = Promise.resolve();
@@ -145,6 +153,7 @@ export class Desktop {
   private codecTimer: ReturnType<typeof setInterval> | undefined;
   private readonly rx: WebCodecsReceiver;
   private failListeners = new Set<() => void>();
+  private watchFailListeners = new Set<() => void>();
 
   constructor(private readonly client: PortalClient) {
     void this.av1.then((av1) => this.patch({ av1 }));
@@ -202,6 +211,8 @@ export class Desktop {
           this.patch({ chroma444Host: e.value.chroma444 });
         if (e.value.hdr !== this.snapshot.hdrHost)
           this.patch({ hdrHost: e.value.hdr });
+        if (e.value.hdrActive !== this.snapshot.hdrActive)
+          this.patch({ hdrActive: e.value.hdrActive });
         const audioBitRate =
           e.value.settings?.audioBitRate || AudioBitRate.AUDIO_BIT_RATE_96K;
         if (
@@ -227,6 +238,12 @@ export class Desktop {
   onWebCodecsFailed(listener: () => void): () => void {
     this.failListeners.add(listener);
     return () => this.failListeners.delete(listener);
+  }
+
+  // 切换显示器失败（画面组件据此提示）。
+  onWatchFailed(listener: () => void): () => void {
+    this.watchFailListeners.add(listener);
+    return () => this.watchFailListeners.delete(listener);
   }
 
   // 接收路径 B 的解码器与渲染器（画面组件从这里取帧）。
@@ -407,7 +424,12 @@ export class Desktop {
   }
 
   private patch(p: Partial<DesktopSnapshot>) {
-    this.snapshot = { ...this.snapshot, ...p };
+    // 换了显示器：等 Host 重新确认。
+    const watchedAt =
+      p.displayId !== undefined && p.displayId !== this.snapshot.displayId
+        ? null
+        : this.snapshot.watchedAt;
+    this.snapshot = { ...this.snapshot, watchedAt, ...p };
     for (const l of this.listeners) l();
   }
 
@@ -428,7 +450,12 @@ export class Desktop {
       s.capabilities.includes(Capability.DESKTOP);
     if (!usable) {
       // 新的 PeerConnection 上 Host 没有在发送。
-      this.watching = "";
+      this.watching = this.acked = "";
+      if (
+        this.snapshot.watchedAt !== null ||
+        this.snapshot.hdrActive !== undefined
+      )
+        this.patch({ watchedAt: null, hdrActive: undefined });
       if (this.snapshot.requested) this.patch({ requested: false });
     }
     if (usable && !this.usable) {
@@ -496,13 +523,22 @@ export class Desktop {
     }
   }
 
+  private notifyWatchFailed() {
+    for (const l of this.watchFailListeners) l();
+  }
+
   // 让 Host 上的观看状态与视图一致。
   private async sync(): Promise<void> {
     if (!this.usable) return;
     await this.reported;
     if (!this.usable) return;
     const want = this.active > 0 ? this.snapshot.displayId : "";
-    if (want === this.watching) return;
+    if (want === this.watching) {
+      // 很快切走又切回来：Host 一直在发这个显示器。
+      if (want && want === this.acked && this.snapshot.watchedAt === null)
+        this.patch({ watchedAt: performance.now() });
+      return;
+    }
     this.watching = want;
     // 快速连续切屏：只有最后一次请求的结果算数。
     const seq = ++this.syncSeq;
@@ -511,15 +547,32 @@ export class Desktop {
       const r = await this.client.request({
         request: { case: "watchDisplay", value: { displayId: want } },
       });
+      if (r.result.case === "ack") this.acked = want;
       if (seq !== this.syncSeq) return;
-      if (r.result.case !== "ack" && this.watching === want) this.watching = "";
+      if (r.result.case === "ack") {
+        if (want && want === this.snapshot.displayId)
+          this.patch({ watchedAt: performance.now() });
+      }
       const unsupported =
         r.result.case === "error" &&
         r.result.value.code === ErrorCode.CAPABILITY_DISABLED;
       if (unsupported !== this.snapshot.unsupported)
         this.patch({ unsupported });
+      if (r.result.case !== "ack" && this.watching === want) {
+        // Host 仍在发原来的显示器：回到它，不停在骨架屏上。
+        const back = this.snapshot.displays.some((d) => d.id === this.acked)
+          ? this.acked
+          : "";
+        this.watching = this.acked = back;
+        if (back) this.patch({ displayId: back, watchedAt: performance.now() });
+        if (want && !unsupported) this.notifyWatchFailed();
+      }
     } catch {
-      if (seq === this.syncSeq && this.watching === want) this.watching = "";
+      if (seq === this.syncSeq && this.watching === want) {
+        this.watching = this.acked = "";
+        // 断线会自动重来，超时才需要提示。
+        if (want && this.usable) this.notifyWatchFailed();
+      }
     }
     this.pollCodec();
   }

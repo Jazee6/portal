@@ -1,4 +1,5 @@
 // 调试面板：连接、网络与视频的实时指标，打开期间每秒刷新一次，可以复制成 JSON 贴进 issue。
+import { Capability } from "@portal/proto/common";
 import { Quality } from "@portal/proto/control";
 import { PROTOCOL_MAJOR, PROTOCOL_MINOR } from "@portal/proto/protocol";
 import { CopyIcon } from "lucide-react";
@@ -14,13 +15,17 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { accessName, capabilityName } from "@/lib/i18n";
-import { WEB_VERSION } from "@/lib/portal/client";
+import { type PortalClient, WEB_VERSION } from "@/lib/portal/client";
 import {
   type CandidateInfo,
   type StatsSummary,
   summarizeStats,
 } from "@/lib/portal/debug";
-import { desktop } from "@/lib/portal/desktop";
+import {
+  type Desktop,
+  type DesktopSnapshot,
+  desktop,
+} from "@/lib/portal/desktop";
 import {
   type LatencySnapshot,
   latencyMeter,
@@ -33,6 +38,51 @@ const REFRESH_MS = 1000;
 
 type Value = string | number | boolean | null | undefined;
 type Row = [label: string, value: Value];
+
+// 行名的翻译；没有列出的（RTT、NACK 等术语与专名）原样显示。复制出来的 JSON 一律用英文行名。
+const ROW_LABELS: Record<string, () => string> = {
+  Protocol: m.debug_row_protocol,
+  Signaling: m.debug_row_signaling,
+  Route: m.debug_row_route,
+  Local: m.debug_row_local,
+  Remote: m.debug_row_remote,
+  Received: m.debug_row_received,
+  Codec: m.debug_row_codec,
+  Decoder: m.debug_row_decoder,
+  "Power efficient": m.debug_row_power_efficient,
+  Resolution: m.debug_row_resolution,
+  FPS: m.debug_row_fps,
+  Bitrate: m.debug_row_bitrate,
+  "Frames decoded": m.debug_row_frames_decoded,
+  "Frames dropped": m.debug_row_frames_dropped,
+  "Key frames": m.debug_row_key_frames,
+  "Packets received": m.debug_row_packets_received,
+  "Packets lost": m.debug_row_packets_lost,
+  Jitter: m.debug_row_jitter,
+  "Jitter buffer": m.debug_row_jitter_buffer,
+  "Decode time": m.debug_row_decode_time,
+  Freezes: m.debug_row_freezes,
+  "Freeze time": m.debug_row_freeze_time,
+  "Capture → display": m.debug_row_capture_display,
+  "Host queue": m.debug_row_host_queue,
+  "Host encode": m.debug_row_host_encode,
+  "Host → RTP": m.debug_row_host_rtp,
+  "Clock RTT": m.debug_row_clock_rtt,
+  Display: m.debug_row_display,
+  Quality: m.debug_row_quality,
+  "Codec preference": m.debug_row_codec_preference,
+  "AV1 decode": m.debug_row_av1_decode,
+  "HEVC decode": m.debug_row_hevc_decode,
+  "HEVC Main10 decode": m.debug_row_hevc10_decode,
+  "Jitter target": m.debug_row_jitter_target,
+  "Receive path": m.debug_row_receive_path,
+  "WebCodecs codec": m.debug_row_wc_codec,
+  "WebCodecs decoded": m.debug_row_wc_decoded,
+  "WebCodecs dropped": m.debug_row_wc_dropped,
+  "WebCodecs errors": m.debug_row_wc_errors,
+  "Keyframe requests": m.debug_row_keyframe_requests,
+  "Last decode error": m.debug_row_last_decode_error,
+};
 
 function fmt(v: Value, digits = 0, unit = ""): string {
   if (v === undefined || v === null || v === "") return "—";
@@ -77,7 +127,9 @@ function Section({
         <dl className="grid grid-cols-[8rem_1fr] gap-x-4 gap-y-1 text-xs">
           {rows.map(([label, value]) => (
             <div key={label} className="contents">
-              <dt className="text-muted-foreground">{label}</dt>
+              <dt className="text-muted-foreground">
+                {ROW_LABELS[label]?.() ?? label}
+              </dt>
               <dd className="font-mono break-all tabular-nums">{fmt(value)}</dd>
             </div>
           ))}
@@ -96,16 +148,37 @@ export function DebugSheet({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent className="sm:max-w-md">
+        <SheetHeader>
+          <SheetTitle>{m.debug_title()}</SheetTitle>
+        </SheetHeader>
+        <DebugContent />
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+const noSubscribe = () => () => {};
+
+// 面板内容只在打开期间挂载。
+function DebugContent() {
   const { portalId, client, state } = usePortal();
-  const store = desktop(client);
-  const snap = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  // 没开放 Desktop 时不创建它的状态（会探测编解码能力、监听 HDR 屏幕）。
+  const store = state.capabilities.includes(Capability.DESKTOP)
+    ? desktop(client)
+    : null;
+  const snap = useSyncExternalStore(
+    store?.subscribe ?? noSubscribe,
+    () => store?.getSnapshot() ?? null,
+  );
   const [summary, setSummary] = useState<StatsSummary | null>(null);
   const [info, setInfo] = useState(() => client.debugInfo());
   const prev = useRef<RTCStatsReport | undefined>(undefined);
   const [latency, setLatency] = useState<LatencySnapshot | null>(null);
 
   useEffect(() => {
-    if (!open) return;
     let alive = true;
     const meter = latencyMeter(client);
     meter.start();
@@ -141,9 +214,8 @@ export function DebugSheet({
       meter.stop();
       prev.current = undefined;
     };
-  }, [open, client]);
+  }, [client]);
 
-  const display = snap.displays.find((d) => d.id === snap.displayId);
   const net = summary?.network;
   const video = summary?.video;
 
@@ -216,6 +288,63 @@ export function DebugSheet({
     ["Host → RTP", spreadText(latency?.host?.send)],
     ["Clock RTT", fmt(latency?.clockRttMs, 1, "ms")],
   ];
+  const desktopRows = store && snap ? desktopInfo(store, snap, info) : null;
+
+  const copy = async () => {
+    const data = {
+      time: new Date().toISOString(),
+      userAgent: navigator.userAgent,
+      connection: Object.fromEntries(connection),
+      network: net ?? null,
+      video: video ?? null,
+      desktop: desktopRows && Object.fromEntries(desktopRows),
+      latency: latency ?? null,
+    };
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(data, null, 2));
+      toast.success(m.debug_copied());
+    } catch {
+      toast.error(m.debug_copy_failed());
+    }
+  };
+
+  return (
+    <>
+      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-6">
+        <Section title={m.debug_connection()} rows={connection} />
+        <Section
+          title={m.debug_network()}
+          rows={network}
+          empty={m.debug_no_network()}
+        />
+        <Section
+          title={m.debug_video()}
+          rows={videoRows}
+          empty={m.debug_no_video()}
+        />
+        {snap?.loaded && (
+          <>
+            <Section title={m.debug_desktop()} rows={desktopRows} />
+            <Section title={m.debug_latency()} rows={latencyRows} />
+          </>
+        )}
+      </div>
+      <SheetFooter>
+        <Button variant="outline" onClick={() => void copy()}>
+          <CopyIcon />
+          {m.debug_copy()}
+        </Button>
+      </SheetFooter>
+    </>
+  );
+}
+
+function desktopInfo(
+  store: Desktop,
+  snap: DesktopSnapshot,
+  info: ReturnType<PortalClient["debugInfo"]>,
+): Row[] {
+  const display = snap.displays.find((d) => d.id === snap.displayId);
   const desktopRows: Row[] = [
     [
       "Display",
@@ -264,56 +393,5 @@ export function DebugSheet({
     );
   }
 
-  const copy = async () => {
-    const data = {
-      time: new Date().toISOString(),
-      userAgent: navigator.userAgent,
-      connection: Object.fromEntries(connection),
-      network: net ?? null,
-      video: video ?? null,
-      desktop: Object.fromEntries(desktopRows),
-      latency: latency ?? null,
-    };
-    try {
-      await navigator.clipboard.writeText(JSON.stringify(data, null, 2));
-      toast.success(m.debug_copied());
-    } catch {
-      toast.error(m.debug_copy_failed());
-    }
-  };
-
-  return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="sm:max-w-md">
-        <SheetHeader>
-          <SheetTitle>{m.debug_title()}</SheetTitle>
-        </SheetHeader>
-        <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-6">
-          <Section title={m.debug_connection()} rows={connection} />
-          <Section
-            title={m.debug_network()}
-            rows={network}
-            empty={m.debug_no_network()}
-          />
-          <Section
-            title={m.debug_video()}
-            rows={videoRows}
-            empty={m.debug_no_video()}
-          />
-          {snap.loaded && (
-            <Section title={m.debug_desktop()} rows={desktopRows} />
-          )}
-          {snap.loaded && (
-            <Section title={m.debug_latency()} rows={latencyRows} />
-          )}
-        </div>
-        <SheetFooter>
-          <Button variant="outline" onClick={() => void copy()}>
-            <CopyIcon />
-            {m.debug_copy()}
-          </Button>
-        </SheetFooter>
-      </SheetContent>
-    </Sheet>
-  );
+  return desktopRows;
 }

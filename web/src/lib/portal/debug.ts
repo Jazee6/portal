@@ -37,8 +37,8 @@ export interface VideoStats {
   firCount?: number;
   freezeCount?: number;
   totalFreezesDuration?: number; // 秒
-  jitterBufferDelayMs?: number; // 平均每帧
-  decodeTimeMs?: number; // 平均每帧
+  jitterBufferDelayMs?: number; // 最近一个采样间隔内平均每帧
+  decodeTimeMs?: number; // 同上
 }
 
 export interface StatsSummary {
@@ -100,16 +100,20 @@ function rate(
   return ((a - b) * scale * 1000) / (t1 - t0);
 }
 
-// 总量除以次数，次数为 0 时为 undefined。
+// 两次采样之间的平均（总量的增量除以次数的增量）；没有上一次采样时用全程平均，期间没有新的帧时为 undefined。
 function average(
-  s: Stat,
+  cur: Stat,
+  prev: Stat | undefined,
   total: string,
   count: string,
   scale = 1000,
 ): number | undefined {
-  const t = num(s, total);
-  const n = num(s, count);
-  return t === undefined || !n ? undefined : (t / n) * scale;
+  const t = num(cur, total);
+  const n = num(cur, count);
+  if (t === undefined || n === undefined) return undefined;
+  const dt = t - (num(prev, total) ?? 0);
+  const dn = n - (num(prev, count) ?? 0);
+  return dn > 0 && dt >= 0 ? (dt / dn) * scale : undefined;
 }
 
 function selectedPair(report: RTCStatsReport): Stat | undefined {
@@ -188,10 +192,11 @@ export function summarizeStats(
     totalFreezesDuration: num(v, "totalFreezesDuration"),
     jitterBufferDelayMs: average(
       v,
+      p,
       "jitterBufferDelay",
       "jitterBufferEmittedCount",
     ),
-    decodeTimeMs: average(v, "totalDecodeTime", "framesDecoded"),
+    decodeTimeMs: average(v, p, "totalDecodeTime", "framesDecoded"),
   };
   return { network, video };
 }

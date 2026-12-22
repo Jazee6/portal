@@ -76,6 +76,23 @@ async function fsaTarget() {
 describe("FsaTarget", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("取消时删掉续传留下的半截文件，但不删用户原有的文件", async () => {
+    const a = await fsaTarget();
+    const removed = vi.fn(async () => {});
+    Object.assign(a.handle, { remove: removed });
+    // 选了已有的文件来覆盖，还没提交过。
+    a.handle.size = 100;
+    await a.target.open(0, 3);
+    await a.target.discard!();
+    expect(removed).not.toHaveBeenCalled();
+    // 中断过一次：已经提交了一部分。
+    await a.target.open(0, 3);
+    await a.target.write(new Uint8Array([1]));
+    await a.target.close();
+    await a.target.discard!();
+    expect(removed).toHaveBeenCalledOnce();
+  });
+
   // F-1：断线后先 close，排队的写入再到达时必须报错，不能静默成功让进度领先文件内容。
   it("close 之后 write 报错，不写进文件", async () => {
     const { target, handle } = await fsaTarget();

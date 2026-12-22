@@ -51,6 +51,8 @@ interface Pending {
 const REQUEST_TIMEOUT_MS = 30_000;
 // UploadCommit 要等 Host 写完并校验（Host 端最多等 60 秒没有数据）。
 const COMMIT_TIMEOUT_MS = 120_000;
+// 递归删除大目录可能要几分钟；真断线时请求会立即失败，不靠这个超时。
+const DELETE_TIMEOUT_MS = 600_000;
 
 export type FinishedListener = (f: TransferFinished) => void;
 
@@ -267,7 +269,11 @@ export class FsClient {
   // 路径多时分几次发，每条请求不超过 SCTP 的消息上限。
   async delete(paths: string[]): Promise<void> {
     for (const batch of deleteBatches(paths, this.maxMessageSize())) {
-      await this.expect("ack", { case: "delete", value: { paths: batch } });
+      await this.expect(
+        "ack",
+        { case: "delete", value: { paths: batch } },
+        DELETE_TIMEOUT_MS,
+      );
     }
   }
 

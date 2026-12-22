@@ -245,6 +245,32 @@ describe("Desktop 切屏", () => {
     expect(d.getSnapshot().unsupported).toBe(true);
   });
 
+  it("切换失败时回到 Host 仍在发送的显示器并提示", async () => {
+    const t = setup(["watchDisplay"]);
+    cleanup = t.dispose;
+    const d = new Desktop(t.client);
+    const failed = vi.fn();
+    d.onWatchFailed(failed);
+    await flush();
+    d.start();
+    await flush();
+    expect(d.getSnapshot().watchedAt).toBeNull();
+    watches(t.pending)[0]!.resolve(ack);
+    await flush();
+    expect(d.getSnapshot().watchedAt).not.toBeNull();
+    d.select("b");
+    expect(d.getSnapshot().watchedAt).toBeNull();
+    await flush();
+    watches(t.pending)[1]!.resolve({
+      case: "error",
+      value: { code: ErrorCode.INTERNAL },
+    });
+    await flush();
+    expect(d.getSnapshot()).toMatchObject({ displayId: "a" });
+    expect(d.getSnapshot().watchedAt).not.toBeNull();
+    expect(failed).toHaveBeenCalledOnce();
+  });
+
   it("旧请求的错误不把新的观看状态清掉", async () => {
     const t = setup(["watchDisplay"]);
     cleanup = t.dispose;

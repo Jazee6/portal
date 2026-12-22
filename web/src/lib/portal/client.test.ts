@@ -881,6 +881,23 @@ describe("TURN 凭证续期", () => {
 });
 
 describe("SIGNAL 重放与早到的信令", () => {
+  test("重放处理过的旧 offer 不再应答", async () => {
+    const { peer } = await connectControl();
+    const offer = (sdp: string) =>
+      sockets[0]!.signal({
+        case: "description",
+        value: { type: SdpType.OFFER, sdp },
+      });
+    await offer("restart-1");
+    await offer("restart-2");
+    await vi.waitFor(() =>
+      expect(peer.localDescription?.sdp).toBe("answer to restart-2"),
+    );
+    await offer("restart-1");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(peer.localDescription?.sdp).toBe("answer to restart-2");
+  });
+
   test("连通后重放 Admitted / ApprovalPending / Rejected：不改变状态", async () => {
     const { client } = await connectControl();
     await admit(sockets[0]!, AccessLevel.VIEW);

@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import {
   type RefObject,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -169,10 +170,18 @@ export function DesktopView() {
     played.webcodecs === webcodecs;
   const onFrame = () =>
     setPlayed({ stream, displayId: snap.displayId, webcodecs });
+  // 切换显示器：同一条视频轨上换了内容，Host 确认之前到的还是旧画面。
+  const switching =
+    played?.stream === stream &&
+    played.webcodecs === webcodecs &&
+    played.displayId !== snap.displayId;
+  const watchedAt = snap.watchedAt;
   const [fullscreen, setFullscreen] = useState(false);
   const input = desktopInput(client);
   const inputOn = useSyncExternalStore(input.subscribe, input.getEnabled);
-  const coarse = useCoarsePointer();
+  const coarse = useMediaQuery(COARSE_QUERY);
+  // 小屏放不下整排按钮：次要操作收进菜单。
+  const compact = useMediaQuery(COMPACT_QUERY);
   const [touchMode, setTouchMode] = useState(loadTouchMode);
   const [ime, setIme] = useState(loadIme);
   const changeIme = (next: ImeMode) => {
@@ -190,8 +199,7 @@ export function DesktopView() {
     if (inputOn) return;
     mods.clear();
   }, [inputOn, mods]);
-  const toggleTouchMode = () => {
-    const next = touchMode === "trackpad" ? "direct" : "trackpad";
+  const changeTouchMode = (next: TouchMode) => {
     setTouchMode(next);
     try {
       localStorage.setItem(TOUCH_MODE_KEY, next);
@@ -234,9 +242,16 @@ export function DesktopView() {
   useEffect(() => {
     const v = webcodecs ? null : videoRef.current;
     if (!v || !stream || playing || blank) return;
+    if (switching && watchedAt === null) return;
     const mark = () => setPlayed({ stream, displayId, webcodecs: false });
     if (typeof v.requestVideoFrameCallback === "function") {
-      const h = v.requestVideoFrameCallback(mark);
+      // 确认之前收到、还在抖动缓冲里的旧画面不算（receiveTime 只有 WebRTC 的帧才有）。
+      const onVideoFrame: VideoFrameRequestCallback = (_, meta) => {
+        if (switching && (meta.receiveTime ?? Infinity) < (watchedAt ?? 0))
+          h = v.requestVideoFrameCallback(onVideoFrame);
+        else mark();
+      };
+      let h = v.requestVideoFrameCallback(onVideoFrame);
       return () => v.cancelVideoFrameCallback(h);
     }
     const t = setInterval(() => {
@@ -244,7 +259,22 @@ export function DesktopView() {
         mark();
     }, 500);
     return () => clearInterval(t);
-  }, [stream, displayId, webcodecs, playing, blank]);
+  }, [stream, displayId, webcodecs, playing, blank, switching, watchedAt]);
+
+  // 新显示器的画面可能赶在确认之前就到了，静止时不会再有下一帧：过一会儿就当作已经换好。
+  useEffect(() => {
+    if (!switching || watchedAt === null) return;
+    const t = setTimeout(
+      () => setPlayed({ stream, displayId, webcodecs }),
+      SWITCH_SETTLE_MS,
+    );
+    return () => clearTimeout(t);
+  }, [switching, watchedAt, stream, displayId, webcodecs]);
+
+  useEffect(
+    () => store.onWatchFailed(() => toast.error(m.desktop_switch_failed())),
+    [store],
+  );
 
   // System Audio 用单独的 <audio> 播放，两条接收路径都一样；不和画面同步，优先低延迟。
   useEffect(() => {
@@ -284,7 +314,11 @@ export function DesktopView() {
 
   useEffect(() => {
     const onChange = () =>
-      setFullscreen(document.fullscreenElement === containerRef.current);
+      // 显示器列表变空时容器已经卸载，两边都是 null，不能当作仍在全屏。
+      setFullscreen(
+        document.fullscreenElement !== null &&
+          document.fullscreenElement === containerRef.current,
+      );
     document.addEventListener("fullscreenchange", onChange);
     return () => document.removeEventListener("fullscreenchange", onChange);
   }, []);
@@ -343,11 +377,17 @@ export function DesktopView() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
+      <div className="flex h-12 shrink-0 items-center gap-1 border-b px-3 sm:gap-2">
         {snap.displays.length > 1 && current && (
           <DropdownMenu>
             <DropdownMenuTrigger
-              render={<Button variant="outline" size="sm" />}
+              render={
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-label={displayLabel(current)}
+                />
+              }
             >
               <MonitorIcon />
               <span className="hidden sm:inline">{displayLabel(current)}</span>
@@ -366,47 +406,51 @@ export function DesktopView() {
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex min-w-0 items-center gap-1 sm:gap-2">
+          {coarse && inputOn && !compact && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={touchModeLabel(touchMode)}
+                    onClick={() =>
+                      changeTouchMode(
+                        touchMode === "trackpad" ? "direct" : "trackpad",
+                      )
+                    }
+                  />
+                }
+              >
+                {touchMode === "trackpad" ? (
+                  <MousePointer2Icon />
+                ) : (
+                  <HandIcon />
+                )}
+              </TooltipTrigger>
+              <TooltipContent>{touchModeLabel(touchMode)}</TooltipContent>
+            </Tooltip>
+          )}
           {coarse && inputOn && (
-            <>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      aria-label={touchModeLabel(touchMode)}
-                      onClick={toggleTouchMode}
-                    />
-                  }
-                >
-                  {touchMode === "trackpad" ? (
-                    <MousePointer2Icon />
-                  ) : (
-                    <HandIcon />
-                  )}
-                </TooltipTrigger>
-                <TooltipContent>{touchModeLabel(touchMode)}</TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant={keyboardOpen ? "secondary" : "ghost"}
-                      size="icon"
-                      aria-label={m.desktop_keyboard()}
-                      aria-pressed={keyboardOpen}
-                      onPointerDown={(e) => e.preventDefault()}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={toggleKeyboard}
-                    />
-                  }
-                >
-                  <KeyboardIcon />
-                </TooltipTrigger>
-                <TooltipContent>{m.desktop_keyboard()}</TooltipContent>
-              </Tooltip>
-            </>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant={keyboardOpen ? "secondary" : "ghost"}
+                    size="icon"
+                    aria-label={m.desktop_keyboard()}
+                    aria-pressed={keyboardOpen}
+                    onPointerDown={(e) => e.preventDefault()}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={toggleKeyboard}
+                  />
+                }
+              >
+                <KeyboardIcon />
+              </TooltipTrigger>
+              <TooltipContent>{m.desktop_keyboard()}</TooltipContent>
+            </Tooltip>
           )}
           {inputOn && (
             <ShortcutControls
@@ -418,7 +462,7 @@ export function DesktopView() {
               onIme={changeIme}
             />
           )}
-          {snap.audioHost && (
+          {snap.audioHost && !compact && (
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -460,7 +504,19 @@ export function DesktopView() {
           />
           <ClipboardControls canSend={inputOn} />
           <DriverControls requested={snap.requested} />
-          {document.fullscreenEnabled && (
+          {compact && (
+            <MoreMenu
+              touchMode={coarse && inputOn ? touchMode : null}
+              onTouchMode={changeTouchMode}
+              audioMuted={snap.audioHost ? snap.audioMuted : null}
+              onAudio={() =>
+                snap.audioMuted ? unmute() : store.setAudioMuted(true)
+              }
+              fullscreen={fullscreen}
+              onFullscreen={toggleFullscreen}
+            />
+          )}
+          {document.fullscreenEnabled && !compact && (
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -495,7 +551,8 @@ export function DesktopView() {
           <WebCodecsCanvas
             canvasRef={canvasRef}
             onFrame={(resized) => {
-              if (resized || !playing) onFrame();
+              if (resized || (!playing && (!switching || watchedAt !== null)))
+                onFrame();
             }}
           />
         ) : (
@@ -543,6 +600,64 @@ export function DesktopView() {
   );
 }
 
+// 小屏上收起来的次要操作：触控模式、静音、全屏。null 表示这一项不适用。
+function MoreMenu({
+  touchMode,
+  onTouchMode,
+  audioMuted,
+  onAudio,
+  fullscreen,
+  onFullscreen,
+}: {
+  touchMode: TouchMode | null;
+  onTouchMode: (mode: TouchMode) => void;
+  audioMuted: boolean | null;
+  onAudio: () => void;
+  fullscreen: boolean;
+  onFullscreen: () => void;
+}) {
+  const actions = audioMuted !== null || document.fullscreenEnabled;
+  if (touchMode === null && !actions) return null;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button variant="ghost" size="icon" aria-label={m.desktop_more()} />
+        }
+      >
+        <EllipsisIcon />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {touchMode !== null && (
+          <DropdownMenuRadioGroup
+            value={touchMode}
+            onValueChange={(v) => onTouchMode(v as TouchMode)}
+          >
+            {(["trackpad", "direct"] as const).map((mode) => (
+              <DropdownMenuRadioItem key={mode} value={mode}>
+                {touchModeLabel(mode)}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        )}
+        {touchMode !== null && actions && <DropdownMenuSeparator />}
+        {audioMuted !== null && (
+          <DropdownMenuItem onClick={onAudio}>
+            {audioMuted ? <Volume2Icon /> : <VolumeXIcon />}
+            {audioMuted ? m.desktop_audio_unmute() : m.desktop_audio_mute()}
+          </DropdownMenuItem>
+        )}
+        {document.fullscreenEnabled && (
+          <DropdownMenuItem onClick={onFullscreen}>
+            {fullscreen ? <MinimizeIcon /> : <MaximizeIcon />}
+            {fullscreen ? m.desktop_exit_fullscreen() : m.desktop_fullscreen()}
+          </DropdownMenuItem>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 // 接收路径 B 的画面：worker 解出的帧在下一次 rAF 里用 WebGPU 画到 canvas，只画最新的一帧，被跳过的帧直接 close。
 // 用不了 WebGPU（或设备丢失）时报告失败，由 Desktop 回落到 <video>。onFrame 在每次绘制后调用，resized 表示画面尺寸变了。
 function WebCodecsCanvas({
@@ -564,11 +679,22 @@ function WebCodecsCanvas({
   useEffect(() => {
     drew.current = false;
     if (!connected) return;
-    const timer = setTimeout(() => {
-      if (!drew.current)
-        desktop(client).webcodecsReceiver.fail("no frame drawn in time");
-    }, FIRST_FRAME_TIMEOUT_MS);
-    return () => clearTimeout(timer);
+    // 标签页在后台时 rAF 不运行，画不出来不算失败：只在可见时计时，重新可见时从头算。
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      clearTimeout(timer);
+      if (document.hidden || drew.current) return;
+      timer = setTimeout(() => {
+        if (!drew.current)
+          desktop(client).webcodecsReceiver.fail("no frame drawn in time");
+      }, FIRST_FRAME_TIMEOUT_MS);
+    };
+    arm();
+    document.addEventListener("visibilitychange", arm);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", arm);
+    };
   }, [client, connected]);
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -697,6 +823,9 @@ function WebCodecsCanvas({
 // 接收路径 B 连通后多久还没画出第一帧就回落到 <video>（Host 打开采集失败时会按 1～10 秒退避重试，所以放宽一些）。
 const FIRST_FRAME_TIMEOUT_MS = 8000;
 
+// Host 确认切换显示器后，最多再等这么久新画面。
+const SWITCH_SETTLE_MS = 1000;
+
 // 粘贴快捷键的按键最多为等剪贴板发送扣留这么久。
 const PASTE_HOLD_MAX_MS = 8000;
 
@@ -721,7 +850,6 @@ function keyboard(): KeyboardLock | undefined {
   return (navigator as Navigator & { keyboard?: KeyboardLock }).keyboard;
 }
 
-// 触控设备（手机、平板）上显示触控模式切换、键盘按钮与修饰键工具条。看主要指针：
 // 本地鼠标移动后 Host 光标仍然隐藏多久，才提示锁定鼠标（毫秒）。
 const LOCK_PROMPT_DELAY = 300;
 
@@ -729,18 +857,21 @@ function lockedOn(el: Element | null): boolean {
   return !!el && document.pointerLockElement === el;
 }
 
+// 触控设备（手机、平板）上显示触控模式切换、键盘按钮与修饰键工具条。看主要指针：
 // 带触摸屏的电脑（any-pointer 为 coarse）主要用鼠标和实体键盘，工具条只会挡住画面。
-const coarseQuery = "(pointer: coarse)";
-function subscribeCoarse(l: () => void) {
-  const q = matchMedia(coarseQuery);
-  q.addEventListener("change", l);
-  return () => q.removeEventListener("change", l);
-}
-function useCoarsePointer(): boolean {
-  return useSyncExternalStore(
-    subscribeCoarse,
-    () => matchMedia(coarseQuery).matches,
+const COARSE_QUERY = "(pointer: coarse)";
+// 与 Tailwind 的 sm 断点一致。
+const COMPACT_QUERY = "(width < 40rem)";
+function useMediaQuery(query: string): boolean {
+  const subscribe = useCallback(
+    (l: () => void) => {
+      const q = matchMedia(query);
+      q.addEventListener("change", l);
+      return () => q.removeEventListener("change", l);
+    },
+    [query],
   );
+  return useSyncExternalStore(subscribe, () => matchMedia(query).matches);
 }
 
 // 物理键盘的输入法：host 时按键原样转发，由 Host 的输入法组合；local 时由本机输入法组合，结果作为文字发送。
@@ -850,7 +981,7 @@ function Surface({
   const input = desktopInput(client);
   const clipboard = desktopClipboard(client);
   const clip = useSyncExternalStore(clipboard.subscribe, clipboard.getSnapshot);
-  const coarse = useCoarsePointer();
+  const coarse = useMediaQuery(COARSE_QUERY);
   const modState = useSyncExternalStore(mods.subscribe, mods.getSnapshot);
   // 物理键盘用 Host 的输入法，或者有粘滞修饰键（如“Win + 下一个按键”）时，textarea 设为只读，本地输入法不接管按键；
   // 触屏上不这样做，只读会收起软键盘。
@@ -1006,17 +1137,18 @@ function Surface({
     paintCursor();
   };
 
-  // 修饰键：粘滞修饰键在按键或点击前按下，之后松开。
+  // 修饰键：粘滞修饰键在按键或点击前按下，之后松开。用单独的 source：实体键盘上还按着同一个键时不替它松开。
   const modsDown = (extra: string[] = []) => {
     const codes = [
       ...mods.codes(),
       ...extra.filter((c) => !mods.codes().includes(c)),
     ];
-    for (const c of codes) input.key(c, true);
+    for (const c of codes) input.key(c, true, false, undefined, `sticky:${c}`);
     return codes;
   };
   const modsUp = (codes: string[]) => {
-    for (const c of codes.toReversed()) input.key(c, false);
+    for (const c of codes.toReversed())
+      input.key(c, false, false, undefined, `sticky:${c}`);
     mods.consume();
   };
   const press = (code: string, shift = false) => {
@@ -1391,7 +1523,18 @@ function Surface({
     if (b !== null) input.buttonHere(b, e.type === "mousedown");
   };
 
+  // macOS 的浏览器里 CapsLock 打开时只有 keydown、关闭时只有 keyup：每次都发一次完整的按下松开，Host 才会跟着切换。
+  const macCapsLock = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!mac || e.code !== "CapsLock") return false;
+    e.preventDefault();
+    runKey(() => {
+      input.key("CapsLock", true);
+      input.key("CapsLock", false);
+    });
+    return true;
+  };
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (macCapsLock(e)) return;
     // 输入法组合中的按键交给输入法。
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const { key, repeat } = e;
@@ -1426,6 +1569,7 @@ function Surface({
     );
   };
   const onKeyUp = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (macCapsLock(e)) return;
     const code = hostKeyCode(e.code, mac, hostOs);
     // 组合中的松开交给输入法，但修饰键要照常松开，否则组合前按下的修饰键会卡住。
     if (e.nativeEvent.isComposing && !(code && MODIFIER_CODES.has(code)))
@@ -1483,7 +1627,7 @@ function Surface({
         {inputOn && (
           <textarea
             ref={textRef}
-            aria-hidden
+            aria-label={m.desktop_keyboard_input()}
             tabIndex={-1}
             autoCapitalize="off"
             autoComplete="off"
@@ -2155,7 +2299,10 @@ function DriverControls({ requested }: { requested: boolean }) {
         {driver.inputUnavailable ? (
           <Badge variant="destructive">{m.desktop_input_unavailable()}</Badge>
         ) : (
-          <Badge>{m.desktop_you_control()}</Badge>
+          // 小屏放不下：“让出控制”已经说明了。
+          <Badge className="hidden sm:inline-flex">
+            {m.desktop_you_control()}
+          </Badge>
         )}
         <Button
           variant="ghost"
@@ -2177,7 +2324,11 @@ function DriverControls({ requested }: { requested: boolean }) {
   const free = !driver.hasDriver && !driver.hostLocked;
   return (
     <>
-      {status && <Badge variant="outline">{status}</Badge>}
+      {status && (
+        <Badge variant="outline" className="min-w-0 shrink">
+          <span className="truncate">{status}</span>
+        </Badge>
+      )}
       <Button
         variant={free ? "default" : "outline"}
         size="sm"
