@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -60,6 +61,38 @@ func TestEchoAndReplay(t *testing.T) {
 	eventually(t, "断开后关闭 sink", a.isClosed)
 	if got := m.List()[0].Attached; got != 1 {
 		t.Fatalf("attached = %d", got)
+	}
+}
+
+// 重放的长度只算以前发给过接入者的输出：没有人接入期间的输出是新的，其中的查询还要终端应答。
+func TestReplayLength(t *testing.T) {
+	m, _ := newManager(t)
+	info, err := m.Create("c1", 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &fakeSink{}
+	at, err := m.Attach("c1", info.ID, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at.Write([]byte("echo first-$((1+1)); sleep 0.5; echo second-$((1+1))\n"))
+	eventually(t, "输出", func() bool { return strings.Contains(a.String(), "first-2") })
+	if got := a.replay(); got != "" {
+		t.Fatalf("首次接入不应有重放：%q", got)
+	}
+	at.Close()
+	eventually(t, "断开", a.isClosed)
+	seen := len(a.String())
+	time.Sleep(time.Second)
+
+	b := &fakeSink{}
+	if _, err := m.Attach("c1", info.ID, b); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "无人接入期间的输出", func() bool { return strings.Contains(b.String(), "second-2") })
+	if got, want := b.replay(), ReplayPrefix+strconv.Itoa(seen); got != want {
+		t.Fatalf("重放长度 %q，期望 %q", got, want)
 	}
 }
 

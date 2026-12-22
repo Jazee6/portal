@@ -70,6 +70,9 @@ func (s *sim) openShell(id string) *simShell {
 	dc.OnOpen(func() { openOnce.Do(func() { close(sh.opened) }) })
 	dc.OnClose(func() { closeOnce.Do(func() { close(sh.closed) }) })
 	dc.OnMessage(func(m webrtc.DataChannelMessage) {
+		if m.IsString {
+			return // replay:<n>
+		}
 		sh.mu.Lock()
 		sh.data.Write(m.Data)
 		sh.maxLen = max(sh.maxLen, len(m.Data))

@@ -37,6 +37,22 @@ func NewSender(dc *webrtc.DataChannel) *Sender {
 
 // Send 发送一条消息，调用方负责把消息切到浏览器可接受的大小（见 shell.MaxChunk）。
 func (s *Sender) Send(b []byte) error {
+	if err := s.wait(); err != nil {
+		return err
+	}
+	return s.dc.Send(b)
+}
+
+// SendText 发送一条文本消息。
+func (s *Sender) SendText(text string) error {
+	if err := s.wait(); err != nil {
+		return err
+	}
+	return s.dc.SendText(text)
+}
+
+// wait 等发送缓冲降到水位以下（背压）；通道没有打开时返回 ErrChannelClosed。
+func (s *Sender) wait() error {
 	for s.dc.BufferedAmount() > sendHigh {
 		if s.dc.ReadyState() != webrtc.DataChannelStateOpen {
 			return ErrChannelClosed
@@ -49,7 +65,7 @@ func (s *Sender) Send(b []byte) error {
 	if s.dc.ReadyState() != webrtc.DataChannelStateOpen {
 		return ErrChannelClosed
 	}
-	return s.dc.Send(b)
+	return nil
 }
 
 // Drain 等待已发送的数据全部被对端确认（或通道关闭、超时），用于在关闭通道之前确保数据送达。

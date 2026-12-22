@@ -7,6 +7,7 @@ import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef } from "react";
 import { usePortal } from "@/components/portal-context";
 import { shellSessions } from "@/lib/portal/shell";
+import { ShellReplay } from "@/lib/portal/shell-replay";
 
 // 最近一次测得的终端尺寸，新建 Shell Session 时作为初始尺寸。
 export const lastSize = { cols: 80, rows: 24 };
@@ -156,6 +157,7 @@ export function ShellTerminal({ session }: { session: ShellSession }) {
     // 等发送缓冲降下来再发的输入。
     let queue: Uint8Array<ArrayBuffer>[] = [];
     let queued = 0;
+    let replay = new ShellReplay();
 
     const flush = () => {
       const c = dc;
@@ -180,6 +182,7 @@ export function ShellTerminal({ session }: { session: ShellSession }) {
       dc = ch;
       queue = [];
       queued = 0;
+      const rp = (replay = new ShellReplay());
       ch.bufferedAmountLowThreshold = SEND_HIGH_WATER / 4;
       ch.addEventListener("bufferedamountlow", () => {
         if (!disposed && dc === ch) flush();
@@ -193,7 +196,11 @@ export function ShellTerminal({ session }: { session: ShellSession }) {
       });
       ch.addEventListener("message", (e) => {
         if (disposed || dc !== ch) return;
-        if (e.data instanceof ArrayBuffer) term.write(new Uint8Array(e.data));
+        if (typeof e.data === "string") rp.text(e.data);
+        else if (e.data instanceof ArrayBuffer)
+          rp.write(new Uint8Array(e.data), (b, parsed) =>
+            term.write(b, parsed),
+          );
       });
       ch.addEventListener("close", () => {
         if (disposed || dc !== ch) return;
@@ -227,7 +234,9 @@ export function ShellTerminal({ session }: { session: ShellSession }) {
       }
       flush();
     };
-    const onData = term.onData((d) => send(encoder.encode(d)));
+    const onData = term.onData((d) => {
+      if (!replay.drops(d)) send(encoder.encode(d));
+    });
     const onBinary = term.onBinary((d) =>
       send(Uint8Array.from(d, (ch) => ch.charCodeAt(0) & 0xff)),
     );

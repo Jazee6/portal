@@ -70,7 +70,9 @@ message AccessLevelChanged {
 
 // ===== Shell Session =====
 // 接入方式：Controller 打开名为 `shell:<sessionId>` 的 DataChannel，Host 先回放回滚缓冲（最多 1 MiB），
-// 再转发实时输出。该通道只承载原始字节：Controller → Host 为输入，Host → Controller 为输出。
+// 再转发实时输出。二进制消息是原始字节：Controller → Host 为输入，Host → Controller 为输出。
+// 回放里有以前已经发给某个接入者的输出时，Host 先发一条文本消息 `replay:<n>`：随后的 n 个字节是重放，
+// 终端对其中查询序列的自动应答不能再发给 Host。没有这条消息时全部是新输出。
 // 关闭通道即断开接入，Shell Session 继续运行。
 
 message ShellSession {

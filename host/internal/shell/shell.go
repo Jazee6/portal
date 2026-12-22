@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,6 +39,10 @@ const (
 	defaultCols      = 80
 	defaultRows      = 24
 )
+
+// ReplayPrefix 后接字节数，是接入后先发的一条文本消息：随后这么多字节以前已经发给过某个接入者。
+// 回放里的查询序列（设备属性、光标位置……）那时已经应答过，Controller 不能让终端再答一次。
+const ReplayPrefix = "replay:"
 
 // ErrNotFound 表示 Shell Session 不存在或已结束。
 var ErrNotFound = errors.New("shell: session not found")
@@ -74,6 +79,7 @@ func Name(path string) string {
 // Sink 是一个接入者的输出通道。Send 可以阻塞（背压）；Close 后不再调用 Send。
 type Sink interface {
 	Send([]byte) error
+	SendText(string) error
 	Close() error
 }
 
@@ -137,7 +143,9 @@ type session struct {
 	ending atomic.Bool
 
 	// 以下由 Manager.mu 保护。
-	scroll  ring
+	scroll ring
+	// unseen 是没有接入者期间的输出字节数：从未发给任何人，接入时不算重放（其中的查询还等着终端应答）。
+	unseen  int
 	atts    []*attachment
 	sizes   map[string]size // controllerId → 上报的尺寸
 	current size
@@ -337,6 +345,8 @@ type attachment struct {
 	controllerID string
 	sink         Sink
 	wake         chan struct{}
+	// replay 是最先发送的内容里重放的字节数，见 ReplayPrefix。
+	replay int
 
 	// 以下由 Manager.mu 保护。pending 是待发送的输出，小块读取在这里合并。
 	pending []byte
@@ -374,7 +384,10 @@ func (m *Manager) Attach(controllerID, id string, sink Sink) (*Attachment, error
 		return nil, ErrLimit
 	}
 	a := &attachment{s: s, controllerID: controllerID, sink: sink, wake: make(chan struct{}, 1)}
-	a.enqueue(s.scroll.snapshot())
+	snap := s.scroll.snapshot()
+	a.replay = max(0, len(snap)-s.unseen)
+	s.unseen = 0
+	a.enqueue(snap)
 	s.atts = append(s.atts, a)
 	s.applySize()
 	m.mu.Unlock()
@@ -388,6 +401,10 @@ func (m *Manager) Attach(controllerID, id string, sink Sink) (*Attachment, error
 func (a *attachment) write() {
 	m := a.s.m
 	defer func() { _ = a.sink.Close() }()
+	if a.replay > 0 && a.sink.SendText(ReplayPrefix+strconv.Itoa(a.replay)) != nil {
+		m.detach(a, false)
+		return
+	}
 	for {
 		m.mu.Lock()
 		if len(a.pending) == 0 {
@@ -488,6 +505,9 @@ func (s *session) read() {
 			var slow []*attachment
 			s.m.mu.Lock()
 			s.scroll.write(b)
+			if len(s.atts) == 0 {
+				s.unseen = min(s.unseen+n, ScrollbackSize)
+			}
 			for _, a := range s.atts {
 				if !a.enqueue(b) {
 					slow = append(slow, a)

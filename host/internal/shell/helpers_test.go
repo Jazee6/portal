@@ -3,6 +3,7 @@ package shell
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 type fakeSink struct {
 	mu     sync.Mutex
 	data   bytes.Buffer
+	texts  []string
 	chunks int
 	maxLen int
 	closed bool
@@ -32,6 +34,22 @@ func (f *fakeSink) Send(b []byte) error {
 	f.chunks++
 	f.maxLen = max(f.maxLen, len(b))
 	return nil
+}
+
+func (f *fakeSink) SendText(s string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail {
+		return errors.New("send failed")
+	}
+	f.texts = append(f.texts, s)
+	return nil
+}
+
+func (f *fakeSink) replay() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.texts, ",")
 }
 
 func (f *fakeSink) Close() error {
