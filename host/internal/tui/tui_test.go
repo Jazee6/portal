@@ -1,6 +1,9 @@
 package tui
 
 import (
+	"bytes"
+	"context"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +13,7 @@ import (
 
 	"portal.vuiki.com/host/internal/i18n"
 	"portal.vuiki.com/host/internal/portal"
+	portalv1 "portal.vuiki.com/host/internal/proto/portal/v1"
 	"portal.vuiki.com/host/internal/rtc"
 )
 
@@ -74,4 +78,58 @@ func TestControllerRowsAligned(t *testing.T) {
 		}
 	}
 	i18n.Set("en")
+}
+
+// 经真正的渲染器输出到 80×24：渲染器会截掉超宽的行，链接必须完整。
+func TestLinkNotTruncated(t *testing.T) {
+	link := "https://portal.vuiki.com/p/abcdefghij#" + strings.Repeat("k", 39) + "TAIL"
+	for _, lang := range []string{"en", "zh"} {
+		i18n.Set(lang)
+		m := &model{now: time.Now(), opts: Options{User: "alice"}}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		var out bytes.Buffer
+		prog := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(nil), tea.WithOutput(&out), tea.WithWindowSize(80, 24))
+		go func() {
+			prog.Send(updateMsg{View: portal.View{Link: link, Access: portalv1.AccessLevel_ACCESS_LEVEL_FULL}})
+			time.Sleep(200 * time.Millisecond)
+			prog.Send(doneMsg{})
+		}()
+		if _, err := prog.Run(); err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		// 去掉 OSC 8（里面有完整链接）与其他转义，只看屏幕上的字。
+		text := regexp.MustCompile("\x1b\\][^\x07\x1b]*(\x07|\x1b\\\\)|\x1b\\[[0-9;?>=]*[A-Za-z]").ReplaceAllString(out.String(), "")
+		text = strings.NewReplacer("\r", "", "\n", "").Replace(text)
+		if !strings.Contains(text, link) {
+			t.Errorf("%s：链接不完整：%q", lang, text)
+		}
+	}
+	i18n.Set("en")
+}
+
+// 每一行都不超过终端宽度，总高度不超过终端（二维码放不下时不显示）。
+func TestViewFitsTerminal(t *testing.T) {
+	i18n.Set("en")
+	link := "https://portal.vuiki.com/p/abcdefghij#" + strings.Repeat("k", 43)
+	for _, size := range [][2]int{{60, 24}, {80, 24}, {80, 40}, {120, 60}} {
+		m := &model{now: time.Now(), width: size[0], height: size[1], opts: Options{User: "alice"}}
+		m.Update(updateMsg{View: portal.View{Link: link, Access: portalv1.AccessLevel_ACCESS_LEVEL_FULL, TurnQuotaExceeded: true}})
+		out := m.View().Content
+		if w, h := lipgloss.Width(out), lipgloss.Height(out); w > size[0] || h > size[1] {
+			t.Errorf("%v：内容为 %d×%d", size, w, h)
+		}
+		if has := strings.Contains(out, m.qr); has != (size[1] == 60) {
+			t.Errorf("%v：二维码显示 = %v", size, has)
+		}
+		m.view.Approvals = []portal.ControllerView{{ID: "b", Name: strings.Repeat("n", 60), VerificationCode: "123456"}}
+		if w := lipgloss.Width(m.View().Content); w > size[0] {
+			t.Errorf("%v：有 Approval 弹窗时宽 %d", size, w)
+		}
+		for l := range strings.SplitSeq(m.approvalView(m.view), "\n") {
+			if w := lipgloss.Width(l); w != lipgloss.Width(m.approvalView(m.view)) {
+				t.Errorf("%v：弹窗边框不齐：%q", size, l)
+			}
+		}
+	}
 }

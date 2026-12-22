@@ -241,20 +241,21 @@ func (m *model) View() tea.View {
 	}
 	v := m.view
 	var b strings.Builder
-	line := func(s string) { b.WriteString(s + "\n") }
+	// 超出终端宽度的行会被渲染器直接截掉，所以都先折行。
+	line := func(s string) {
+		if m.width > 0 && lipgloss.Width(s) > m.width {
+			s = lipgloss.Wrap(s, m.width, "")
+		}
+		b.WriteString(s + "\n")
+	}
 
 	status := good.Render("● " + i18n.T("beacon.online"))
 	if !v.Online {
 		status = warn.Render("○ " + i18n.T("beacon.offline"))
 	}
-	line(bold.Render("Portal") + "  " + status)
-	line("")
+	head := bold.Render("Portal") + "  " + status + "\n\n"
 
-	// 终端太矮或太窄时不显示二维码（折行后扫不出来）。
-	if qr := m.qr; qr != "" && (m.height == 0 || m.height >= lipgloss.Height(qr)+18) && (m.width == 0 || m.width >= lipgloss.Width(qr)) {
-		line(qr)
-	}
-	line(label(i18n.T("label.link")) + accent.Render(v.Link))
+	line(m.linkText(v.Link))
 	join := joinText(v)
 	switch v.Join {
 	case portal.JoinActive:
@@ -333,10 +334,29 @@ func (m *model) View() tea.View {
 		line("")
 	}
 	line(m.keys())
-	view := tea.NewView(b.String())
+	// 终端放不下（太矮或太窄）时不显示二维码：折行后扫不出来，也不能把下面的内容挤出屏幕。
+	body := b.String()
+	if qr := m.qr; qr != "" && (m.height == 0 || m.height >= lipgloss.Height(head+qr+"\n"+body)) && (m.width == 0 || m.width >= lipgloss.Width(qr)) {
+		head += qr + "\n"
+	}
+	view := tea.NewView(head + body)
 	// 备用屏幕：退出后链接（含 portalKey）、二维码与 Join Code 不留在终端的滚动记录里。
 	view.AltScreen = true
 	return view
+}
+
+// linkText 是链接一栏。放不下时链接另起一行、从行首按终端宽度硬折行：截断的话 portalKey 不完整，复制出来无效。
+// 每一段都带完整链接的 OSC 8 超链接，支持的终端里可以直接点开或复制链接地址。
+func (m *model) linkText(link string) string {
+	l, style := label(i18n.T("label.link")), accent.Hyperlink(link)
+	if m.width <= 0 || lipgloss.Width(l)+len(link) <= m.width {
+		return l + style.Render(link)
+	}
+	rows := []string{l}
+	for part := range slices.Chunk([]byte(link), m.width) { // 链接只含 ASCII
+		rows = append(rows, style.Render(string(part)))
+	}
+	return strings.Join(rows, "\n")
 }
 
 // routeWidth 是连接方式一列的宽度（各语言里最宽的那个）。
@@ -381,7 +401,12 @@ func (m *model) approvalView(v portal.View) string {
 	if len(v.Approvals) > 1 {
 		rows = append(rows, dim.Render(i18n.T("approval.more", "Count", len(v.Approvals)-1)))
 	}
-	return modal.Render(strings.Join(rows, "\n"))
+	out := modal.Render(strings.Join(rows, "\n"))
+	if m.width > 0 && lipgloss.Width(out) > m.width {
+		// 在边框里面折行。
+		out = modal.Width(m.width).Render(strings.Join(rows, "\n"))
+	}
+	return out
 }
 
 func (m *model) keys() string {
