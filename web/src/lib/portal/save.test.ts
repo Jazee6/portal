@@ -418,3 +418,27 @@ describe("SwTarget", () => {
     await expect(target.write(new Uint8Array([2]))).resolves.toBeUndefined();
   });
 });
+
+describe("多个文件存进所选目录", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  // M-27
+  it("目录里已有同名的文件或文件夹时改名，不覆盖", async () => {
+    const files = new Set(["a.txt", "a (1).txt"]);
+    const created: string[] = [];
+    const dir = {
+      getFileHandle: async (n: string, o?: { create?: boolean }) => {
+        if (n === "docs.zip")
+          throw new DOMException("is a directory", "TypeMismatchError");
+        if (o?.create) created.push(n);
+        else if (!files.has(n))
+          throw new DOMException("not found", "NotFoundError");
+        return new FakeHandle();
+      },
+    };
+    vi.stubGlobal("showDirectoryPicker", async () => dir);
+    const targets = await pickTargets(["a.txt", "b.txt", "docs.zip"]);
+    expect(targets).toHaveLength(3);
+    expect(created).toEqual(["a (2).txt", "b.txt", "docs (1).zip"]);
+  });
+});

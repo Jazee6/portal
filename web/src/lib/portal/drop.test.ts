@@ -21,8 +21,9 @@ describe("safeRel", () => {
 });
 
 describe("localNames", () => {
-  it("替换 Windows 不允许的字符，重名的加序号", () => {
-    expect(localNames(["foo.zip", "FOO.zip", "a:b?.txt", "x. "])).toEqual([
+  it("替换 Windows 不允许的字符，重名的加序号", async () => {
+    const names = ["foo.zip", "FOO.zip", "a:b?.txt", "x. "];
+    expect(await localNames(names, async () => false)).toEqual([
       "foo.zip",
       "FOO (1).zip",
       "a_b_.txt",
