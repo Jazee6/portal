@@ -33,6 +33,9 @@ var (
 	probeRecheck = 2 * time.Second
 	// probeStep：probing 中画面在动、估计在涨时，每隔这么久把码率翻一倍，直到档位上限（见 rateState.probe）。
 	probeStep = time.Second
+	// 没有证据时的上探（见 rateState.blindProbe）：流量不够、估计涨不动时，每隔 probeAfter 把码率翻一倍，最多到 blindMax；
+	// 上探之后又因拥塞降下来，间隔从 probeAfter 起每次加倍，最多 blindWaitMax。
+	blindWaitMax = 2 * time.Minute
 	// probeStall：probing 中画面在动，估计这么久没涨、又不到实际发送的一半，就不再等估计下跌（见 rateState.probeStuck）。
 	probeStall = 3 * time.Second
 	// fpsUpAfter：帧率要升一档时，码率持续高出门槛 fpsUpMargin 这么久才升（降时立即按门槛）。
@@ -63,6 +66,9 @@ const (
 	sizeMinFPS      = 15
 	deepRisePercent = 10
 )
+
+// blindMax 是没有证据时上探的上限：够自动档升回清晰、开到 60 fps，再往上要等画面动起来、估计跟着涨。
+const blindMax = autoUp
 
 // movingRate：最近一个统计窗口里画面变化帧的码率不低于这么多（bps），就算画面在动（见 rateState.moving）。
 // 用固定值而不是编码码率的比例：码率上调后编码器的输出常常不跟着涨（AMD 每帧有最小大小，15 fps 下动画一直约
@@ -153,13 +159,15 @@ type rateState struct {
 	est      int
 	dropAt   time.Time
 	activeAt time.Time
-	// probing：静止后已假定带宽恢复、码率放回上限（见 probe），这时只在 GCC 降估计时才往下降。
+	// probing：码率已经上探到估计以上（见 probe、blindProbe），这时只在 GCC 降估计时才往下降。
 	probing bool
-	// probeRise 是 probing 开始或其间估计上一次上涨的时间（见 probeStuck）。
+	// probeRise 是 probing 开始或其间估计上一次创新高的时间（见 probeStuck）。
 	probeRise time.Time
 	// probeStepAt、probeStepEst：上一次定 probing 码率的时间与当时的估计（见 probe）。
 	probeStepAt  time.Time
 	probeStepEst int
+	// blindWait 是下一次没有证据的上探要等的时间，0 表示 probeAfter（见 blindProbe）。
+	blindWait time.Duration
 	// probeTimer：已安排到时再检查 probe。
 	probeTimer bool
 	// fpsUpSince 是可以升帧率的条件开始成立的时间（见 pickFPS）；fpsTimer：已安排到时再检查。
@@ -176,6 +184,16 @@ type rateState struct {
 	upWait time.Duration
 	// upAt 是上次升回清晰的时间。
 	upAt time.Time
+}
+
+// reset 返回换了 lead 之后的状态：只保留与 lead 无关的部分（交给 Stream 的值、发送统计、当前分辨率、已安排的定时器）。
+func (r *rateState) reset() rateState {
+	return rateState{
+		bitRate: r.bitRate, fps: r.fps, fresh: r.fresh, prevRate: r.prevRate, prevFPS: r.prevFPS,
+		sentBytes: r.sentBytes, sentSince: r.sentSince, sentRate: r.sentRate, changeRate: r.changeRate,
+		changeBytes: r.changeBytes, changeFrames: r.changeFrames, lastChange: r.lastChange,
+		capTimer: r.capTimer, probeTimer: r.probeTimer, fpsTimer: r.fpsTimer, low: r.low,
+	}
 }
 
 // sent 记入 n 字节并返回实际发送码率。
@@ -205,7 +223,12 @@ func (r *rateState) sent(now time.Time, n int) int {
 			r.over, r.floorEst, r.floorOver = 0, 0, 0
 			// 不超标且帧变小了（画面变轻，比如从动画换成打字）：按新的帧大小放宽上限。
 			if avg := r.changeBytes / max(r.changeFrames, 1); r.changeFrames > 0 && avg < r.capFrame {
-				r.capFrame, r.capFPS, r.capRatio = avg, r.fps, 0
+				if limit >= avg*8*maxFPS {
+					// 已经限不住帧率：清掉，画面再变重时重新检测（留着的话 raiseCap 不会在同一帧率下更新它）。
+					r.capFrame, r.deep = 0, false
+				} else {
+					r.capFrame, r.capFPS, r.capRatio = avg, r.fps, 0
+				}
 			}
 		case r.capFrame > 0 && r.fps <= sizeMinFPS && !r.deep:
 			// 已经限到 sizeMinFPS 还超标：看估计在不在涨（见 sizeMinFPS 的说明）。
@@ -325,17 +348,18 @@ func (r *rateState) capExpired(now time.Time) time.Duration {
 
 // follow 按新的估计 est（0 表示没有）更新 target。limit 是当前档位的码率上限。
 func (r *rateState) follow(now time.Time, est, limit int) {
-	prev := r.lastEst
 	r.lastEst = est
 	if est <= 0 {
 		r.target, r.est, r.probing = 0, 0, false
 		return
 	}
-	if r.probing && est > prev {
+	if r.probing && est > r.est {
+		// 只认创新高：估计在低位来回抖动不算在涨，否则一直等不到 probeStuck。
 		r.probeRise = now
 	}
 	// GCC 检测到拥塞（延迟增长或丢包）时把估计降到收到速率的 0.85 倍左右。
-	dropping := r.est > 0 && est < r.est*95/100
+	peak := r.est
+	dropping := peak > 0 && est < peak*95/100
 	if r.probing && !dropping {
 		// probing 时与期间的峰值比：估计一点点往下掉（每次不到 5%）也要能认出来，不能一直按上限灌。
 		r.est = max(r.est, est)
@@ -343,6 +367,9 @@ func (r *rateState) follow(now time.Time, est, limit int) {
 		r.est = est
 	}
 	t := max(int(float64(est)*rateHeadroom), minBitRate)
+	if t >= blindMax {
+		r.blindWait = 0
+	}
 	if r.probing && limit > 0 && t >= limit {
 		// 估计已经够档位上限：带宽确实恢复了，回到正常跟随。
 		r.target, r.probing = t, false
@@ -356,6 +383,10 @@ func (r *rateState) follow(now time.Time, est, limit int) {
 			// 静止时（见 active）不跟着降，等真正跑起流量、出现拥塞再降。
 			// 估计不到实际发送的一半就不是抖动：限速 3 Mbps 时 probing 中发着 2–3.7 Mbps（档位 8 Mbps 的一半以下），
 			// 估计一路跌到 68 kbps，这里一直不跟，按上限发了约 1 分钟、丢了约 4.9 万包（2026-12-19 实测）。
+			if r.probing {
+				// 没有跟着降，峰值也不改：画面动起来之后仍要认得出估计已经跌了。
+				r.est = max(peak, est)
+			}
 			return
 		case t < r.target && r.probing && !dropping && !r.probeStuck(now, t, sent):
 			// 静止期间的估计偏低（只涨到实际发送的 1.5 倍），刚动起来时还没追上；GCC 降估计才说明带宽不够。
@@ -374,6 +405,10 @@ func (r *rateState) follow(now time.Time, est, limit int) {
 	// 没有估计时用的是档位码率（r.bitRate；Stream 还没打开时是档位上限），第一次估计就低于它也算降，
 	// 否则之后静止时 probe 不会把码率放回去。
 	if t < r.target || (r.target == 0 && t < cmp.Or(r.bitRate, limit)) {
+		if r.probing {
+			// 上探失败：下次等久一点。
+			r.blindWait = min(max(r.blindWait, probeAfter)*2, blindWaitMax)
+		}
 		r.dropAt, r.probing = now, false
 	}
 	r.target = t
@@ -423,8 +458,8 @@ func (r *rateState) pickFPS(now time.Time, rate int, f func(int) int) (int, time
 }
 
 // probe 处理拥塞过后画面一直静止的情况：没有流量，GCC 测不出带宽已经恢复（估计最多涨到实际发送的 1.5 倍），
-// 码率和自动档的分辨率会一直停在低位。上次降码率之后、且连续静止超过 probeAfter，就假定带宽已经恢复，把码率放回档位上限；
-// 只看最近一个统计窗口不够：卡顿时会有一两秒几乎发不出东西，这时放回上限只会把链路灌满（2026-12-20 实测）。
+// 码率和自动档的分辨率会一直停在低位。上次降码率之后、且连续静止超过 probeAfter，就假定带宽已经恢复，从估计的 2 倍起逐级上探；
+// 只看最近一个统计窗口不够：卡顿时会有一两秒几乎发不出东西，这时上探只会把链路灌满（2026-12-20 实测）。
 // 带宽其实不够时，一动起来 GCC 就会降估计，再跟着降（自动档来回切换时，升回的等待时间会加倍）。
 // 返回还要等多久再检查，0 表示不用再查。probing 期间一直每 probeRecheck 查一次：估计不变时没有回调，
 // 估计贴在下限时要靠这次检查让 follow 放弃 probing（见 probeStuck）。
@@ -439,7 +474,9 @@ func (r *rateState) probe(now time.Time) time.Duration {
 		case r.target < MaxBitRate && now.Sub(r.probeStepAt) >= probeStep &&
 			r.sent(now, 0)*2 >= min(r.target, max(r.bitRate, 1)) && r.lastEst > r.probeStepEst:
 			r.target, r.probeStepAt, r.probeStepEst = min(r.target*2, MaxBitRate), now, r.lastEst
+			return min(probeRecheck, probeStep)
 		}
+		r.blindProbe(now)
 		return min(probeRecheck, probeStep)
 	}
 	if r.target <= 0 || r.bitRate <= 0 || r.dropAt.IsZero() || r.target >= MaxBitRate {
@@ -447,6 +484,10 @@ func (r *rateState) probe(now time.Time) time.Duration {
 	}
 	if r.active(now) {
 		// 还在发送：画面在动时估计会继续回调；但静止补清的流量停下之后不会再有回调，所以到时再查一次。
+		// 发得比码率少得多（画面变化不大，或编码器用不满码率）时估计涨不动，也要上探。
+		if r.sent(now, 0)*4 < r.bitRate*3 && now.Sub(r.dropAt) >= probeAfter {
+			r.blindProbe(now)
+		}
 		return probeRecheck
 	}
 	quiet := r.dropAt
@@ -464,7 +505,23 @@ func (r *rateState) probe(now time.Time) time.Duration {
 		// 静止时估计降了而码率没跟着降（见 follow），2 倍可能还不到当前的 target：上探不能反而调低。
 		start = min(max(2*r.lastEst, r.target, minBitRate), MaxBitRate)
 	}
-	r.target, r.probing, r.probeRise = start, true, now
-	r.probeStepAt, r.probeStepEst = now, r.lastEst
+	r.startProbe(now, start)
 	return min(probeRecheck, probeStep)
+}
+
+// startProbe 进入 probing，码率定为 target。估计的峰值从现在算起。
+func (r *rateState) startProbe(now time.Time, target int) {
+	r.target, r.probing, r.probeRise, r.est = target, true, now, r.lastEst
+	r.probeStepAt, r.probeStepEst = now, r.lastEst
+}
+
+// blindProbe 在流量不够、GCC 测不出余量时（发送不到估计的一半就保持不变，见 host/third_party/README.md）把码率翻一倍，
+// 每 blindWait 一次，最多到 blindMax。不这样做的话，1 Mbps 的拥塞过后画面只是静止、打字或轻度变化，
+// 或编码器只用到码率的一半，码率和分辨率就一直停在低位（见 TestLoopRecovers）。
+// 画面本来就用不满码率，多出来的只在动起来时才会发出去；那时带宽不够的话 GCC 会降估计，blindWait 加倍。
+func (r *rateState) blindProbe(now time.Time) {
+	if r.target >= blindMax || now.Sub(r.probeStepAt) < max(r.blindWait, probeAfter) {
+		return
+	}
+	r.startProbe(now, min(r.target*2, blindMax))
 }

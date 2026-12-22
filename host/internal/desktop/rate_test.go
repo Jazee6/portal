@@ -704,14 +704,20 @@ func TestRateFirstEstimateBeforeOpen(t *testing.T) {
 func TestRateUndershootIsMoving(t *testing.T) {
 	now := time.Now()
 	r := rateState{target: 703_624, bitRate: 703_624, est: 781_804, dropAt: now.Add(-time.Minute), sentRate: 330_000, changeRate: 320_000, sentSince: now}
-	if wait := r.probe(now); r.probing || wait != probeRecheck {
-		t.Fatalf("画面在动时 probe 了：probing=%v wait=%v", r.probing, wait)
-	}
 	if !r.active(now) {
 		t.Fatal("编码器出码不足、画面在动时不算在发送")
 	}
+	// 降码率很久之后只上探到 2 倍，不能一下子放回上限；刚降下来时不上探。
+	blind := r
+	if blind.probe(now); !blind.probing || blind.target != 2*703_624 {
+		t.Fatalf("probing=%v target=%d，期望只上探到 2 倍", blind.probing, blind.target)
+	}
+	r.dropAt = now
+	if wait := r.probe(now); r.probing || wait != probeRecheck {
+		t.Fatalf("刚降码率就 probe 了：probing=%v wait=%v", r.probing, wait)
+	}
 	est := 781_804
-	for range 20 {
+	for range 18 {
 		now = now.Add(500 * time.Millisecond)
 		r.sentSince = now // 统计窗口还没结束：实际发送一直是上面的值
 		est = est * 110 / 100
@@ -1092,5 +1098,129 @@ func TestRateFrameCapRelax(t *testing.T) {
 	feedFrames(&r, now, 1500*time.Millisecond, 30, 1_000)
 	if r.capFrame != 0 || r.deep {
 		t.Fatalf("带宽恢复后应清掉：capFrame=%d deep=%v", r.capFrame, r.deep)
+	}
+}
+
+// 限帧之后有一段轻量画面（帧率先升回 60、帧越来越小），再放动画时限帧要照样起作用（审计 M-17）。
+func TestRateFrameCapAfterLongRelax(t *testing.T) {
+	r := rateState{bitRate: 1_620_000, fps: maxFPS, netLimited: true}
+	now := feedFrames(&r, time.Unix(1000, 0), 3*time.Second, maxFPS, 6_500)
+	if c := r.frameCap(r.bitRate); c == 0 || c > 30 {
+		t.Fatalf("动画没有触发限帧：%d", c)
+	}
+	r.fps = 30
+	now = feedFrames(&r, now, 3*time.Second, 30, 1_000)
+	r.fps = maxFPS
+	now = feedFrames(&r, now, 3*time.Second, maxFPS, 900)
+	feedFrames(&r, now, 3*time.Second, maxFPS, 6_500)
+	if c := r.frameCap(r.bitRate); c == 0 || c > 30 {
+		t.Fatalf("再放动画时没有限帧：frameCap=%d capFrame=%d", c, r.capFrame)
+	}
+}
+
+// probing 中估计在低位来回抖动不算在涨：probeStall 之后照样放弃（审计 M-19）。
+func TestRateProbingStuckWithJitter(t *testing.T) {
+	now := time.Now()
+	r := rateState{target: 8_000_000, probing: true, probeRise: now, bitRate: 8_000_000, est: 700_000, lastEst: 700_000}
+	for i := range 20 {
+		now = now.Add(250 * time.Millisecond)
+		r.sentRate, r.changeRate, r.sentSince = 3_000_000, 3_000_000, now
+		r.follow(now, 680_000+i%2*15_000, 8_000_000)
+	}
+	if r.probing {
+		t.Fatal("估计一直没有创新高，5 秒后仍在 probing")
+	}
+}
+
+// probing 中画面静止时忽略估计的下跌，但要记得：动起来之后要跟着降，不能当成没跌过（审计 M-19）。
+func TestRateProbingRemembersIgnoredDrop(t *testing.T) {
+	now := time.Now()
+	r := rateState{target: 6_000_000, probing: true, probeRise: now, bitRate: 6_000_000, est: 3_000_000, lastEst: 3_000_000, sentRate: 40_000, sentSince: now}
+	r.follow(now, 1_000_000, 8_000_000)
+	if !r.probing || r.target != 6_000_000 {
+		t.Fatalf("静止时跟着降了：probing=%v target=%d", r.probing, r.target)
+	}
+	now = now.Add(time.Second)
+	r.sentRate, r.changeRate, r.sentSince = 1_500_000, 1_500_000, now
+	r.follow(now, 1_010_000, 8_000_000)
+	if r.probing || r.target != 909_000 {
+		t.Fatalf("动起来之后没有跟回估计：probing=%v target=%d", r.probing, r.target)
+	}
+}
+
+// 没有证据的上探失败后间隔加倍，带宽够 blindMax 之后重置。
+func TestRateBlindProbeBackoff(t *testing.T) {
+	now := time.Now()
+	r := rateState{target: 900_000, bitRate: 900_000, est: 1_000_000, lastEst: 1_000_000, dropAt: now}
+	light := func() { r.sentRate, r.changeRate, r.sentSince = 200_000, 200_000, now }
+	until := func() time.Duration {
+		begin := now
+		for !r.probing {
+			now = now.Add(time.Second)
+			light()
+			if r.probe(now); now.Sub(begin) > 10*time.Minute {
+				t.Fatal("一直没有上探")
+			}
+		}
+		return now.Sub(begin)
+	}
+	for _, want := range []time.Duration{probeAfter, 2 * probeAfter, 4 * probeAfter, 8 * probeAfter, blindWaitMax, blindWaitMax} {
+		if got := until(); got != want {
+			t.Fatalf("等了 %v 才上探，期望 %v", got, want)
+		}
+		if r.target != 1_800_000 {
+			t.Fatalf("上探到 %d", r.target)
+		}
+		r.bitRate = r.target
+		r.sentRate, r.changeRate, r.sentSince = 1_800_000, 1_800_000, now
+		r.follow(now, 800_000, 8_000_000)
+		if r.probing {
+			t.Fatal("估计下跌后仍在 probing")
+		}
+		r.follow(now, 1_000_000, 8_000_000)
+		r.bitRate = r.target
+	}
+	r.follow(now, 8_000_000, 8_000_000)
+	if r.blindWait != 0 {
+		t.Fatalf("带宽恢复后没有重置间隔：%v", r.blindWait)
+	}
+}
+
+// 自动档在流畅时 Driver 离开或停止观看：其他观看者等 autoDownAfter 后回到清晰；换人时不继承退避（审计 M-21）。
+func TestHubAutoResetsWithoutLead(t *testing.T) {
+	oldDown := autoDownAfter
+	autoDownAfter = 30 * time.Millisecond
+	t.Cleanup(func() { autoDownAfter = oldDown })
+	for name, leave := range map[string]func(h *Hub, a Writer){
+		"没有 Driver": func(h *Hub, _ Writer) { h.SetLead(nil) },
+		"停止观看":      func(h *Hub, a Writer) { h.Detach("1", a) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := &flakySource{}
+			h := NewHub(src)
+			defer h.Close()
+			a, b := &countWriter{}, &countWriter{}
+			for _, w := range []Writer{a, b} {
+				if err := h.Attach("1", w); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.SetLead(a)
+			eventually(t, "按清晰打开", func() bool { s := src.last.Load(); return s != nil && s.quality == QualityClear })
+			h.sending("1", clearBitRate)
+			h.SetEstimate(a, 1_000_000)
+			eventually(t, "降到流畅", func() bool { return src.last.Load().quality == QualitySmooth })
+			h.mu.Lock()
+			h.streams["1"].rate.upWait, h.streams["1"].rate.blindWait = autoUpMax, blindWaitMax
+			h.mu.Unlock()
+			leave(h, a)
+			eventually(t, "回到清晰", func() bool { return src.last.Load().quality == QualityClear })
+			h.SetLead(b)
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if r := &h.streams["1"].rate; r.upWait != 0 || r.blindWait != 0 {
+				t.Fatalf("新 Driver 继承了退避：%v %v", r.upWait, r.blindWait)
+			}
+		})
 	}
 }

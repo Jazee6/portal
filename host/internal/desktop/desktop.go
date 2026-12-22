@@ -851,7 +851,9 @@ func (h *Hub) SetLead(w Writer) {
 	}
 	h.lead = w
 	for id, st := range h.streams {
-		st.rate.target, st.rate.est, st.rate.probing = 0, 0, false // 换了人，之前的估计不再适用
+		// 换了人，之前的估计与由它得出的状态（上探与升档的退避、按帧大小限的帧率）都不再适用；
+		// 分辨率先不动，由 autoSwitch 按新的估计决定（没有 lead 时升回清晰）。
+		st.rate = st.rate.reset()
 		h.retarget(id, st)
 		// 编码的顺序跟随 lead 的偏好（见 wantCodec）。
 		h.recodec(id, st)
@@ -964,14 +966,16 @@ func (h *Hub) retarget(id string, st *stream) {
 // 不降分辨率（KeepResolution）时不切换：改设置时 reopenAll 已经让自动档回到清晰。
 func (h *Hub) autoSwitch(id string, st *stream, now time.Time) bool {
 	r := &st.rate
-	want := h.quality == QualityAuto && !h.settings.KeepResolution && r.target > 0 &&
-		((!r.low && r.target < autoDown) || (r.low && r.target >= autoUp))
+	// target 为 0：没有 lead，或它不在看这个显示器，没有理由再压低其他观看者的分辨率。
+	noLead := r.low && r.target <= 0
+	want := h.quality == QualityAuto && !h.settings.KeepResolution &&
+		(noLead || (!r.low && r.target > 0 && r.target < autoDown) || (r.low && r.target >= autoUp))
 	if !want {
 		r.since = time.Time{}
 		return false
 	}
 	wait := autoDownAfter
-	if r.low {
+	if r.low && !noLead {
 		wait = max(r.upWait, autoUpAfter)
 	}
 	if r.since.IsZero() {
@@ -990,7 +994,9 @@ func (h *Hub) autoSwitch(id string, st *stream, now time.Time) bool {
 		return false
 	}
 	r.since = time.Time{}
-	if r.low {
+	if noLead {
+		r.low, r.upAt, r.upWait = false, time.Time{}, 0
+	} else if r.low {
 		r.low, r.upAt = false, now
 	} else {
 		r.low = true
