@@ -5,8 +5,9 @@ import { Capability } from "@portal/proto/common";
 import { type CursorUpdate, CursorUpdateSchema } from "@portal/proto/cursor";
 import type { PortalClient } from "./client";
 
-// 缓存的形状上限，超出时丢掉最早的。
-const MAX_SHAPES = 64;
+// 缓存的形状上限，超出时丢掉最早的。Host 每种形状只推送一次，它的缓存满 256 种才清空重来（host/internal/portal/cursor.go
+// 的 maxCursorShapes）：这里取两倍，丢掉的只会是 Host 清空之前的旧形状。
+const MAX_SHAPES = 512;
 // Chromium 不显示超过 128×128 设备像素的 CSS 光标。
 const MAX_CSS_CURSOR = 128;
 

@@ -35,10 +35,19 @@ describe("CursorTracker", () => {
     const t = new CursorTracker();
     t.addShape(shape(1));
     t.addUpdate(update(1, 1));
-    for (let id = 2; id <= 201; id++) t.addShape(shape(id));
+    for (let id = 2; id <= 600; id++) t.addShape(shape(id));
     vi.unstubAllGlobals();
-    expect(revoked).toHaveLength(201 - 64);
+    expect(revoked).toHaveLength(600 - 512);
     expect(revoked).not.toContain("blob:1");
+    expect(t.state?.shape?.id).toBe(1);
+  });
+
+  it("Host 缓存的 256 种形状全部留得住（每种只推送一次）", () => {
+    vi.stubGlobal("URL", { revokeObjectURL: () => {} });
+    const t = new CursorTracker();
+    for (let id = 1; id <= 256; id++) t.addShape(shape(id));
+    vi.unstubAllGlobals();
+    t.addUpdate(update(1, 1));
     expect(t.state?.shape?.id).toBe(1);
   });
 
