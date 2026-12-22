@@ -52,7 +52,7 @@ describe("takeFragment", () => {
       pathname: "/p/p2",
       search: "",
     });
-    storage.takeFragment("p2");
+    expect(storage.takeFragment("p2")).toBe(true);
     expect(storage.load("p2")?.resumeToken).toEqual(new Uint8Array([9]));
 
     const next = randomBytes(32);
@@ -67,5 +67,13 @@ describe("takeFragment", () => {
       displayName: "A",
       resumeToken: undefined,
     });
+
+    vi.stubGlobal("location", {
+      hash: "#too-short",
+      pathname: "/p/p2",
+      search: "",
+    });
+    expect(storage.takeFragment("p2")).toBe(false);
+    expect(storage.load("p2")?.portalKey).toEqual(next);
   });
 });

@@ -76,10 +76,10 @@ export function update(portalId: string, patch: Partial<Stored>): void {
   if (s) save(portalId, { ...s, ...patch });
 }
 
-// 链接 fragment 中的 portalKey：存入 sessionStorage 后从地址栏清除。
-export function takeFragment(portalId: string): void {
+// 链接 fragment 中的 portalKey：存入 sessionStorage 后从地址栏清除。返回是否取到了有效的 portalKey。
+export function takeFragment(portalId: string): boolean {
   let hash = location.hash.slice(1);
-  if (!hash) return;
+  if (!hash) return false;
   try {
     hash = decodeURIComponent(hash);
   } catch {
@@ -95,7 +95,7 @@ export function takeFragment(portalId: string): void {
   } catch {
     // 某些嵌入环境不允许改地址：至少不能挡住页面加载。
   }
-  if (key?.length !== 32) return;
+  if (key?.length !== 32) return false;
   const old = load(portalId);
   // 新链接（如 Rotation 后）作废本标签页旧的续连凭据。
   const same = old && equal(old.portalKey, key);
@@ -103,6 +103,7 @@ export function takeFragment(portalId: string): void {
     portalId,
     same ? old : { portalKey: key, displayName: old?.displayName },
   );
+  return true;
 }
 
 export function forget(portalId: string): void {

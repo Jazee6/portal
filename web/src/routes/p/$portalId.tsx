@@ -21,12 +21,17 @@ function PortalPage() {
   const [, refresh] = useState(0);
   useEffect(() => {
     const onHash = () => {
-      storage.takeFragment(portalId);
+      const taken = storage.takeFragment(portalId);
       refresh((n) => n + 1);
+      // 停在结束页（如“链接已失效”）时粘贴了新链接：直接用它重新进入。
+      if (!taken || client.getState().phase !== "closed") return;
+      const name =
+        storage.load(portalId)?.displayName || storage.lastDisplayName();
+      if (name) client.enter(name);
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-  }, [portalId]);
+  }, [portalId, client]);
   const state = usePortalState(client);
   // 每次渲染重新读取：PortalClient 会更新 sessionStorage。
   const stored = storage.load(portalId);
