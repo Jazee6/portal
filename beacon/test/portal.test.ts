@@ -185,27 +185,43 @@ describe("接纳与踢出", () => {
     expect((await host.next("controllerLeft")).controllerId).toBe(controllerId);
   });
 
-  it("每个 Portal 限制 Controller 加入频率", async () => {
+  it("同一来源限制加入频率，不影响其他来源", async () => {
     const portal = await createPortal(mf);
     const host = await connectHost(mf, portal);
+    const ip = freshIp();
     for (let i = 0; i < 30; i++) {
-      const c = await connectController(mf, portal.portalId);
+      const c = await connectController(mf, portal.portalId, ip);
       const { controllerId } = await c.next("welcome");
       // 踢出以免触发未接纳数量上限。
       host.send({ case: "kick", value: { controllerId } });
       await c.next("disconnected");
     }
-    const limited = await connectController(mf, portal.portalId);
+    const limited = await connectController(mf, portal.portalId, ip);
     expect((await limited.next("disconnected")).reason).toBe(
       DisconnectReason.RATE_LIMITED,
     );
+    await (await connectController(mf, portal.portalId)).next("welcome");
+  });
+
+  it("同一来源占不满名额：IPv6 按 /64 算，其他人照常加入", async () => {
+    const portal = await createPortal(mf);
+    await connectHost(mf, portal);
+    for (let i = 1; i <= 5; i++) {
+      const c = await connectController(mf, portal.portalId, `2001:db8::${i}`);
+      await c.next("welcome");
+    }
+    const busy = await connectController(mf, portal.portalId, "2001:db8::6");
+    expect((await busy.next("disconnected")).reason).toBe(
+      DisconnectReason.PORTAL_BUSY,
+    );
+    await (await connectController(mf, portal.portalId)).next("welcome");
   });
 
   it("未接纳的 Controller 过多时拒绝新的加入", async () => {
     const portal = await createPortal(mf);
     const host = await connectHost(mf, portal);
     const pending = [];
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 30; i++) {
       const c = await connectController(mf, portal.portalId);
       pending.push((await c.next("welcome")).controllerId);
     }

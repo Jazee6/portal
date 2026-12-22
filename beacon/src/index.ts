@@ -22,7 +22,13 @@ import {
   runScripts,
 } from "./distribution";
 import { rejectWebSocket } from "./frames";
-import { hashToken, isPortalId, newHostToken, newPortalId } from "./ids";
+import {
+  clientSource,
+  hashToken,
+  isPortalId,
+  newHostToken,
+  newPortalId,
+} from "./ids";
 import { nameplateRegistry } from "./nameplate-registry";
 import { NAMEPLATE_RE } from "./nameplates";
 import { DO_HEADER } from "./portal-do";
@@ -46,8 +52,9 @@ function apiError(
   );
 }
 
-function clientIp(c: Ctx): string {
-  return c.req.header("CF-Connecting-IP") ?? "unknown";
+/** 按 IP 限流的键。 */
+function source(c: Ctx): string {
+  return clientSource(c.req.header("CF-Connecting-IP"));
 }
 
 type WebBuild = { commit: string; sha256: string };
@@ -113,7 +120,7 @@ app.get("/dl/:version/:os/:arch", (c) => {
 
 app.post("/api/portals", async (c) => {
   const { success } = await c.env.CREATE_PORTAL_LIMITER.limit({
-    key: clientIp(c),
+    key: source(c),
   });
   if (!success)
     return apiError(c, 429, ErrorCode.RATE_LIMITED, "too many portals");
@@ -144,7 +151,7 @@ app.post("/api/join/:nameplate", async (c) => {
   if (!NAMEPLATE_RE.test(nameplate)) {
     return apiError(c, 400, ErrorCode.INVALID_ARGUMENT, "invalid nameplate");
   }
-  const { success } = await c.env.JOIN_LIMITER.limit({ key: clientIp(c) });
+  const { success } = await c.env.JOIN_LIMITER.limit({ key: source(c) });
   if (!success)
     return apiError(c, 429, ErrorCode.RATE_LIMITED, "too many attempts");
 
@@ -186,6 +193,7 @@ app.get("/api/portals/:id/ws", (c) => {
   const auth = c.req.header("Authorization");
   if (role === "host" && auth) headers.set("Authorization", auth);
   if (role === "controller") {
+    headers.set(DO_HEADER.source, source(c));
     headers.set(DO_HEADER.country, String(cf?.country ?? ""));
     headers.set(DO_HEADER.region, String(cf?.region ?? ""));
     headers.set(DO_HEADER.city, String(cf?.city ?? ""));

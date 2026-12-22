@@ -26,6 +26,28 @@ export function newControllerId(): string {
   return randomBase32(13);
 }
 
+/**
+ * 限流用的来源：IPv4 用整个地址，IPv6 用 /64 前缀（一个用户通常拿到整个 /64，换地址不算换人）。
+ */
+export function clientSource(ip: string | undefined): string {
+  if (!ip) return "unknown";
+  if (!ip.includes(":")) return ip;
+  // IPv4 映射地址（::ffff:a.b.c.d）按 IPv4 算。
+  const v4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip)?.[1];
+  if (v4) return v4;
+  const [head = "", tail] = ip.toLowerCase().split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const zeros = tail === undefined ? 0 : 8 - left.length - right.length;
+  const groups = [
+    ...left,
+    ...Array<string>(Math.max(0, zeros)).fill("0"),
+    ...right,
+  ];
+  const prefix = groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, ""));
+  return `${prefix.join(":")}::/64`;
+}
+
 /** hostToken：256 bit 随机数，base64url 编码。 */
 export function newHostToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));

@@ -41,6 +41,8 @@ export function startBeacon(
     assets?: (req: Request) => Response | Promise<Response>;
     /** 启用 TURN 软配额（需同时 turn: true），查询间隔 1 秒。 */
     quotaBytes?: number;
+    /** 未接纳的 Controller 最多停留的秒数。 */
+    pendingTtlSeconds?: number;
     /** TURN 凭证 TTL（秒），用来测试续期。 */
     ttlSeconds?: number;
   } = {},
@@ -79,6 +81,9 @@ export function startBeacon(
       TURN_KEY_ID: opts.turn ? "key-id" : "",
       TURN_KEY_API_TOKEN: opts.turn ? "key-token" : "",
       TURN_QUOTA_CHECK_SECONDS: "1",
+      ...(opts.pendingTtlSeconds && {
+        PENDING_TTL_SECONDS: String(opts.pendingTtlSeconds),
+      }),
       ...(opts.ttlSeconds && { TURN_TTL_SECONDS: String(opts.ttlSeconds) }),
       ...(opts.quotaBytes && {
         TURN_QUOTA_BYTES: String(opts.quotaBytes),
@@ -313,10 +318,12 @@ export async function hostUpgradeStatus(
 export async function connectController(
   mf: Miniflare,
   portalId: string,
+  ip = freshIp(),
 ): Promise<ControllerPeer> {
   const res = await upgrade(
     mf,
     `${ORIGIN}/api/portals/${portalId}/ws?role=controller`,
+    { "CF-Connecting-IP": ip },
   );
   if (!res.webSocket) throw new Error(`controller upgrade: ${res.status}`);
   return new ControllerPeer(res.webSocket);

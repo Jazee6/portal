@@ -28,10 +28,19 @@ import {
   turnUsernames,
 } from "./turn";
 
-/** 每个 Portal 同时存在的未接纳 Controller 上限。 */
-export const MAX_PENDING_CONTROLLERS = 10;
-/** 每个 Portal 每分钟允许的 Controller 加入次数。 */
-export const MAX_JOINS_PER_MINUTE = 30;
+/**
+ * 未接纳的 Controller 与加入频率的上限：整个 Portal 一份，每个来源（见 ids.ts 的 clientSource）一份。
+ * portalId 可以经 Join Code 编号得到，只有总量上限时一个人就能占满，把拿着有效链接的人挡在外面。
+ */
+export const MAX_PENDING_CONTROLLERS = 30;
+export const MAX_PENDING_PER_SOURCE = 5;
+export const MAX_JOINS_PER_MINUTE = 120;
+export const MAX_JOINS_PER_SOURCE = 30;
+/**
+ * 未接纳的 Controller 最多停留多久（秒，可用 var PENDING_TTL_SECONDS 覆盖）。Host 会更早踢掉不发有效 Hello 的
+ * 连接，这里兜底，要容得下 Host 断线宽限（60 秒）、Join（30 秒）和 Approval（60 秒）。
+ */
+const DEFAULT_PENDING_TTL_SECONDS = 180;
 /** 超过该大小的帧直接丢弃。 */
 export const MAX_FRAME_BYTES = 64 * 1024;
 /** Host 在线时 Alarm 的巡检间隔，兜底处理未触发 close 事件的断线（例如 DO 重启）。 */
@@ -52,14 +61,17 @@ type ControllerAttachment = {
   city: string;
   admitted: boolean;
   joinedAt: number;
+  /** 来源（IP 或 IPv6 /64），用于按来源限制未接纳的连接。 */
+  source?: string;
   /** 发给它的 TURN 凭证的过期时间，没有 TURN 凭证时不设。 */
   iceExpiresAt?: number;
 };
 type Attachment = HostAttachment | ControllerAttachment;
 
-/** Worker 转给 DO 的请求头：地区来自 request.cf，由 Worker 重建，客户端无法伪造。 */
+/** Worker 转给 DO 的请求头：地区来自 request.cf，来源来自 CF-Connecting-IP，由 Worker 重建，客户端无法伪造。 */
 export const DO_HEADER = {
   role: "x-portal-role",
+  source: "x-portal-source",
   country: "x-portal-country",
   region: "x-portal-region",
   city: "x-portal-city",
@@ -76,7 +88,8 @@ type Stored = {
   nameplate?: string;
   /** Host 断线期间被解析的编号，重连后补发 NameplateResolved。 */
   resolvedWhileAway?: string;
-  joinTimes?: number[];
+  /** 最近一分钟的加入：时间与来源。 */
+  joins?: { at: number; source: string }[];
   hostIce?: Uint8Array;
   /** 本 Portal 签发过的 TURN 凭证，超过配额时逐个吊销。 */
   turnUsers?: string[];
@@ -169,7 +182,9 @@ export class PortalDO extends DurableObject<Env> {
     server.serializeAttachment({ role: "host", conn } satisfies HostAttachment);
     await this.ctx.storage.put("hostConn", conn);
     await this.ctx.storage.delete("hostLostAt");
-    await this.ctx.storage.setAlarm(Date.now() + this.watchdogMs);
+    // 断线宽限的 Alarm 作废，换成巡检。
+    await this.ctx.storage.deleteAlarm();
+    await this.scheduleWatchdog();
 
     // 第一帧：当前在线的完整名单，Host 据此替换本地列表。
     const controllers = this.controllers();
@@ -206,20 +221,26 @@ export class PortalDO extends DurableObject<Env> {
   }
 
   private async acceptController(headers: Headers): Promise<Response> {
-    const pending = this.controllers().filter(
-      ({ att }) => !att.admitted,
-    ).length;
-    if (pending >= MAX_PENDING_CONTROLLERS)
+    const source = headers.get(DO_HEADER.source) ?? "";
+    const fromSource = (x: { source?: string }) => x.source === source;
+    const pending = this.pending().map(({ att }) => att);
+    if (
+      pending.length >= MAX_PENDING_CONTROLLERS ||
+      pending.filter(fromSource).length >= MAX_PENDING_PER_SOURCE
+    )
       return rejectWebSocket(DisconnectReason.PORTAL_BUSY);
 
     const now = Date.now();
-    const recent = ((await this.get("joinTimes")) ?? []).filter(
-      (t) => t > now - 60_000,
+    const recent = ((await this.get("joins")) ?? []).filter(
+      (j) => j.at > now - 60_000,
     );
-    if (recent.length >= MAX_JOINS_PER_MINUTE)
+    if (
+      recent.length >= MAX_JOINS_PER_MINUTE ||
+      recent.filter(fromSource).length >= MAX_JOINS_PER_SOURCE
+    )
       return rejectWebSocket(DisconnectReason.RATE_LIMITED);
-    recent.push(now);
-    await this.ctx.storage.put("joinTimes", recent);
+    recent.push({ at: now, source });
+    await this.ctx.storage.put("joins", recent);
 
     const att: ControllerAttachment = {
       role: "controller",
@@ -229,6 +250,7 @@ export class PortalDO extends DurableObject<Env> {
       city: headers.get(DO_HEADER.city) ?? "",
       admitted: false,
       joinedAt: now,
+      source,
     };
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server, [att.id]);
@@ -249,6 +271,8 @@ export class PortalDO extends DurableObject<Env> {
           city: att.city,
         },
       });
+      // Host 不在线时 Alarm 留给断线宽限，Host 重连后再安排。
+      await this.scheduleWatchdog();
     }
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -322,11 +346,15 @@ export class PortalDO extends DurableObject<Env> {
     }
     const now = Date.now();
     if (await this.hostSocket()) {
+      for (const { ws, att } of this.pending()) {
+        if (now >= att.joinedAt + this.pendingTtlMs)
+          disconnect(ws, DisconnectReason.PORTAL_BUSY);
+      }
       try {
         await this.checkTurnQuota();
         if (await this.renewalDue()) await this.renewTurn();
       } finally {
-        await this.ctx.storage.setAlarm(Date.now() + this.watchdogMs);
+        await this.scheduleWatchdog();
       }
       return;
     }
@@ -342,6 +370,27 @@ export class PortalDO extends DurableObject<Env> {
     } else {
       await this.ctx.storage.setAlarm(lostAt + this.graceMs);
     }
+  }
+
+  private get pendingTtlMs(): number {
+    const s = Number(
+      (this.env as { PENDING_TTL_SECONDS?: string }).PENDING_TTL_SECONDS,
+    );
+    return (s > 0 ? s : DEFAULT_PENDING_TTL_SECONDS) * 1000;
+  }
+
+  /** Host 在线时安排下一次 Alarm：巡检，或最早一个未接纳的 Controller 到期。 */
+  private async scheduleWatchdog(): Promise<void> {
+    const now = Date.now();
+    const expiries = this.pending().map(
+      ({ att }) => att.joinedAt + this.pendingTtlMs,
+    );
+    // 至少隔 1 秒，避免连续触发。
+    const expiry = Math.max(now + 1000, Math.min(...expiries));
+    const at = Math.min(now + this.watchdogMs, expiry);
+    // 已有更早的巡检时保留：否则不断有人加入会把它一直往后推。
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
   }
 
   // ===== 帧处理 =====
@@ -640,6 +689,11 @@ export class PortalDO extends DurableObject<Env> {
         (c): c is { ws: WebSocket; att: ControllerAttachment } =>
           c.att?.role === "controller",
       );
+  }
+
+  /** 还没被 Host 接纳的 Controller。 */
+  private pending() {
+    return this.controllers().filter(({ att }) => !att.admitted);
   }
 
   private controller(
