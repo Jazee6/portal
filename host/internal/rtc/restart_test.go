@@ -1,6 +1,7 @@
 package rtc
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -177,4 +178,26 @@ func TestSetICEServersRestartVideoRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitRestarted(t, peer, before)
+}
+
+// 没有在等 answer 时收到的 answer 要拒绝，而且不能按它移除视频轨。
+func TestUnexpectedAnswer(t *testing.T) {
+	hostSE, ctrlSE := vnetPair(t)
+	ctrl := browser(t, ctrlSE, []webrtc.RTPCodecParameters{{
+		RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000, SDPFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"},
+		PayloadType:        96,
+	}})
+	peer := startPair(t, ctrl, Options{Video: true, settings: hostSE}, Handlers{})
+	waitConnected(t, peer)
+	track := peer.track
+	if track == nil {
+		t.Skip("视频段没有协商成功")
+	}
+	sdp := regexp.MustCompile(`(?m)^m=video \d+`).ReplaceAllString(peer.pc.CurrentRemoteDescription().SDP, "m=video 0")
+	err := peer.HandleSignal(&portalv1.SignalMessage{Message: &portalv1.SignalMessage_Description{Description: &portalv1.SessionDescription{
+		Type: portalv1.SdpType_SDP_TYPE_ANSWER, Sdp: sdp,
+	}}})
+	if err == nil || peer.track != track {
+		t.Fatalf("err = %v，视频轨还在 = %v", err, peer.track == track)
+	}
 }

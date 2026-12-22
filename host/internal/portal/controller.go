@@ -39,8 +39,10 @@ type controller struct {
 	displayName               string
 	phase                     Phase
 	wsOnline                  bool
-	arrived, admittedAt       time.Time
-	approvalDeadline          time.Time
+	// restartOnline：信令恢复后要做 ICE restart（换了 TURN 凭证时信令正好断着）。
+	restartOnline       bool
+	arrived, admittedAt time.Time
+	approvalDeadline    time.Time
 
 	session     *crypto.Session
 	access      portalv1.AccessLevel
@@ -297,6 +299,10 @@ func (p *Portal) onIceServers(ice *portalv1.IceServers) {
 				continue
 			}
 			restart := c.state == rtc.Connected && c.route == rtc.RouteTURN
+			if restart && !c.wsOnline {
+				// 对方暂时收不到新的 offer：现在重启会打断还能用的中继，等它回到 Beacon 再做（见 onJoined）。
+				restart, c.restartOnline = false, true
+			}
 			if err := c.peer.SetICEServers(servers, restart); err != nil {
 				p.publish(&Notice{Kind: NoticeError, Err: err, Controller: c.view()})
 			}

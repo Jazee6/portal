@@ -460,6 +460,10 @@ func (p *Portal) onJoined(j *portalv1.ControllerJoined) {
 	}
 	if c, ok := p.controllers[j.GetControllerId()]; ok {
 		c.wsOnline = true
+		if c.restartOnline && c.peer != nil {
+			_ = c.peer.RestartICE()
+		}
+		c.restartOnline = false
 		return
 	}
 	c := &controller{

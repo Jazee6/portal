@@ -450,7 +450,11 @@ func (p *Peer) HandleSignal(m *portalv1.SignalMessage) error {
 	switch v := m.GetMessage().(type) {
 	case *portalv1.SignalMessage_Description:
 		if v.Description.GetType() != portalv1.SdpType_SDP_TYPE_ANSWER {
-			return errors.New("rtc: Controller 只能发送 answer")
+			return errors.New("rtc: controllers may only send answers")
+		}
+		// 没有在等 answer：不处理。removeRejected 会按它移除轨道，之后 SetRemoteDescription 才报错，采集就再也停不下来。
+		if p.pc.SignalingState() != webrtc.SignalingStateHaveLocalOffer {
+			return errors.New("rtc: unexpected answer")
 		}
 		answer := webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: v.Description.GetSdp()}
 		if err := p.removeRejected(answer); err != nil {
@@ -499,7 +503,7 @@ func (p *Peer) HandleSignal(m *portalv1.SignalMessage) error {
 		}
 		return p.pc.AddICECandidate(init)
 	default:
-		return errors.New("rtc: 意外的信令")
+		return errors.New("rtc: unexpected signal")
 	}
 }
 
