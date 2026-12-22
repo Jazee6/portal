@@ -31,7 +31,7 @@ const (
 // inputPollInterval 是没有权限时检查授权的间隔。
 var inputPollInterval = 2 * time.Second
 
-// inputQueueSize 是注入队列长度；队列满时丢弃新输入（注入只需几微秒，正常不会满）。
+// inputQueueSize 是注入队列长度；队列满时丢弃新的移动，其他输入等待（注入只需几微秒，正常不会满）。
 const inputQueueSize = 256
 
 type inputState struct {
@@ -94,10 +94,20 @@ func (p *Portal) pollInput() {
 	p.after(inputPollInterval, p.pollInput)
 }
 
+// enqueueInput 排入一次可以丢的注入（pointer 通道的移动）：队列满时丢弃。
 func (p *Portal) enqueueInput(f func(desktop.Input)) {
 	select {
 	case p.input.queue <- f:
 	default:
+	}
+}
+
+// enqueueInputWait 排入一次不能丢的注入（input 通道：丢了松键就会卡键），队列满时等待，直到注入 goroutine 结束。
+// 只能在通道自己的 goroutine 上调用，不能在事件循环上；等待期间由 SCTP 让对端慢下来。
+func (p *Portal) enqueueInputWait(f func(desktop.Input)) {
+	select {
+	case p.input.queue <- f:
+	case <-p.ctx.Done():
 	}
 }
 
@@ -157,11 +167,12 @@ func (p *Portal) syncInput() {
 }
 
 // injectFrom 排入 c 的一次注入。注入时再检查一次：排队期间换了 Driver 时，释放已经排在前面，这里直接丢弃。
-func (p *Portal) injectFrom(c *controller, f func(in desktop.Input, display string)) {
+// enqueue 是 enqueueInput 或 enqueueInputWait。
+func (p *Portal) injectFrom(c *controller, enqueue func(func(desktop.Input)), f func(in desktop.Input, display string)) {
 	if t := p.input.target.Load(); t == nil || t.c != c {
 		return
 	}
-	p.enqueueInput(func(in desktop.Input) {
+	enqueue(func(in desktop.Input) {
 		if t := p.input.target.Load(); t != nil && t.c == c {
 			f(in, t.display)
 		}
@@ -196,7 +207,7 @@ func (p *Portal) openInputChannel(c *controller, dc *webrtc.DataChannel, in *cha
 				ev := &portalv1.InputEvent{}
 				if proto.Unmarshal(b, ev) == nil {
 					gen := c.relGen.Load()
-					p.injectFrom(c, func(in desktop.Input, display string) {
+					p.injectFrom(c, p.enqueueInputWait, func(in desktop.Input, display string) {
 						if !closed.Load() {
 							inject(in, display, &c.rel, gen, ev)
 						}
@@ -251,7 +262,7 @@ func (p *Portal) pointerHandler(c *controller) func([]byte) {
 			return
 		}
 		last = m.GetSeq()
-		p.injectFrom(c, func(in desktop.Input, display string) {
+		p.injectFrom(c, p.enqueueInput, func(in desktop.Input, display string) {
 			switch {
 			case m.GetRel() != nil:
 				if c.rel.use(gen) {

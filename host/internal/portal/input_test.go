@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"slices"
@@ -357,4 +358,33 @@ func TestRelMotionGenerations(t *testing.T) {
 	if r.use(1) {
 		t.Fatal("旧通道的相对位移应丢弃")
 	}
+}
+
+// input 通道的输入在队列满时等待而不是丢弃：丢了松键或 ReleaseAll 就会卡键。
+func TestReliableInputWaitsWhenQueueFull(t *testing.T) {
+	f := &fakeInput{}
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &Portal{cfg: Config{Input: f}, ctx: ctx}
+	p.input.queue = make(chan func(desktop.Input), 1)
+	c := &controller{id: "a"}
+	p.input.target.Store(&inputTarget{c: c, display: "1"})
+	const n = 600
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range n {
+			p.injectFrom(c, p.enqueueInputWait, func(in desktop.Input, _ string) { in.Key("KeyA", false, false) })
+		}
+	}()
+	for range n {
+		(<-p.input.queue)(f)
+	}
+	<-done
+	if got := len(f.ops); got != n {
+		t.Fatalf("注入了 %d 次，期望 %d", got, n)
+	}
+	// Portal 关闭后不会一直卡在满的队列上。
+	p.input.queue <- func(desktop.Input) {}
+	cancel()
+	p.enqueueInputWait(func(desktop.Input) {})
 }
