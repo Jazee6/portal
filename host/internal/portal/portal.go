@@ -61,6 +61,7 @@ type Config struct {
 	// 以下可选，零值取默认。
 	ApprovalTimeout time.Duration // 60 秒
 	JoinTimeout     time.Duration // 等待 Join 之后第一个有效 Hello 的时间，30 秒
+	HelloTimeout    time.Duration // 连上 Beacon 后等待第一个有效 Hello 或 JoinRequest 的时间，30 秒
 	ICEWait         time.Duration // 等待 Beacon 下发 ICE 服务器的时间，5 秒
 	DriverGrace     time.Duration // Driver 断开后保留输入权的时间，10 秒
 	ResumeGrace     time.Duration // 断开后 resumeToken 仍可续连的时间，75 秒（协议的 60 秒加上 Beacon 发现断开的余量）
@@ -129,6 +130,9 @@ func New(cfg Config) *Portal {
 	}
 	if cfg.JoinTimeout == 0 {
 		cfg.JoinTimeout = 30 * time.Second
+	}
+	if cfg.HelloTimeout == 0 {
+		cfg.HelloTimeout = 30 * time.Second
 	}
 	if cfg.ICEWait == 0 {
 		cfg.ICEWait = 5 * time.Second
@@ -463,6 +467,15 @@ func (p *Portal) onJoined(j *portalv1.ControllerJoined) {
 	}
 	p.controllers[c.id] = c
 	p.order = append(p.order, c.id)
+	// 一直不发有效 Hello 的连接会占着 Beacon 的未接纳名额，到时踢掉。输对 Join Code 的由 JoinTimeout 处理。
+	p.after(p.cfg.HelloTimeout, func() {
+		if _, joining := p.join.awaiting[c.id]; joining || p.controllers[c.id] != c || c.phase != phaseHello || c.session != nil {
+			return
+		}
+		p.send(&portalv1.HostFrame{Frame: &portalv1.HostFrame_Kick{Kick: &portalv1.Kick{ControllerId: c.id}}})
+		p.remove(c.id)
+		p.publish(nil)
+	})
 }
 
 // onLeft 处理 Controller 与 Beacon 的连接断开。已建立 P2P 连接的 Controller 不受影响，
