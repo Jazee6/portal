@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"os/user"
 	"syscall"
+	"time"
 
 	"golang.org/x/term"
 
@@ -230,10 +231,12 @@ func run() int {
 	primeFirewall()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// 收到第一次信号后恢复默认处理：收尾卡住时再按一次 Ctrl+C 就能强制退出。
+	context.AfterFunc(ctx, stop)
 
 	client, err := beacon.New(o.beacon)
 	if err != nil {
-		return fail(err)
+		return fail(errors.New(i18n.T("err.beaconURL", "URL", o.beacon)))
 	}
 	created, err := client.CreatePortal(ctx)
 	if err != nil {
@@ -272,7 +275,7 @@ func run() int {
 	go func() { done <- p.Run(runCtx) }()
 
 	if tty {
-		if err := tui.Run(runCtx, p, tui.Options{User: currentUser(), Disabled: disabled, AudioOff: audioOff}); err != nil {
+		if err := tui.Run(runCtx, p, tui.Options{User: currentUser(), Disabled: disabled, AudioOff: audioOff, Insecure: client.Insecure()}); err != nil {
 			cancel()
 			if runErr := <-done; !errors.Is(runErr, portal.ErrClosedByHost) {
 				err = errors.Join(err, runErr)
@@ -280,6 +283,7 @@ func run() int {
 			return fail(err)
 		}
 		cancel()
+		stop()
 	} else {
 		for _, d := range disabled {
 			fmt.Println(d)
@@ -290,7 +294,21 @@ func run() int {
 		case input != nil && !input.Ready():
 			fmt.Println(i18n.T("warn.inputPermission"))
 		}
-		go tui.RunLog(os.Stdout, p.Updates())
+		if client.Insecure() {
+			fmt.Println("! " + i18n.T("warn.insecureBeacon"))
+		}
+		logged := make(chan struct{})
+		go func() {
+			defer close(logged)
+			tui.RunLog(os.Stdout, p.Updates(), currentUser())
+		}()
+		err := <-done
+		// 最后几行日志写完再退出；输出端堵住时不一直等。
+		select {
+		case <-logged:
+		case <-time.After(2 * time.Second):
+		}
+		return exitMessage(err)
 	}
 	return exitMessage(<-done)
 }

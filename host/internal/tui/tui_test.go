@@ -133,3 +133,53 @@ func TestViewFitsTerminal(t *testing.T) {
 		}
 	}
 }
+
+// 选中的 Controller 离开后不自动选中别人：紧接着的 k 不能踢错人。g 交给申请者。
+func TestSelectionAndGrant(t *testing.T) {
+	m := &model{}
+	set := func(cs ...portal.ControllerView) {
+		first := len(m.view.Controllers) == 0
+		m.view.Controllers = cs
+		m.fixSelection(first)
+	}
+	a, b, c := portal.ControllerView{ID: "a"}, portal.ControllerView{ID: "b"}, portal.ControllerView{ID: "c"}
+	set(a)
+	if m.selected != "a" {
+		t.Fatalf("第一个进入的应选中：%q", m.selected)
+	}
+	set(a, b, c)
+	set(b, c)
+	if m.selected != "" {
+		t.Fatalf("选中者离开后选中了 %q", m.selected)
+	}
+	m.moveSelection(-1)
+	if m.selected != "c" {
+		t.Fatalf("按上选中 %q", m.selected)
+	}
+	b.DriverRequested = true
+	set(b, c)
+	if got := m.grantTarget(); got != "b" {
+		t.Fatalf("应交给申请者，得到 %q", got)
+	}
+}
+
+// 没有 TTY 时同样要给出 Access Level 与 Full 的提示（ADR-0007）。
+func TestRunLogWarnsFullAccess(t *testing.T) {
+	i18n.Set("en")
+	run := func(v portal.View) string {
+		ch := make(chan portal.Update, 1)
+		ch <- portal.Update{View: v}
+		close(ch)
+		var out bytes.Buffer
+		RunLog(&out, ch, "alice")
+		return out.String()
+	}
+	v := portal.View{Link: "https://example.test/#k", Access: portalv1.AccessLevel_ACCESS_LEVEL_FULL}
+	if out := run(v); !strings.Contains(out, i18n.T("warn.full", "User", "alice")) || !strings.Contains(out, "Full") {
+		t.Fatalf("缺少提示：\n%s", out)
+	}
+	v.Access = portalv1.AccessLevel_ACCESS_LEVEL_VIEW
+	if out := run(v); strings.Contains(out, "alice") || !strings.Contains(out, "View") {
+		t.Fatalf("View 等级：\n%s", out)
+	}
+}

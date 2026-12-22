@@ -167,3 +167,20 @@ func noticeText(n *portal.Notice, v portal.View) string {
 	}
 	return ""
 }
+
+// accessModes 是 Access Level 一栏：等级与进入方式。
+func accessModes(v portal.View) string {
+	modes := []string{accessName(v.Access)}
+	if v.Approve {
+		modes = append(modes, i18n.T("mode.approve"))
+	}
+	if v.OneTime {
+		modes = append(modes, i18n.T("mode.oneTime"))
+	}
+	return strings.Join(modes, " · ")
+}
+
+// openToAll 报告持有链接的人是否不经确认就拥有当前用户的全部权限（ADR-0007 要求提示）。
+func openToAll(v portal.View) bool {
+	return v.Access == portalv1.AccessLevel_ACCESS_LEVEL_FULL && !v.Approve
+}

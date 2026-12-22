@@ -248,3 +248,20 @@ func TestFlakyConnectionGivesUp(t *testing.T) {
 		}
 	}
 }
+
+// 带用户名密码、query 或 fragment 的地址会进分享链接，一律拒绝；远端明文 http 要能识别出来。
+func TestNewURL(t *testing.T) {
+	for _, u := range []string{"https://a:b@example.com", "https://example.com/?x=1", "https://example.com/#k", "https://example.com/?", "ftp://example.com", "example.com"} {
+		if _, err := New(u); !errors.Is(err, ErrInvalidURL) {
+			t.Errorf("New(%q) = %v", u, err)
+		}
+	}
+	for u, want := range map[string]bool{
+		"https://example.com": false, "http://example.com": true, "http://192.168.1.2:8787": true,
+		"http://localhost:8787": false, "http://127.0.0.1:8787": false, "http://[::1]:8787": false,
+	} {
+		if c, err := New(u); err != nil || c.Insecure() != want {
+			t.Errorf("%q：Insecure = %v, %v", u, c.Insecure(), err)
+		}
+	}
+}

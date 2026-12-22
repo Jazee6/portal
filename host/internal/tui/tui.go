@@ -49,6 +49,8 @@ type Options struct {
 	Disabled []string
 	// AudioOff 是 System Audio 被禁用的原因（--no-audio、本机不支持）；为空时按 View.Audio 显示。
 	AudioOff string
+	// Insecure 表示以明文 http 访问远端的 Beacon。
+	Insecure bool
 }
 
 type model struct {
@@ -98,6 +100,7 @@ func (m *model) Init() tea.Cmd { return tick() }
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case updateMsg:
+		first := len(m.view.Controllers) == 0
 		m.view, m.ready = msg.View, true
 		m.updateQR()
 		if id := m.firstApproval(); id != m.approvalID {
@@ -109,7 +112,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.notice, m.noticeAt = s, time.Now()
 			}
 		}
-		m.fixSelection()
+		m.fixSelection(first)
 	case doneMsg:
 		return m, tea.Quit
 	case tickMsg:
@@ -123,21 +126,42 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *model) fixSelection() {
-	ids := make([]string, len(m.view.Controllers))
-	for i, c := range m.view.Controllers {
-		ids[i] = c.ID
+// fixSelection 在列表变化后更新选中项。只在列表原来为空（first）时自动选中：选中的人离开后不跳到别人身上，
+// 否则紧接着按下的 k 会踢错人；用方向键重新选。
+func (m *model) fixSelection(first bool) {
+	cs := m.view.Controllers
+	if slices.ContainsFunc(cs, func(c portal.ControllerView) bool { return c.ID == m.selected }) {
+		return
 	}
-	if !slices.Contains(ids, m.selected) {
-		m.selected = ""
-		if len(ids) > 0 {
-			m.selected = ids[len(ids)-1]
+	m.selected = ""
+	if first && len(cs) > 0 {
+		m.selected = cs[len(cs)-1].ID
+	}
+}
+
+// grantTarget 返回 g 要交给谁：选中的人在申请就给他，否则给最先申请的人；没有人申请时给选中的人。
+func (m *model) grantTarget() string {
+	target := m.selected
+	for i := len(m.view.Controllers) - 1; i >= 0; i-- {
+		if c := m.view.Controllers[i]; c.DriverRequested {
+			if c.ID == m.selected {
+				return c.ID
+			}
+			target = c.ID
 		}
 	}
+	return target
 }
 
 func (m *model) moveSelection(delta int) {
 	cs := m.view.Controllers
+	if m.selected == "" && len(cs) > 0 {
+		m.selected = cs[0].ID
+		if delta < 0 {
+			m.selected = cs[len(cs)-1].ID
+		}
+		return
+	}
 	for i, c := range cs {
 		if c.ID == m.selected {
 			m.selected = cs[min(max(i+delta, 0), len(cs)-1)].ID
@@ -195,8 +219,8 @@ func (m *model) onKey(k tea.KeyPressMsg) tea.Cmd {
 			m.p.ToggleDriverLock()
 		}
 	case "g":
-		if m.selected != "" && m.desktop() {
-			m.p.GrantDriver(m.selected)
+		if id := m.grantTarget(); id != "" && m.desktop() {
+			m.p.GrantDriver(id)
 		}
 	case "j":
 		m.p.ResumeJoinCode()
@@ -271,16 +295,12 @@ func (m *model) View() tea.View {
 		caps += dim.Render("  (" + strings.Join(m.opts.Disabled, "; ") + ")")
 	}
 	line(label(i18n.T("label.capabilities")) + caps)
-	modes := []string{accessName(v.Access)}
-	if v.Approve {
-		modes = append(modes, i18n.T("mode.approve"))
-	}
-	if v.OneTime {
-		modes = append(modes, i18n.T("mode.oneTime"))
-	}
-	line(label(i18n.T("label.access")) + strings.Join(modes, " · "))
-	if v.Access == portalv1.AccessLevel_ACCESS_LEVEL_FULL && !v.Approve {
+	line(label(i18n.T("label.access")) + accessModes(v))
+	if openToAll(v) {
 		line(warn.Render("! " + i18n.T("warn.full", "User", m.opts.User)))
+	}
+	if m.opts.Insecure {
+		line(warn.Render("! " + i18n.T("warn.insecureBeacon")))
 	}
 	if m.desktop() {
 		switch v.Input {

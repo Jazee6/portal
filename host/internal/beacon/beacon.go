@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -35,13 +36,24 @@ type Client struct {
 	http *http.Client
 }
 
-// New 解析 Beacon 地址（http 或 https）。
+// ErrInvalidURL 表示 Beacon 地址不是单纯的 http(s) 地址。
+var ErrInvalidURL = errors.New("beacon: invalid URL")
+
+// New 解析 Beacon 地址（http 或 https，不能带用户名密码、query 或 fragment）。
 func New(base string) (*Client, error) {
 	u, err := url.Parse(strings.TrimRight(base, "/"))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("beacon: 无效的地址 %q", base)
+	// 用户名密码、query 与 fragment 会原样带进分享链接，不接受。
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || strings.ContainsAny(base, "?#") {
+		return nil, ErrInvalidURL
 	}
 	return &Client{base: u, http: &http.Client{Timeout: 15 * time.Second}}, nil
+}
+
+// Insecure 报告是否以明文 http 访问远端的 Beacon：网页会被中间人改掉，也就保护不了 portalKey。
+func (c *Client) Insecure() bool {
+	h := c.base.Hostname()
+	ip := net.ParseIP(h)
+	return c.base.Scheme == "http" && h != "localhost" && !strings.HasSuffix(h, ".localhost") && (ip == nil || !ip.IsLoopback())
 }
 
 // Base 返回 Beacon 地址，不带结尾的斜杠。
@@ -77,7 +89,7 @@ func (c *Client) CreatePortal(ctx context.Context) (*portalv1.CreatePortalRespon
 		return nil, err
 	}
 	if out.GetPortalId() == "" || out.GetHostToken() == "" {
-		return nil, errors.New("beacon: 响应缺少 portalId 或 hostToken")
+		return nil, errors.New("beacon: response is missing portalId or hostToken")
 	}
 	return out, nil
 }
@@ -232,7 +244,7 @@ func (s *Session) run(ctx context.Context) {
 		if lostAt.IsZero() {
 			lostAt = time.Now()
 		} else if time.Since(lostAt) > s.opts.GiveUpAfter {
-			s.emit(ctx, Closed{Err: fmt.Errorf("beacon: 重连失败：%w", err)})
+			s.emit(ctx, Closed{Err: fmt.Errorf("beacon: reconnect failed: %w", err)})
 			return
 		}
 		select {
