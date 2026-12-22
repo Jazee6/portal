@@ -860,3 +860,44 @@ func TestAllocateNameplateRetries(t *testing.T) {
 		t.Fatalf("申请了 %d 次，期望 3", n)
 	}
 }
+
+// 复制标签页后用同一个 resumeToken 续连：旧连接经信令和 control 都得知自己被取代，令牌仍然有效。
+func TestResumeSupersedesOldConnection(t *testing.T) {
+	h := start(t, nil)
+	link := h.link()
+	a := h.hub.connect()
+	adm := a.enter(link, "Alice")
+	a.connectRTC()
+	h.wait("Alice 已连通", func(v View) bool { return len(v.Controllers) == 1 && v.Controllers[0].Connected })
+
+	b := h.hub.connect()
+	if r := b.hello(linkKey(t, link), "Alice", adm.GetResumeToken()); r.GetAck() == nil {
+		t.Fatalf("续连：%v", r)
+	}
+	if !b.admitted().GetResumed() {
+		t.Fatal("应为续连")
+	}
+	if m := a.signal(); m.GetSuperseded() == nil {
+		t.Fatalf("期望 Superseded，收到 %v", m)
+	}
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case m := <-a.control:
+			if m.GetEvent().GetSuperseded() == nil {
+				continue
+			}
+		case <-timeout:
+			t.Fatal("control 上没有收到 Superseded")
+		}
+		break
+	}
+	// 旧标签页选择“在这里继续”：令牌没有作废。
+	c := h.hub.connect()
+	if r := c.hello(linkKey(t, link), "Alice", adm.GetResumeToken()); r.GetAck() == nil {
+		t.Fatalf("再次续连：%v", r)
+	}
+	if !c.admitted().GetResumed() {
+		t.Fatal("应为续连")
+	}
+}

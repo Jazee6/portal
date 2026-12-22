@@ -59,6 +59,8 @@ message ControlEvent {
     QualityChanged quality_changed = 7;
     CursorShape cursor_shape = 8;
     StreamSettingsChanged stream_settings_changed = 9;
+    // 与 SignalMessage.superseded 相同，供信令已断开、只剩 P2P 的连接。推送后 Host 关闭连接。
+    Superseded superseded = 10;
   }
 }
 

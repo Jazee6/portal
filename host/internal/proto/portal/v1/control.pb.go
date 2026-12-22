@@ -944,6 +944,7 @@ type ControlEvent struct {
 	//	*ControlEvent_QualityChanged
 	//	*ControlEvent_CursorShape
 	//	*ControlEvent_StreamSettingsChanged
+	//	*ControlEvent_Superseded
 	Event         isControlEvent_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1067,6 +1068,15 @@ func (x *ControlEvent) GetStreamSettingsChanged() *StreamSettingsChanged {
 	return nil
 }
 
+func (x *ControlEvent) GetSuperseded() *Superseded {
+	if x != nil {
+		if x, ok := x.Event.(*ControlEvent_Superseded); ok {
+			return x.Superseded
+		}
+	}
+	return nil
+}
+
 type isControlEvent_Event interface {
 	isControlEvent_Event()
 }
@@ -1107,6 +1117,11 @@ type ControlEvent_StreamSettingsChanged struct {
 	StreamSettingsChanged *StreamSettingsChanged `protobuf:"bytes,9,opt,name=stream_settings_changed,json=streamSettingsChanged,proto3,oneof"`
 }
 
+type ControlEvent_Superseded struct {
+	// 与 SignalMessage.superseded 相同，供信令已断开、只剩 P2P 的连接。推送后 Host 关闭连接。
+	Superseded *Superseded `protobuf:"bytes,10,opt,name=superseded,proto3,oneof"`
+}
+
 func (*ControlEvent_AccessLevelChanged) isControlEvent_Event() {}
 
 func (*ControlEvent_ShellSessionsChanged) isControlEvent_Event() {}
@@ -1124,6 +1139,8 @@ func (*ControlEvent_QualityChanged) isControlEvent_Event() {}
 func (*ControlEvent_CursorShape) isControlEvent_Event() {}
 
 func (*ControlEvent_StreamSettingsChanged) isControlEvent_Event() {}
+
+func (*ControlEvent_Superseded) isControlEvent_Event() {}
 
 type AccessLevelChanged struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -2773,7 +2790,7 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"\rshell_session\x18\x05 \x01(\v2\x17.portal.v1.ShellSessionH\x00R\fshellSession\x124\n" +
 	"\bdisplays\x18\x06 \x01(\v2\x16.portal.v1.DisplayListH\x00R\bdisplays\x12;\n" +
 	"\fvideo_timing\x18\a \x01(\v2\x16.portal.v1.VideoTimingH\x00R\vvideoTimingB\b\n" +
-	"\x06result\"\xc2\x05\n" +
+	"\x06result\"\xfb\x05\n" +
 	"\fControlEvent\x12Q\n" +
 	"\x14access_level_changed\x18\x01 \x01(\v2\x1d.portal.v1.AccessLevelChangedH\x00R\x12accessLevelChanged\x12S\n" +
 	"\x16shell_sessions_changed\x18\x02 \x01(\v2\x1b.portal.v1.ShellSessionListH\x00R\x14shellSessionsChanged\x12Q\n" +
@@ -2783,7 +2800,11 @@ const file_portal_v1_control_proto_rawDesc = "" +
 	"\x10driver_requested\x18\x06 \x01(\v2\x1a.portal.v1.DriverRequestedH\x00R\x0fdriverRequested\x12D\n" +
 	"\x0fquality_changed\x18\a \x01(\v2\x19.portal.v1.QualityChangedH\x00R\x0equalityChanged\x12;\n" +
 	"\fcursor_shape\x18\b \x01(\v2\x16.portal.v1.CursorShapeH\x00R\vcursorShape\x12Z\n" +
-	"\x17stream_settings_changed\x18\t \x01(\v2 .portal.v1.StreamSettingsChangedH\x00R\x15streamSettingsChangedB\a\n" +
+	"\x17stream_settings_changed\x18\t \x01(\v2 .portal.v1.StreamSettingsChangedH\x00R\x15streamSettingsChanged\x127\n" +
+	"\n" +
+	"superseded\x18\n" +
+	" \x01(\v2\x15.portal.v1.SupersededH\x00R\n" +
+	"supersededB\a\n" +
 	"\x05event\"O\n" +
 	"\x12AccessLevelChanged\x129\n" +
 	"\faccess_level\x18\x01 \x01(\x0e2\x16.portal.v1.AccessLevelR\vaccessLevel\"\xa5\x01\n" +
@@ -2987,7 +3008,8 @@ var file_portal_v1_control_proto_goTypes = []any{
 	(*DurationStats)(nil),         // 38: portal.v1.DurationStats
 	(*Error)(nil),                 // 39: portal.v1.Error
 	(*Ack)(nil),                   // 40: portal.v1.Ack
-	(AccessLevel)(0),              // 41: portal.v1.AccessLevel
+	(*Superseded)(nil),            // 41: portal.v1.Superseded
+	(AccessLevel)(0),              // 42: portal.v1.AccessLevel
 }
 var file_portal_v1_control_proto_depIdxs = []int32{
 	14, // 0: portal.v1.ControlRequest.list_shell_sessions:type_name -> portal.v1.ListShellSessions
@@ -3021,28 +3043,29 @@ var file_portal_v1_control_proto_depIdxs = []int32{
 	28, // 28: portal.v1.ControlEvent.quality_changed:type_name -> portal.v1.QualityChanged
 	34, // 29: portal.v1.ControlEvent.cursor_shape:type_name -> portal.v1.CursorShape
 	31, // 30: portal.v1.ControlEvent.stream_settings_changed:type_name -> portal.v1.StreamSettingsChanged
-	41, // 31: portal.v1.AccessLevelChanged.access_level:type_name -> portal.v1.AccessLevel
-	12, // 32: portal.v1.ShellSessionList.sessions:type_name -> portal.v1.ShellSession
-	19, // 33: portal.v1.DisplayList.displays:type_name -> portal.v1.Display
-	0,  // 34: portal.v1.SetQuality.quality:type_name -> portal.v1.Quality
-	0,  // 35: portal.v1.QualityChanged.quality:type_name -> portal.v1.Quality
-	1,  // 36: portal.v1.StreamSettings.frame_rate_cap:type_name -> portal.v1.FrameRateCap
-	2,  // 37: portal.v1.StreamSettings.encode_buffer:type_name -> portal.v1.EncodeBuffer
-	3,  // 38: portal.v1.StreamSettings.bit_rate_cap:type_name -> portal.v1.BitRateCap
-	4,  // 39: portal.v1.StreamSettings.degradation:type_name -> portal.v1.Degradation
-	5,  // 40: portal.v1.StreamSettings.audio_bit_rate:type_name -> portal.v1.AudioBitRate
-	29, // 41: portal.v1.SetStreamSettings.settings:type_name -> portal.v1.StreamSettings
-	29, // 42: portal.v1.StreamSettingsChanged.settings:type_name -> portal.v1.StreamSettings
-	6,  // 43: portal.v1.SetVideoCodecs.codecs:type_name -> portal.v1.VideoCodec
-	6,  // 44: portal.v1.SetVideoCodecs.preferred:type_name -> portal.v1.VideoCodec
-	38, // 45: portal.v1.VideoTiming.queue:type_name -> portal.v1.DurationStats
-	38, // 46: portal.v1.VideoTiming.encode:type_name -> portal.v1.DurationStats
-	38, // 47: portal.v1.VideoTiming.send:type_name -> portal.v1.DurationStats
-	48, // [48:48] is the sub-list for method output_type
-	48, // [48:48] is the sub-list for method input_type
-	48, // [48:48] is the sub-list for extension type_name
-	48, // [48:48] is the sub-list for extension extendee
-	0,  // [0:48] is the sub-list for field type_name
+	41, // 31: portal.v1.ControlEvent.superseded:type_name -> portal.v1.Superseded
+	42, // 32: portal.v1.AccessLevelChanged.access_level:type_name -> portal.v1.AccessLevel
+	12, // 33: portal.v1.ShellSessionList.sessions:type_name -> portal.v1.ShellSession
+	19, // 34: portal.v1.DisplayList.displays:type_name -> portal.v1.Display
+	0,  // 35: portal.v1.SetQuality.quality:type_name -> portal.v1.Quality
+	0,  // 36: portal.v1.QualityChanged.quality:type_name -> portal.v1.Quality
+	1,  // 37: portal.v1.StreamSettings.frame_rate_cap:type_name -> portal.v1.FrameRateCap
+	2,  // 38: portal.v1.StreamSettings.encode_buffer:type_name -> portal.v1.EncodeBuffer
+	3,  // 39: portal.v1.StreamSettings.bit_rate_cap:type_name -> portal.v1.BitRateCap
+	4,  // 40: portal.v1.StreamSettings.degradation:type_name -> portal.v1.Degradation
+	5,  // 41: portal.v1.StreamSettings.audio_bit_rate:type_name -> portal.v1.AudioBitRate
+	29, // 42: portal.v1.SetStreamSettings.settings:type_name -> portal.v1.StreamSettings
+	29, // 43: portal.v1.StreamSettingsChanged.settings:type_name -> portal.v1.StreamSettings
+	6,  // 44: portal.v1.SetVideoCodecs.codecs:type_name -> portal.v1.VideoCodec
+	6,  // 45: portal.v1.SetVideoCodecs.preferred:type_name -> portal.v1.VideoCodec
+	38, // 46: portal.v1.VideoTiming.queue:type_name -> portal.v1.DurationStats
+	38, // 47: portal.v1.VideoTiming.encode:type_name -> portal.v1.DurationStats
+	38, // 48: portal.v1.VideoTiming.send:type_name -> portal.v1.DurationStats
+	49, // [49:49] is the sub-list for method output_type
+	49, // [49:49] is the sub-list for method input_type
+	49, // [49:49] is the sub-list for extension type_name
+	49, // [49:49] is the sub-list for extension extendee
+	0,  // [0:49] is the sub-list for field type_name
 }
 
 func init() { file_portal_v1_control_proto_init() }
@@ -3089,6 +3112,7 @@ func file_portal_v1_control_proto_init() {
 		(*ControlEvent_QualityChanged)(nil),
 		(*ControlEvent_CursorShape)(nil),
 		(*ControlEvent_StreamSettingsChanged)(nil),
+		(*ControlEvent_Superseded)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

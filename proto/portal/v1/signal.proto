@@ -66,6 +66,9 @@ message SignalMessage {
     SessionDescription description = 5;
     // 双向。只在 Admitted 之后交换。
     IceCandidate ice_candidate = 6;
+    // Host → Controller：同一个 resumeToken 有了新的连接（如复制了标签页），这条连接已被取代。
+    // Controller 停止自动续连，但保留 resumeToken（用户可以选择在这里继续）。
+    Superseded superseded = 7;
   }
 }
 

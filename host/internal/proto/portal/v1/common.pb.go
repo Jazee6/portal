@@ -455,6 +455,43 @@ func (x *IceServer) GetCredential() string {
 	return ""
 }
 
+// 同一个 resumeToken 有了新的连接，收到它的连接已被取代（见 SignalMessage 与 ControlEvent）。
+type Superseded struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Superseded) Reset() {
+	*x = Superseded{}
+	mi := &file_portal_v1_common_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Superseded) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Superseded) ProtoMessage() {}
+
+func (x *Superseded) ProtoReflect() protoreflect.Message {
+	mi := &file_portal_v1_common_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Superseded.ProtoReflect.Descriptor instead.
+func (*Superseded) Descriptor() ([]byte, []int) {
+	return file_portal_v1_common_proto_rawDescGZIP(), []int{4}
+}
+
 var File_portal_v1_common_proto protoreflect.FileDescriptor
 
 const file_portal_v1_common_proto_rawDesc = "" +
@@ -472,7 +509,9 @@ const file_portal_v1_common_proto_rawDesc = "" +
 	"\busername\x18\x02 \x01(\tR\busername\x12\x1e\n" +
 	"\n" +
 	"credential\x18\x03 \x01(\tR\n" +
-	"credential*l\n" +
+	"credential\"\f\n" +
+	"\n" +
+	"Superseded*l\n" +
 	"\n" +
 	"Capability\x12\x1a\n" +
 	"\x16CAPABILITY_UNSPECIFIED\x10\x00\x12\x16\n" +
@@ -525,7 +564,7 @@ func file_portal_v1_common_proto_rawDescGZIP() []byte {
 }
 
 var file_portal_v1_common_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_portal_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_portal_v1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_portal_v1_common_proto_goTypes = []any{
 	(Capability)(0),         // 0: portal.v1.Capability
 	(AccessLevel)(0),        // 1: portal.v1.AccessLevel
@@ -534,6 +573,7 @@ var file_portal_v1_common_proto_goTypes = []any{
 	(*Error)(nil),           // 4: portal.v1.Error
 	(*Ack)(nil),             // 5: portal.v1.Ack
 	(*IceServer)(nil),       // 6: portal.v1.IceServer
+	(*Superseded)(nil),      // 7: portal.v1.Superseded
 }
 var file_portal_v1_common_proto_depIdxs = []int32{
 	2, // 0: portal.v1.Error.code:type_name -> portal.v1.ErrorCode
@@ -555,7 +595,7 @@ func file_portal_v1_common_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_portal_v1_common_proto_rawDesc), len(file_portal_v1_common_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   4,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

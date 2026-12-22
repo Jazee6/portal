@@ -80,3 +80,6 @@ message IceServer {
   string username = 2;
   string credential = 3;
 }
+
+// 同一个 resumeToken 有了新的连接，收到它的连接已被取代（见 SignalMessage 与 ControlEvent）。
+message Superseded {}

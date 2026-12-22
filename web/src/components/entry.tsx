@@ -92,6 +92,7 @@ const texts: Record<
   linkInvalid: [m.closed_linkInvalid, m.closed_linkInvalid_description],
   linkRotated: [m.closed_linkRotated, m.closed_linkRotated_description],
   resumeInvalid: [m.closed_resumeInvalid, m.closed_resumeInvalid_description],
+  superseded: [m.closed_superseded, m.closed_superseded_description],
   hostOutdated: [m.closed_hostOutdated, m.closed_hostOutdated_description],
   webOutdated: [m.closed_webOutdated, m.closed_webOutdated_description],
   approvalDenied: [
@@ -133,6 +134,9 @@ const icons: Partial<Record<CloseReason, ReactNode>> = {
 
 // 可以原地重试的原因（凭本标签页保存的 portalKey 重新进入）。
 const retryable = new Set<CloseReason>([
+  // Host 不回复 Hello，多半是链接有误，也可能是 Host 一时没响应。
+  "linkInvalid",
+  "superseded",
   "network",
   "connectionLost",
   "portalBusy",
@@ -159,7 +163,11 @@ export function Closed({
   } else if (onRetry && retryable.has(reason)) {
     action = (
       <Button onClick={onRetry}>
-        {reason === "resumeInvalid" ? m.enter_again() : m.retry()}
+        {reason === "resumeInvalid"
+          ? m.enter_again()
+          : reason === "superseded"
+            ? m.continue_here()
+            : m.retry()}
       </Button>
     );
   }

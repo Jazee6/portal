@@ -518,7 +518,12 @@ func (p *Portal) remove(id string) *controller {
 		c.upgrade = nil
 	}
 	if c.peer != nil {
-		c.peer.Close()
+		if c.superseded {
+			// 等 Superseded 经 control 送达再关。
+			time.AfterFunc(supersededLinger, c.peer.Close)
+		} else {
+			c.peer.Close()
+		}
 	}
 	p.shells.DetachController(id)
 	p.files.DetachController(id)
@@ -595,6 +600,27 @@ func (p *Portal) kick(id string) {
 	p.join.onControllerGone(p, id)
 	p.remove(id)
 	p.publish(&Notice{Kind: NoticeKicked, Controller: c.view()})
+}
+
+// supersededLinger 是通知旧连接已被取代之后，保留它的 P2P 连接的时间。
+const supersededLinger = time.Second
+
+// supersede 移除被同一 resumeToken 的新连接取代的旧连接。复制标签页会连同 resumeToken 一起复制：
+// 不告知的话旧标签页会当成断线去续连，两个标签页互相踢，还会耗尽加入限额。
+func (p *Portal) supersede(id string) {
+	c, ok := p.controllers[id]
+	if !ok {
+		return
+	}
+	if c.session != nil {
+		p.sendSignal(c, &portalv1.SignalMessage{Message: &portalv1.SignalMessage_Superseded{Superseded: &portalv1.Superseded{}}})
+	}
+	// 信令可能早已断开，只剩 P2P。
+	if c.peer != nil && c.state == rtc.Connected {
+		c.superseded = c.peer.SendControl(controlEvent(&portalv1.ControlEvent{Event: &portalv1.ControlEvent_Superseded{Superseded: &portalv1.Superseded{}}})) == nil
+	}
+	p.send(&portalv1.HostFrame{Frame: &portalv1.HostFrame_Kick{Kick: &portalv1.Kick{ControllerId: id}}})
+	p.remove(id)
 }
 
 func (p *Portal) toggleAccess(id string) {

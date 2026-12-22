@@ -377,6 +377,72 @@ describe("链接进入", () => {
     expect(hello).toBeNull();
   });
 
+  test("第一个 Hello 丢了：换一条连接再试一次", async () => {
+    storeLink(host.portalKey);
+    const send = FakeSocket.prototype.send;
+    FakeSocket.prototype.send = function (data: Uint8Array) {
+      if (this !== sockets[0]) send.call(this, data);
+    };
+    try {
+      const c = newClient();
+      c.enter("Alice");
+      await until(c, (st) => st.phase === "admitted");
+      expect(sockets.length).toBe(2);
+      expect(sockets[0]!.closed).toBe(true);
+    } finally {
+      FakeSocket.prototype.send = send;
+    }
+  });
+
+  test("HelloAck 之后没有下文：重试一次后结束，不会一直连接中", async () => {
+    storeLink(host.portalKey);
+    const signal = FakeSocket.prototype.signal;
+    FakeSocket.prototype.signal = async () => {};
+    try {
+      const c = newClient();
+      c.enter("Alice");
+      expect(await until(c, (st) => st.phase === "closed")).toMatchObject({
+        reason: "network",
+      });
+      expect(sockets.length).toBe(2);
+    } finally {
+      FakeSocket.prototype.signal = signal;
+    }
+  });
+
+  test("接纳后一直没有 IceServers：按断线续连", async () => {
+    storeLink(host.portalKey);
+    const c = newClient({ connectTimeoutMs: 100 });
+    c.enter("Alice");
+    await until(
+      c,
+      (st) => st.phase === "admitted" && st.rtc === "reconnecting",
+    );
+  });
+
+  test("被另一个标签页取代：停止续连，保留 resumeToken，可以接着用", async () => {
+    storeLink(host.portalKey);
+    const c = newClient();
+    c.enter("Alice");
+    await until(c, (st) => st.phase === "admitted");
+    await sockets[0]!.signal({ case: "superseded", value: {} });
+    sockets[0]!.deliver({
+      case: "disconnected",
+      value: { reason: DisconnectReason.KICKED },
+    });
+    expect(await until(c, (st) => st.phase === "closed")).toMatchObject({
+      reason: "superseded",
+    });
+    expect(storage.load(PORTAL_ID)?.resumeToken).toEqual(
+      new Uint8Array(32).fill(7),
+    );
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(sockets.length).toBe(1);
+    c.enter("Alice");
+    await until(c, (st) => st.phase === "admitted");
+    expect(hello?.resumeToken).toEqual(new Uint8Array(32).fill(7));
+  });
+
   test("没有 portalKey", async () => {
     const c = newClient();
     c.enter("Alice");
@@ -756,6 +822,20 @@ describe("P2P 连通超时", () => {
     );
     // 否则它会按 100 ms 的超时一直续连，打到之后测试的假 Host 上。
     c.dispose();
+  });
+
+  test("信令已断开时经 control 得知被取代：不再续连", async () => {
+    const { client, control } = await connectControl();
+    sockets[0]!.close();
+    control.host({
+      case: "event",
+      value: { event: { case: "superseded", value: {} } },
+    });
+    control.emit("close");
+    expect(client.getState()).toMatchObject({
+      phase: "closed",
+      reason: "superseded",
+    });
   });
 
   test("control 通道已打开：不会超时", async () => {

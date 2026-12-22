@@ -59,6 +59,7 @@ export type CloseReason =
   | "linkInvalid" // 链接不完整，或 Host 解不开 Hello（没有回复）
   | "linkRotated"
   | "resumeInvalid"
+  | "superseded" // 同一份续连凭据在别的标签页里用上了（复制标签页）
   | "hostOutdated"
   | "webOutdated"
   | "approvalDenied"
@@ -126,7 +127,7 @@ export interface Options {
   // Beacon 的 origin，默认为当前页面。
   base?: string;
   env?: Partial<Env>;
-  // 等待 HelloReply / JoinResponse 的时长（毫秒）。
+  // 等待 Host 下一步（HelloReply、JoinResponse、Admitted）的时长（毫秒）。Hello 没有得到回复时换连接再试一次。
   replyTimeoutMs?: number;
   // 建立 PeerConnection 后等待 control 通道打开的时长（毫秒），超时按断线续连。
   connectTimeoutMs?: number;
@@ -234,6 +235,10 @@ export class PortalClient {
   private cpace: Initiator | null = null;
   private ephemeral: Ephemeral | null = null;
   private helloSent = false;
+  // 这次进入已因没有回复换过一次连接。
+  private retried = false;
+  // Approval 最多等多久（毫秒）：Host 的时限加上等待回复的时长。
+  private approvalWaitMs = 0;
   // 本条信令连接上已收到 Admitted（teardown 时清除）：之后重放的 Admitted / ApprovalPending / Rejected 一律忽略。
   private admitted = false;
   // startJoin 的第一个 await 之前就占住，防止 HostStatus 重复到达时并发发出两份 JoinRequest。
@@ -275,7 +280,7 @@ export class PortalClient {
     this.portalId = portalId;
     this.env = { ...defaultEnv(), ...options.env };
     this.base = options.base ?? location.origin;
-    this.replyTimeoutMs = options.replyTimeoutMs ?? 20_000;
+    this.replyTimeoutMs = options.replyTimeoutMs ?? 10_000;
     this.connectTimeoutMs = options.connectTimeoutMs ?? 15_000;
   }
 
@@ -312,6 +317,7 @@ export class PortalClient {
     this.resumeTimer = undefined;
     this.resumeDeadline = 0;
     this.resumeRefused = 0;
+    this.retried = false;
     this.turnQuotaExceeded = false;
     const stored = storage.load(this.portalId);
     if (!stored) return this.close("linkInvalid");
@@ -332,6 +338,7 @@ export class PortalClient {
     this.resumeToken = null;
     this.resumeDeadline = 0;
     this.resumeRefused = 0;
+    this.retried = false;
     this.turnQuotaExceeded = false;
     // 旧链接留下的凭据已经作废：Join 失败后的“重试”不能拿它去连。
     storage.forget(this.portalId);
@@ -482,8 +489,7 @@ export class PortalClient {
       return this.startJoin(this.pendingJoin);
     if (!this.pendingJoin && !this.helloSent) return this.sendHello();
     // Host 断线又恢复时，重新计算等待回复的时限。
-    if (!this.session)
-      this.armReplyTimer(this.pendingJoin ? "joinInvalid" : "linkInvalid");
+    this.armReplyTimer();
   }
 
   private onDisconnected(reason: DisconnectReason) {
@@ -532,15 +538,32 @@ export class PortalClient {
     this.close("network");
   }
 
-  private armReplyTimer(reason: CloseReason) {
+  // 等待 Host 的下一步。从发出 JoinRequest / Hello 到开始建 PeerConnection，每一步都重新计时：
+  // Host 与 Beacon 都不确认、不重发，任何一条消息丢了都不能一直停在“连接中”。
+  private armReplyTimer() {
     clearTimeout(this.replyTimer);
     // Host 离线期间不计时（await 期间可能刚收到 HostStatus{connected: false}）。
     if (!this.hostOnline) return;
-    this.replyTimer = setTimeout(() => {
-      // 续连时没有回复：按断线处理，在续连窗口内重试，而不是判定链接无效。
-      if (this.state.phase === "admitted") this.lost("connectionLost");
-      else this.close(reason);
-    }, this.replyTimeoutMs);
+    // 已经在建 PeerConnection（由 connectTimer 计时），或已断线、等着续连。
+    if (this.pc || this.resumeTimer !== undefined) return;
+    let ms = this.replyTimeoutMs;
+    if (this.state.phase === "approval") ms = this.approvalWaitMs;
+    // 已接纳，等 IceServers。
+    else if (this.admitted) ms = this.connectTimeoutMs;
+    this.replyTimer = setTimeout(() => this.onReplyTimeout(), ms);
+  }
+
+  private onReplyTimeout() {
+    // 续连时没有回复：按断线处理，在续连窗口内重试，而不是判定链接无效。
+    if (this.state.phase === "admitted") return this.lost("connectionLost");
+    if (this.state.phase === "approval") return this.close("approvalTimeout");
+    if (this.pendingJoin) return this.close("joinInvalid");
+    // Host 解不开 Hello 时不回复，但也可能只是消息丢了：换一条连接再试一次才下结论。
+    if (!this.retried) {
+      this.retried = true;
+      return this.connect(null);
+    }
+    this.close(this.session ? "network" : "linkInvalid");
   }
 
   // ===== Join Code（CPace）=====
@@ -570,7 +593,7 @@ export class PortalClient {
         }),
       ),
     );
-    this.armReplyTimer("joinInvalid");
+    this.armReplyTimer();
   }
 
   private async onJoin(payload: Uint8Array) {
@@ -646,8 +669,7 @@ export class PortalClient {
     );
     if (this.stale(ws)) return;
     this.send(EnvelopeKind.HELLO, sealed);
-    // Host 解不开 Hello 时不回复：多半是链接不完整或已失效。
-    this.armReplyTimer("linkInvalid");
+    this.armReplyTimer();
   }
 
   private async onHelloReply(payload: Uint8Array) {
@@ -706,6 +728,7 @@ export class PortalClient {
     }
     if (this.stale(ws)) return;
     this.session = session;
+    this.armReplyTimer();
     // 临时私钥只用于这一次派生。
     this.ephemeral = null;
     this.capabilities = ack.capabilities;
@@ -756,11 +779,14 @@ export class PortalClient {
     switch (m.message.case) {
       case "approvalPending":
         if (this.admitted) return;
-        return this.set({
+        this.approvalWaitMs =
+          m.message.value.timeoutSeconds * 1000 + this.replyTimeoutMs;
+        this.set({
           phase: "approval",
           verificationCode: this.session.verificationCode,
           timeoutSeconds: m.message.value.timeoutSeconds,
         });
+        return this.armReplyTimer();
       case "admitted":
         if (this.admitted) return;
         return this.onAdmitted(m.message.value);
@@ -775,6 +801,8 @@ export class PortalClient {
         this.resumeToken = null;
         storage.update(this.portalId, { resumeToken: undefined });
         return this.close("kicked");
+      case "superseded":
+        return this.close("superseded");
       case "description":
       case "iceCandidate":
         if (!this.pc) {
@@ -787,6 +815,7 @@ export class PortalClient {
 
   private onAdmitted(a: { accessLevel: AccessLevel; resumeToken: Uint8Array }) {
     this.admitted = true;
+    this.retried = false;
     this.resumeToken = copy(a.resumeToken);
     // 重新接纳不算恢复，续连期限要等 control 通道打开才清零：P2P 一直连不上时，窗口到期后结束。
     storage.update(this.portalId, { resumeToken: this.resumeToken });
@@ -803,6 +832,7 @@ export class PortalClient {
     });
     // IceServers 可能先于 Admitted 被处理（两者经不同路径到达）。
     if (this.iceServers && !this.pc) return this.createPeer();
+    this.armReplyTimer();
   }
 
   // ===== WebRTC =====
@@ -824,6 +854,7 @@ export class PortalClient {
   }
 
   private async createPeer() {
+    clearTimeout(this.replyTimer);
     const pc = new this.env.RTCPeerConnection({
       iceServers: toRtc(this.iceServers!),
     });
@@ -918,6 +949,8 @@ export class PortalClient {
         const ev = m.message.value.event;
         if (ev.case === "accessLevelChanged") {
           this.patchAdmitted({ access: ev.value.accessLevel });
+        } else if (ev.case === "superseded") {
+          return this.close("superseded");
         } else if (ev.case === "driverChanged") {
           this.patchAdmitted({
             driver: {

@@ -57,6 +57,8 @@ type controller struct {
 	// codecs、preferred 是 Controller 上报的除 H.264 之外愿意接收的编码与偏好（SetVideoCodecs）。
 	codecs    []portalv1.VideoCodec
 	preferred portalv1.VideoCodec
+	// superseded：已通知它被同一 resumeToken 的新连接取代，移除时稍后才关 P2P（见 supersede）。
+	superseded bool
 	// auxVideo：Hello.aux_video，网页能处理第二个视频段（4:4:4 的色度辅助轨）。
 	auxVideo bool
 	// audio：Hello.audio，网页能播放 System Audio，offer 里加音频段。
@@ -179,7 +181,7 @@ func (p *Portal) onHello(c *controller, payload []byte) {
 	switch {
 	case resume != nil:
 		if old := resume.controllerID; old != "" && old != c.id {
-			p.remove(old)
+			p.supersede(old)
 		}
 		p.admit(c, resume.access, []byte(hello.GetResumeToken()))
 	case p.cfg.Approve:

@@ -403,6 +403,7 @@ type SignalMessage struct {
 	//	*SignalMessage_Kicked
 	//	*SignalMessage_Description
 	//	*SignalMessage_IceCandidate
+	//	*SignalMessage_Superseded
 	Message       isSignalMessage_Message `protobuf_oneof:"message"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -499,6 +500,15 @@ func (x *SignalMessage) GetIceCandidate() *IceCandidate {
 	return nil
 }
 
+func (x *SignalMessage) GetSuperseded() *Superseded {
+	if x != nil {
+		if x, ok := x.Message.(*SignalMessage_Superseded); ok {
+			return x.Superseded
+		}
+	}
+	return nil
+}
+
 type isSignalMessage_Message interface {
 	isSignalMessage_Message()
 }
@@ -533,6 +543,12 @@ type SignalMessage_IceCandidate struct {
 	IceCandidate *IceCandidate `protobuf:"bytes,6,opt,name=ice_candidate,json=iceCandidate,proto3,oneof"`
 }
 
+type SignalMessage_Superseded struct {
+	// Host → Controller：同一个 resumeToken 有了新的连接（如复制了标签页），这条连接已被取代。
+	// Controller 停止自动续连，但保留 resumeToken（用户可以选择在这里继续）。
+	Superseded *Superseded `protobuf:"bytes,7,opt,name=superseded,proto3,oneof"`
+}
+
 func (*SignalMessage_ApprovalPending) isSignalMessage_Message() {}
 
 func (*SignalMessage_Admitted) isSignalMessage_Message() {}
@@ -544,6 +560,8 @@ func (*SignalMessage_Kicked) isSignalMessage_Message() {}
 func (*SignalMessage_Description) isSignalMessage_Message() {}
 
 func (*SignalMessage_IceCandidate) isSignalMessage_Message() {}
+
+func (*SignalMessage_Superseded) isSignalMessage_Message() {}
 
 type ApprovalPending struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
@@ -1192,14 +1210,17 @@ const file_portal_v1_signal_proto_rawDesc = "" +
 	"\vHelloReject\x12(\n" +
 	"\x04code\x18\x01 \x01(\x0e2\x14.portal.v1.ErrorCodeR\x04code\x126\n" +
 	"\bprotocol\x18\x02 \x01(\v2\x1a.portal.v1.ProtocolVersionR\bprotocol\x12!\n" +
-	"\fhost_version\x18\x03 \x01(\tR\vhostVersion\"\xf9\x02\n" +
+	"\fhost_version\x18\x03 \x01(\tR\vhostVersion\"\xb2\x03\n" +
 	"\rSignalMessage\x12G\n" +
 	"\x10approval_pending\x18\x01 \x01(\v2\x1a.portal.v1.ApprovalPendingH\x00R\x0fapprovalPending\x121\n" +
 	"\badmitted\x18\x02 \x01(\v2\x13.portal.v1.AdmittedH\x00R\badmitted\x121\n" +
 	"\brejected\x18\x03 \x01(\v2\x13.portal.v1.RejectedH\x00R\brejected\x12+\n" +
 	"\x06kicked\x18\x04 \x01(\v2\x11.portal.v1.KickedH\x00R\x06kicked\x12A\n" +
 	"\vdescription\x18\x05 \x01(\v2\x1d.portal.v1.SessionDescriptionH\x00R\vdescription\x12>\n" +
-	"\rice_candidate\x18\x06 \x01(\v2\x17.portal.v1.IceCandidateH\x00R\ficeCandidateB\t\n" +
+	"\rice_candidate\x18\x06 \x01(\v2\x17.portal.v1.IceCandidateH\x00R\ficeCandidate\x127\n" +
+	"\n" +
+	"superseded\x18\a \x01(\v2\x15.portal.v1.SupersededH\x00R\n" +
+	"supersededB\t\n" +
 	"\amessage\":\n" +
 	"\x0fApprovalPending\x12'\n" +
 	"\x0ftimeout_seconds\x18\x01 \x01(\rR\x0etimeoutSeconds\"\x82\x01\n" +
@@ -1282,7 +1303,8 @@ var file_portal_v1_signal_proto_goTypes = []any{
 	(*ProtocolVersion)(nil),    // 17: portal.v1.ProtocolVersion
 	(Capability)(0),            // 18: portal.v1.Capability
 	(ErrorCode)(0),             // 19: portal.v1.ErrorCode
-	(AccessLevel)(0),           // 20: portal.v1.AccessLevel
+	(*Superseded)(nil),         // 20: portal.v1.Superseded
+	(AccessLevel)(0),           // 21: portal.v1.AccessLevel
 }
 var file_portal_v1_signal_proto_depIdxs = []int32{
 	17, // 0: portal.v1.Hello.protocol:type_name -> portal.v1.ProtocolVersion
@@ -1298,18 +1320,19 @@ var file_portal_v1_signal_proto_depIdxs = []int32{
 	9,  // 10: portal.v1.SignalMessage.kicked:type_name -> portal.v1.Kicked
 	10, // 11: portal.v1.SignalMessage.description:type_name -> portal.v1.SessionDescription
 	11, // 12: portal.v1.SignalMessage.ice_candidate:type_name -> portal.v1.IceCandidate
-	20, // 13: portal.v1.Admitted.access_level:type_name -> portal.v1.AccessLevel
-	19, // 14: portal.v1.Rejected.code:type_name -> portal.v1.ErrorCode
-	0,  // 15: portal.v1.SessionDescription.type:type_name -> portal.v1.SdpType
-	13, // 16: portal.v1.JoinMessage.request:type_name -> portal.v1.JoinRequest
-	14, // 17: portal.v1.JoinMessage.response:type_name -> portal.v1.JoinResponse
-	16, // 18: portal.v1.JoinMessage.failed:type_name -> portal.v1.JoinFailed
-	19, // 19: portal.v1.JoinFailed.code:type_name -> portal.v1.ErrorCode
-	20, // [20:20] is the sub-list for method output_type
-	20, // [20:20] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	20, // 13: portal.v1.SignalMessage.superseded:type_name -> portal.v1.Superseded
+	21, // 14: portal.v1.Admitted.access_level:type_name -> portal.v1.AccessLevel
+	19, // 15: portal.v1.Rejected.code:type_name -> portal.v1.ErrorCode
+	0,  // 16: portal.v1.SessionDescription.type:type_name -> portal.v1.SdpType
+	13, // 17: portal.v1.JoinMessage.request:type_name -> portal.v1.JoinRequest
+	14, // 18: portal.v1.JoinMessage.response:type_name -> portal.v1.JoinResponse
+	16, // 19: portal.v1.JoinMessage.failed:type_name -> portal.v1.JoinFailed
+	19, // 20: portal.v1.JoinFailed.code:type_name -> portal.v1.ErrorCode
+	21, // [21:21] is the sub-list for method output_type
+	21, // [21:21] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_portal_v1_signal_proto_init() }
@@ -1329,6 +1352,7 @@ func file_portal_v1_signal_proto_init() {
 		(*SignalMessage_Kicked)(nil),
 		(*SignalMessage_Description)(nil),
 		(*SignalMessage_IceCandidate)(nil),
+		(*SignalMessage_Superseded)(nil),
 	}
 	file_portal_v1_signal_proto_msgTypes[10].OneofWrappers = []any{}
 	file_portal_v1_signal_proto_msgTypes[11].OneofWrappers = []any{
