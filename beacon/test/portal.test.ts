@@ -327,3 +327,16 @@ describe("Host 断线与关闭", () => {
     );
   });
 });
+
+describe("按 IP 限制连接", () => {
+  it("猜测 portalId 的连接超过次数后被拒绝", async () => {
+    const ip = freshIp();
+    const last = async () => {
+      const c = await connectController(mf, "0000000000", ip);
+      return (await c.next("disconnected")).reason;
+    };
+    for (let i = 0; i < 60; i++)
+      expect(await last()).toBe(DisconnectReason.PORTAL_NOT_FOUND);
+    expect(await last()).toBe(DisconnectReason.RATE_LIMITED);
+  });
+});

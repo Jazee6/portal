@@ -62,26 +62,30 @@ type WebBuild = { commit: string; sha256: string };
 // 静态资源随部署固定，每个 isolate 只读一次。
 let webBuildCache: Promise<WebBuild> | undefined;
 
-/** 构建时由 scripts/web-hash.ts 写入的 /build.json；读不到（本地开发、测试）时为空。 */
-function webBuild(env: Env): Promise<WebBuild> {
-  webBuildCache ??= (async () => {
-    const empty = { commit: "", sha256: "" };
-    if (!env.ASSETS) return empty;
-    try {
-      // SPA 回落会把不存在的路径返回成 index.html，所以要核对内容。
-      const res = await env.ASSETS.fetch("https://assets.local/build.json");
-      if (!res.ok) return empty;
-      const j: unknown = await res.json();
-      const { commit, sha256 } = (j ?? {}) as Record<string, unknown>;
-      if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) {
-        return empty;
-      }
-      return { commit: typeof commit === "string" ? commit : "", sha256 };
-    } catch {
+/** 构建时由 scripts/web-hash.ts 写入的 /build.json；读不到（本地开发、测试）时为空，下次请求再读。 */
+async function webBuild(env: Env): Promise<WebBuild> {
+  const cached = (webBuildCache ??= readWebBuild(env));
+  const build = await cached;
+  if (!build.sha256 && webBuildCache === cached) webBuildCache = undefined;
+  return build;
+}
+
+async function readWebBuild(env: Env): Promise<WebBuild> {
+  const empty = { commit: "", sha256: "" };
+  if (!env.ASSETS) return empty;
+  try {
+    // SPA 回落会把不存在的路径返回成 index.html，所以要核对内容。
+    const res = await env.ASSETS.fetch("https://assets.local/build.json");
+    if (!res.ok) return empty;
+    const j: unknown = await res.json();
+    const { commit, sha256 } = (j ?? {}) as Record<string, unknown>;
+    if (typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256)) {
       return empty;
     }
-  })();
-  return webBuildCache;
+    return { commit: typeof commit === "string" ? commit : "", sha256 };
+  } catch {
+    return empty;
+  }
 }
 
 app.get("/version.json", async (c) => {
@@ -90,7 +94,10 @@ app.get("/version.json", async (c) => {
     toJson(
       VersionInfoSchema,
       create(VersionInfoSchema, {
-        webVersion: c.env.WEB_VERSION,
+        // 与网页里显示的版本取法一致（见 web/vite.config.ts）。
+        webVersion:
+          build.commit.replace(/^([0-9a-f]{12})[0-9a-f]*/, "$1") ||
+          c.env.WEB_VERSION,
         protocolMin: { major: PROTOCOL_MIN_MAJOR, minor: 0 },
         protocolMax: { major: PROTOCOL_MAJOR, minor: PROTOCOL_MINOR },
         webBuildSha256: build.sha256,
@@ -167,7 +174,7 @@ app.post("/api/join/:nameplate", async (c) => {
   );
 });
 
-app.get("/api/portals/:id/ws", (c) => {
+app.get("/api/portals/:id/ws", async (c) => {
   const role = c.req.query("role");
   if (role !== "host" && role !== "controller") {
     return apiError(
@@ -179,6 +186,12 @@ app.get("/api/portals/:id/ws", (c) => {
   }
   if (c.req.header("Upgrade") !== "websocket") {
     return apiError(c, 426, ErrorCode.INVALID_ARGUMENT, "expected websocket");
+  }
+  const { success } = await c.env.CONNECT_LIMITER.limit({ key: source(c) });
+  if (!success) {
+    return role === "host"
+      ? apiError(c, 429, ErrorCode.RATE_LIMITED, "too many connections")
+      : rejectWebSocket(DisconnectReason.RATE_LIMITED);
   }
   const portalId = c.req.param("id");
   if (!isPortalId(portalId)) {

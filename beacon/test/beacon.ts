@@ -72,6 +72,10 @@ export function startBeacon(
         simple: { limit: 10, period: 60 },
       },
       JOIN_LIMITER: { namespace_id: "2", simple: { limit: 10, period: 60 } },
+      CONNECT_LIMITER: {
+        namespace_id: "3",
+        simple: { limit: 60, period: 60 },
+      },
     },
     bindings: {
       WEB_VERSION: "test",

@@ -18,7 +18,15 @@ const spaFallback = startBeacon({
     }),
 });
 const without = startBeacon();
-const all = [withBuild, spaFallback, without];
+// 第一次读取失败。
+let reads = 0;
+const flaky = startBeacon({
+  assets: () =>
+    reads++ === 0
+      ? new Response("error", { status: 500 })
+      : Response.json({ commit: COMMIT, sha256: SHA }),
+});
+const all = [withBuild, spaFallback, without, flaky];
 beforeAll(() => Promise.all(all.map((b) => b.mf.ready)));
 afterAll(() => Promise.all(all.map((b) => b.mf.dispose())));
 
@@ -33,7 +41,13 @@ describe("GET /version.json 的网页哈希", () => {
     expect(await versionInfo(withBuild)).toMatchObject({
       webBuildSha256: SHA,
       webCommit: COMMIT,
+      webVersion: COMMIT.slice(0, 12),
     });
+  });
+
+  it("读取失败不缓存", async () => {
+    expect((await versionInfo(flaky)).webBuildSha256).toBeUndefined();
+    expect(await versionInfo(flaky)).toMatchObject({ webBuildSha256: SHA });
   });
 
   it("build.json 不存在（SPA 回落为 index.html）时为空", async () => {
