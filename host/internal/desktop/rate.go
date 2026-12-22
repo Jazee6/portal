@@ -461,7 +461,8 @@ func (r *rateState) probe(now time.Time) time.Duration {
 	// 2026-12-20 实测）。还没有估计时照旧放回上限。
 	start := MaxBitRate
 	if r.lastEst > 0 {
-		start = min(max(2*r.lastEst, minBitRate), MaxBitRate)
+		// 静止时估计降了而码率没跟着降（见 follow），2 倍可能还不到当前的 target：上探不能反而调低。
+		start = min(max(2*r.lastEst, r.target, minBitRate), MaxBitRate)
 	}
 	r.target, r.probing, r.probeRise = start, true, now
 	r.probeStepAt, r.probeStepEst = now, r.lastEst

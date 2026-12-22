@@ -667,6 +667,11 @@ func TestRateProbeSteps(t *testing.T) {
 	if r.target != 12_000_000 {
 		t.Fatalf("target=%d，期望 12000000", r.target)
 	}
+	// 静止时码率没跟着估计降：上探不能反而把它调低。
+	r = rateState{target: 7_200_000, bitRate: 7_200_000, est: 1_850_000, lastEst: 1_850_000, dropAt: now.Add(-time.Minute), sentRate: 40_000, changeRate: 30_000, sentSince: now}
+	if r.probe(now); !r.probing || r.target != 7_200_000 {
+		t.Fatalf("probing=%v target=%d，期望保持 7200000", r.probing, r.target)
+	}
 	// 还没有估计时照旧放回上限。
 	r = rateState{target: 1_000_000, bitRate: 1_000_000, dropAt: now.Add(-time.Minute), sentRate: 40_000, changeRate: 30_000, sentSince: now}
 	if r.probe(now); !r.probing || r.target != MaxBitRate {
