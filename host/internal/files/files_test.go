@@ -115,12 +115,12 @@ func TestClean(t *testing.T) {
 }
 
 func TestWindowsPath(t *testing.T) {
-	for in, want := range map[string]string{"/": "", "/c:": `C:\`, "/C:/Users/x": `C:\Users\x`} {
+	for in, want := range map[string]string{"/": "", "/c:": `C:\`, "/C:/Users/x": `C:\Users\x`, "/C:/console/com10": `C:\console\com10`} {
 		if got, err := WindowsPath(in); err != nil || got != want {
 			t.Errorf("WindowsPath(%q) = %q, %v；期望 %q", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"/C", "/1:", "/CC:/x", "/C:/a:b"} {
+	for _, in := range []string{"/C", "/1:", "/CC:/x", "/C:/a:b", "/C:/NUL", "/C:/x/com1.txt", "/C:/aux /y"} {
 		if _, err := WindowsPath(in); err == nil {
 			t.Errorf("WindowsPath(%q) 应拒绝", in)
 		}

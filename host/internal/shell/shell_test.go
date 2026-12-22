@@ -313,3 +313,21 @@ func TestSignalSessionAfterReap(t *testing.T) {
 		t.Fatalf("shell 被误杀：%v", err)
 	}
 }
+
+func TestRingUTF8(t *testing.T) {
+	r := ring{max: 10}
+	r.write([]byte(strings.Repeat("字", 8))) // 没有换行，截断点在字符中间
+	if got := string(r.snapshot()); got != "字字字" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestWithoutHostTerminal(t *testing.T) {
+	in := func() []string { return []string{"Path=x", "Term=foo", "WT_SESSION=1", "Kitty_Pid=2"} }
+	if got := withoutHostTerminal(in(), true); len(got) != 1 || got[0] != "Path=x" {
+		t.Fatalf("Windows：%q", got)
+	}
+	if got := withoutHostTerminal(in(), false); len(got) != 3 {
+		t.Fatalf("Unix 区分大小写：%q", got)
+	}
+}

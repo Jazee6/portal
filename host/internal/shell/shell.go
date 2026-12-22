@@ -169,20 +169,27 @@ func newID() string {
 // 继承这些会让 tmux 拒绝嵌套、tmux 命令作用到 Host 的 tmux 上，或让程序输出 xterm.js 不认识的序列。
 var hostTerminalEnv = []string{
 	"TERM", "COLORTERM", "TMUX", "TMUX_PANE", "STY", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID",
-	"LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION", "WINDOWID",
+	"LC_TERMINAL", "LC_TERMINAL_VERSION", "VTE_VERSION", "WINDOWID", "WT_SESSION", "WT_PROFILE_ID",
 }
 
 var hostTerminalPrefixes = []string{"ITERM_", "KITTY_", "WEZTERM_", "TMUX_", "TERM_PROGRAM_"}
 
 func environ() []string {
-	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+	return append(withoutHostTerminal(os.Environ(), runtime.GOOS == "windows"), "TERM=xterm-256color", "COLORTERM=truecolor")
+}
+
+// withoutHostTerminal 去掉描述 Host 终端的变量。Windows 的环境变量名不分大小写。
+func withoutHostTerminal(env []string, windows bool) []string {
+	return slices.DeleteFunc(env, func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
+		if windows {
+			name = strings.ToUpper(name)
+		}
 		if slices.Contains(hostTerminalEnv, name) {
 			return true
 		}
 		return slices.ContainsFunc(hostTerminalPrefixes, func(p string) bool { return strings.HasPrefix(name, p) })
 	})
-	return append(env, "TERM=xterm-256color", "COLORTERM=truecolor")
 }
 
 // Create 启动一个新的 Shell Session；cols / rows 是创建者的终端尺寸。
@@ -633,6 +640,13 @@ func (r *ring) snapshot() []byte {
 	if dropped {
 		if i := bytes.IndexByte(b[:min(len(b), 64<<10)], '\n'); i >= 0 {
 			b = b[i+1:]
+		} else {
+			// 很长的一行：至少不从 UTF-8 字符中间开始（一个字符最多 3 个后续字节）。
+			for range 3 {
+				if len(b) > 0 && b[0]&0xC0 == 0x80 {
+					b = b[1:]
+				}
+			}
 		}
 	}
 	return append([]byte(nil), b...)

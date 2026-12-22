@@ -92,7 +92,31 @@ func WindowsPath(v string) (string, error) {
 	if len(drive) != 2 || drive[1] != ':' || !isLetter(drive[0]) || strings.ContainsRune(rest, ':') {
 		return "", errorf(portalv1.ErrorCode_ERROR_CODE_NOT_FOUND, "invalid drive path %q", v)
 	}
+	for name := range strings.SplitSeq(rest, "/") {
+		if reservedName(name) {
+			return "", errorf(portalv1.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "reserved name %q", name)
+		}
+	}
 	return strings.ToUpper(drive) + `\` + strings.ReplaceAll(rest, "/", `\`), nil
+}
+
+// reservedName 报告 name 是否是 Windows 的保留设备名（CON、NUL、COM1……，带扩展名或尾随空格也算）：
+// 打开它们访问的是设备而不是文件。指定 --root 时 os.Root 已经拒绝。
+func reservedName(name string) bool {
+	base, _, _ := strings.Cut(name, ".")
+	base = strings.ToUpper(strings.TrimRight(base, " "))
+	switch base {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+		return true
+	}
+	for _, p := range []string{"COM", "LPT"} {
+		switch rest, ok := strings.CutPrefix(base, p); {
+		case !ok:
+		case len(rest) == 1 && rest[0] >= '1' && rest[0] <= '9', rest == "¹", rest == "²", rest == "³":
+			return true
+		}
+	}
+	return false
 }
 
 func isLetter(b byte) bool { return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }

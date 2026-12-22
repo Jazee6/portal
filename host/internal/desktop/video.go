@@ -292,7 +292,9 @@ func parseSPS(nal []byte) (spsInfo, error) {
 		r.se()
 		r.se()
 		for range r.ue() {
-			r.se()
+			if r.se(); r.err {
+				return spsInfo{}, errBadSPS
+			}
 		}
 	}
 	r.ue()    // max_num_ref_frames
@@ -312,11 +314,17 @@ func parseSPS(nal []byte) (spsInfo, error) {
 		return spsInfo{}, errBadSPS
 	}
 	cropX, cropY := 1, 2-frameMbsOnly
-	if chroma == 1 {
+	switch chroma {
+	case 1:
 		cropX, cropY = 2, 2*(2-frameMbsOnly)
+	case 2:
+		cropX = 2
 	}
 	info.Width = wMbs*16 - (cl+cr)*cropX
 	info.Height = (2-frameMbsOnly)*hUnits*16 - (ct+cb)*cropY
+	if info.Width <= 0 || info.Height <= 0 {
+		return spsInfo{}, errBadSPS
+	}
 	return info, nil
 }
 

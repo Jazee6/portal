@@ -3,7 +3,10 @@ package desktop
 import (
 	"encoding/hex"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestNalUnits(t *testing.T) {
@@ -38,6 +41,20 @@ func TestParseSPS(t *testing.T) {
 	}
 	if _, err := parseSPS([]byte{0x67, 0x42}); err == nil {
 		t.Error("截断的 SPS 应当报错")
+	}
+	// pic_order_cnt_type 1，循环次数声明为 2^32-2，后面没有数据：不能空转。
+	bits := "1" + "1" + "010" + "0" + "1" + "1" + strings.Repeat("0", 31) + "1" + strings.Repeat("1", 31)
+	b := []byte{0x67, 66, 0, 40}
+	for len(bits)%8 != 0 {
+		bits += "1"
+	}
+	for i := 0; i < len(bits); i += 8 {
+		v, _ := strconv.ParseUint(bits[i:i+8], 2, 8)
+		b = append(b, byte(v))
+	}
+	start := time.Now()
+	if _, err := parseSPS(b); err == nil || time.Since(start) > time.Second {
+		t.Errorf("畸形 SPS：%v，用时 %v", err, time.Since(start))
 	}
 }
 
