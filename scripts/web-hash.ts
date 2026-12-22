@@ -11,12 +11,12 @@ export const BUILD_FILE = "build.json";
 type Ignore = (rel: string, dir: boolean) => boolean;
 
 /**
- * 不参与哈希的文件：哈希结果本身，以及 .assetsignore 里不会上传的文件。
+ * 不参与哈希的文件：哈希结果本身、由平台读取而不对外提供的 _headers，以及 .assetsignore 里不会上传的文件。
  * .assetsignore 与 wrangler 一样按 .gitignore 规则读：# 注释、! 取反、/ 开头锚定根目录、
  * / 结尾只匹配目录、不含 / 的模式匹配任意层级，后面的规则覆盖前面的。
  */
 export function ignored(dir: string): Ignore {
-  const fixed = new Set([SUMS_FILE, BUILD_FILE, ".assetsignore"]);
+  const fixed = new Set([SUMS_FILE, BUILD_FILE, ".assetsignore", "_headers"]);
   let text = "";
   try {
     text = readFileSync(join(dir, ".assetsignore"), "utf8");
