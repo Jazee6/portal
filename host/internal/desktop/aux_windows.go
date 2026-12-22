@@ -3,6 +3,7 @@
 package desktop
 
 import (
+	"errors"
 	"fmt"
 	"time"
 	"unsafe"
@@ -10,7 +11,7 @@ import (
 
 // 4:4:4 色度辅助码流的 Windows 实现（布局见 auxstream.go）：画面静止、主码流补完后，从最新的 BGRA 画面（GPU 路径为 copyTex，
 // HDR 时已经色调映射过；CPU 路径为暂存纹理）回读一次，在 CPU 上换算出辅助帧，交给第二个编码器（同一种编码、系统内存输入），
-// 之后按补清的规则重新编码同一辅助帧若干次。每次静止只回读、换算一次，所以不走零拷贝。
+// 之后按补清的规则重新编码同一辅助帧若干次。每次静止通常只回读、换算一次，所以不走零拷贝。
 
 // auxSnapshotHook 在每次换算出辅助帧后调用（诊断用，见 TestWinAux）。
 var auxSnapshotHook func(aux []byte, w, h int)
@@ -23,11 +24,37 @@ func (s *winStream) SetAux(on bool) { s.wantAux.Store(on) }
 
 // syncAux 按要求开关补清的辅助阶段；关掉时一并关闭辅助编码器。
 func (s *winStream) syncAux(c *capture) {
+	if err := c.auxBroken(time.Now()); err != nil && !s.auxFailed.Swap(true) {
+		s.setErr(fmt.Errorf("desktop: chroma auxiliary stream disabled: %w", err))
+	}
 	on := s.wantAux.Load() && c.auxOK && !s.auxFailed.Load()
 	s.refine.setAux(time.Now(), on)
 	if !on {
 		c.closeAux()
 	}
+}
+
+// auxStuck 是辅助编码器多久没取走一帧后认为它卡住了。
+const auxStuck = 2 * time.Second
+
+// auxBroken 返回辅助编码器不能再用的原因：它异步工作，停止或持续出错时提交并不报错。
+func (c *capture) auxBroken(now time.Time) error {
+	if c.auxEnc == nil {
+		c.auxBusy = time.Time{}
+		return nil
+	}
+	if err := c.auxEnc.failing(); err != nil {
+		return err
+	}
+	switch {
+	case !c.auxEnc.Busy():
+		c.auxBusy = time.Time{}
+	case c.auxBusy.IsZero():
+		c.auxBusy = now
+	case now.Sub(c.auxBusy) > auxStuck:
+		return errors.New("encoder stopped taking frames")
+	}
+	return nil
 }
 
 // refineAux 编一帧色度辅助帧（补清的辅助阶段）。出错时这一路之后不再编辅助码流。
@@ -44,7 +71,7 @@ func (s *winStream) refineAux(c *capture, key bool, now time.Time) {
 	s.mu.Unlock()
 }
 
-// emitAux 编一帧辅助帧：关键帧时先回读最新画面重新换算。辅助编码器在第一次用到时打开。
+// emitAux 编一帧辅助帧：关键帧或画面有过小块变化时先回读最新画面重新换算。辅助编码器在第一次用到时打开。
 func (c *capture) emitAux(key bool, at time.Time) error {
 	if c.auxEnc == nil {
 		aw, ah := c.ow, auxHeight(c.oh)
@@ -56,10 +83,11 @@ func (c *capture) emitAux(key bool, at time.Time) error {
 		c.auxEnc, c.auxBuf = enc, make([]byte, aw*ah*3/2)
 		key = true
 	}
-	if key {
+	if key || c.auxStale {
 		if err := c.readAux(); err != nil {
 			return err
 		}
+		c.auxStale = false
 		if auxSnapshotHook != nil {
 			auxSnapshotHook(c.auxBuf, c.ow, c.oh)
 		}

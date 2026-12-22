@@ -798,11 +798,13 @@ func (e *mfEncoder) feedLocked() {
 	}
 	err := check("ProcessInput", vcall(e.mft, mftProcessInput, 0, uintptr(e.pending), 0))
 	e.pending.release()
-	e.pending, e.pendingKey = 0, false
+	e.pending = 0
 	if err != nil {
+		// 这一帧没送进去：关键帧请求留给下一帧。
 		e.errLocked(err)
 		return
 	}
+	e.pendingKey = false
 	e.inputs++
 	e.need = max(e.need-1, 0)
 }
@@ -914,6 +916,16 @@ func (e *mfEncoder) Dead() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.dead
+}
+
+// failing 返回编码器停止工作或连续出错 av1FailAfter 次的原因（nil 表示正常）。
+func (e *mfEncoder) failing() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.dead || e.errRun >= av1FailAfter {
+		return cmp.Or(e.lastErr, errors.New("encoder stopped"))
+	}
+	return nil
 }
 
 func emptySample(size uint32) (com, error) {

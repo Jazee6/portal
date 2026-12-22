@@ -42,9 +42,12 @@ func parseCursor(typ, w, h, pitch int, buf []byte) *cursorImage {
 	if w <= 0 || h <= 0 || w > 256 || h > 256 {
 		return nil
 	}
-	need := pitch * h
+	need, row := pitch*h, w*4
 	if typ == pointerMonochrome {
-		need *= 2
+		need, row = need*2, (w+7)/8
+	}
+	if pitch < row {
+		return nil
 	}
 	if len(buf) < need {
 		return nil

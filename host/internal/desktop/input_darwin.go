@@ -43,6 +43,7 @@ const (
 	cgMouseEventDeltaX                  = 4
 	cgMouseEventDeltaY                  = 5
 	cgKeyboardEventAutorepeat           = 8
+	cgEventFlagMaskAlphaShift           = 0x00010000
 	cgEventFlagMaskShift                = 0x00020000
 	cgEventFlagMaskControl              = 0x00040000
 	cgEventFlagMaskAlternate            = 0x00080000
@@ -128,7 +129,9 @@ type macInput struct {
 	keys    map[uint16]bool
 	buttons map[Button]bool
 	flags   uint64
-	pos     cgPoint
+	// caps 是 CapsLock 的开关状态，像实体键盘一样在松开所有键后保留。
+	caps bool
+	pos  cgPoint
 	// 滚动的小数部分累积到下一次。
 	restX, restY float64
 	click        struct {
@@ -226,8 +229,12 @@ func (m *macInput) moveDelta(pt cgPoint, dx, dy int) {
 		m.mouseDelta(cgEventLeftMouseDragged, 0, pt, 0, dx, dy)
 	case m.buttons[ButtonRight]:
 		m.mouseDelta(cgEventRightMouseDragged, 1, pt, 0, dx, dy)
-	case m.buttons[ButtonMiddle] || m.buttons[ButtonBack] || m.buttons[ButtonForward]:
+	case m.buttons[ButtonMiddle]:
 		m.mouseDelta(cgEventOtherMouseDragged, 2, pt, 0, dx, dy)
+	case m.buttons[ButtonBack]:
+		m.mouseDelta(cgEventOtherMouseDragged, 3, pt, 0, dx, dy)
+	case m.buttons[ButtonForward]:
+		m.mouseDelta(cgEventOtherMouseDragged, 4, pt, 0, dx, dy)
 	default:
 		m.mouseDelta(cgEventMouseMoved, 0, pt, 0, dx, dy)
 	}
@@ -290,8 +297,13 @@ func buttonEvent(b Button, down bool) (typ uint32, btn uint32, ok bool) {
 }
 
 func (m *macInput) Button(display string, x, y float64, b Button, down bool) {
-	if pt, ok := m.point(display, x, y); ok {
+	pt, ok := m.point(display, x, y)
+	switch {
+	case ok:
 		m.buttonAt(pt, b, down)
+	case !down:
+		// 按住时显示器断开了：就地松开，否则一直是按下的。
+		m.ButtonHere(b, false)
 	}
 }
 
@@ -361,8 +373,12 @@ var modifierFlags = map[uint16]uint64{
 	0x3B: cgEventFlagMaskControl, 0x3E: cgEventFlagMaskControl,
 	0x3A: cgEventFlagMaskAlternate, 0x3D: cgEventFlagMaskAlternate,
 	0x37: cgEventFlagMaskCommand, 0x36: cgEventFlagMaskCommand,
-	0x3F: cgEventFlagMaskSecondaryFn,
+	0x3F:        cgEventFlagMaskSecondaryFn,
+	keyCapsLock: 0, // 按下一次切换一次，状态在 macInput.caps
 }
+
+// keyCapsLock 是 CapsLock 的键码。
+const keyCapsLock = 0x39
 
 // keyFlags 是实体键盘上这些键自带的标志（方向键等），部分 App 依赖它们。
 func keyFlags(kc uint16) uint64 {
@@ -395,6 +411,9 @@ func (m *macInput) Key(code string, down, repeat bool) {
 		return
 	}
 	if _, mod := modifierFlags[kc]; mod {
+		if kc == keyCapsLock && down && !repeat {
+			m.caps = !m.caps
+		}
 		m.flags = m.modifierState()
 		cgEventSetType(ev, cgEventFlagsChanged)
 		m.post(ev, m.flags)
@@ -408,6 +427,9 @@ func (m *macInput) Key(code string, down, repeat bool) {
 
 func (m *macInput) modifierState() uint64 {
 	var f uint64
+	if m.caps {
+		f = cgEventFlagMaskAlphaShift
+	}
 	for kc := range m.keys {
 		f |= modifierFlags[kc]
 	}
@@ -458,7 +480,7 @@ func (m *macInput) ReleaseAll() {
 		}
 		m.post(ev, m.flags)
 	}
-	m.flags = 0
+	m.flags = m.modifierState()
 	m.restX, m.restY = 0, 0
 }
 

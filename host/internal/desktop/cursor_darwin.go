@@ -125,6 +125,10 @@ func readCursor(scale float64) *rawCursor {
 		}
 		size := objc.Send[cgSize](img, sel("size"))
 		hot := objc.Send[cgPoint](cur, sel("hotSpot"))
+		if side := max(size.W, size.H) * scale; side > maxCursorSide {
+			// “辅助功能”里调大的光标：缩到上限，不然整个光标都看不到。
+			scale *= maxCursorSide / side
+		}
 		w, h := int(math.Round(size.W*scale)), int(math.Round(size.H*scale))
 		if w <= 0 || h <= 0 || w > maxCursorSide || h > maxCursorSide {
 			return

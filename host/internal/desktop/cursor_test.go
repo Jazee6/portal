@@ -55,3 +55,15 @@ func TestCursorShapeInvert(t *testing.T) {
 		t.Error("shape 不应修改原图")
 	}
 }
+
+// 行距小于一行的数据（或负数）不能越界读取。
+func TestParseCursorShortPitch(t *testing.T) {
+	buf := make([]byte, 4096)
+	for _, typ := range []int{pointerMonochrome, pointerColor, pointerMaskedColor} {
+		for _, pitch := range []int{0, 1, -128} {
+			if c := parseCursor(typ, 32, 32, pitch, buf); c != nil {
+				t.Errorf("类型 %d 行距 %d 应拒绝", typ, pitch)
+			}
+		}
+	}
+}

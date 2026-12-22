@@ -232,6 +232,11 @@ func buttonFlags(b Button, down bool) (flags, data uint32, ok bool) {
 
 func (w *winInput) Button(display string, x, y float64, b Button, down bool) {
 	ax, ay, ok := w.point(display, x, y)
+	if !ok && !down {
+		// 按住时显示器断开了：就地松开，否则一直是按下的。
+		w.ButtonHere(b, false)
+		return
+	}
 	flags, data, valid := buttonFlags(b, down)
 	if !ok || !valid || (!down && !w.buttons[b]) {
 		return

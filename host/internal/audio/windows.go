@@ -174,13 +174,13 @@ func (c *winCapture) run(ready chan<- error) {
 			err = c.capture(enum, d)
 			d.close()
 		}
-		// 设备换了或失效：稍等后重新打开；打开失败时（如没有输出设备）每秒重试。
+		// 设备换了或失效：稍等后重新打开；失效或打开失败时（如没有输出设备）每秒重试，只是换了默认设备则马上打开。
 		select {
 		case <-c.stop:
 			return
 		case <-time.After(pollInterval):
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, errDeviceChanged) {
 			select {
 			case <-c.stop:
 				return

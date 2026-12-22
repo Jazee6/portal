@@ -410,9 +410,12 @@ type capture struct {
 	auxEnc     *mfEncoder
 	auxBuf     []byte
 	auxStaging com
-	auxOut     func(Sample)
-	codec      Codec
-	buffer     EncodeBuffer
+	// auxStale：取过色度之后主码流又编了新画面。auxBusy 是辅助编码器从何时起一直没取走上一帧。
+	auxStale bool
+	auxBusy  time.Time
+	auxOut   func(Sample)
+	codec    Codec
+	buffer   EncodeBuffer
 }
 
 func (s *winStream) run(ready chan<- error) {
@@ -524,6 +527,8 @@ func (s *winStream) run(ready chan<- error) {
 				if key || major {
 					s.refine.changed(lastEmit)
 				}
+				// 辅助阶段里主码流又出了一帧（小块变化）：下一帧辅助帧用最新画面重新取色度，否则新的亮度会配上旧的色度。
+				c.auxStale = true
 				pending, key, major, busySince = false, false, false, time.Time{}
 				s.diag.Emitted++
 				if conv > 0 {
@@ -581,7 +586,8 @@ func (s *winStream) refineStep(c *capture, frameGap time.Duration) {
 	if at, ok := s.refine.due(now); !ok || at.After(now) {
 		return
 	}
-	if c.enc.Busy() || (c.auxEnc != nil && c.auxEnc.Busy()) {
+	// 辅助编码器卡住时只耽误辅助阶段，不挡主码流补清。
+	if c.enc.Busy() || (s.refine.inAux() && c.auxEnc != nil && c.auxEnc.Busy()) {
 		s.refine.delay(now, now.Add(frameGap))
 		return
 	}
