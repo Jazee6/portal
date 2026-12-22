@@ -93,6 +93,7 @@ import {
   videoToClient,
   wheelPixels,
 } from "@/lib/portal/input";
+import { type ButtonChange, MouseButtons } from "@/lib/portal/mouse";
 import {
   charToKey,
   clampView,
@@ -700,15 +701,6 @@ const FIRST_FRAME_TIMEOUT_MS = 8000;
 const PASTE_HOLD_MAX_MS = 8000;
 
 const noop = () => {};
-
-// PointerEvent.buttons 的位 → 按键。
-const BUTTON_BITS: [number, MouseButton][] = [
-  [1, MouseButton.LEFT],
-  [2, MouseButton.RIGHT],
-  [4, MouseButton.MIDDLE],
-  [8, MouseButton.BACK],
-  [16, MouseButton.FORWARD],
-];
 
 // mediaSize 返回画面元素的固有尺寸：<video> 是解码出的尺寸，canvas（接收路径 B）是最近一帧的尺寸。
 function mediaSize(el: HTMLVideoElement | HTMLCanvasElement): {
@@ -1335,16 +1327,10 @@ function Surface({
     }
   };
 
-  // 非锁定时已按下的鼠标键（PointerEvent.buttons 位掩码）。按住一个键再按另一个只有 pointermove，
-  // 没有第二个 pointerdown / pointerup，要按位掩码的变化补发。
-  const pressed = useRef(0);
-  const syncButtons = (buttons: number, x: number, y: number) => {
-    for (const [bit, button] of BUTTON_BITS) {
-      const want = (buttons & bit) !== 0;
-      if (want !== ((pressed.current & bit) !== 0))
-        input.button(button, want, x, y);
-    }
-    pressed.current = buttons;
+  // 非锁定时已按下的鼠标键，只含在画面内开始的按压。
+  const [mouse] = useState(() => new MouseButtons());
+  const sendButtons = (changes: ButtonChange[], x: number, y: number) => {
+    for (const { button, down } of changes) input.button(button, down, x, y);
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1356,14 +1342,12 @@ function Surface({
     // 锁定时按键走 mousedown：同时按下第二个键时没有 pointerdown。
     if (!inputOn || isLocked()) return;
     const p = point(e);
-    const b = mouseButton(e.button);
-    if (!p || b === null) return;
+    if (!p || mouseButton(e.button) === null) return;
     e.preventDefault();
     placeText(e.clientX, e.clientY);
     textRef.current?.focus({ preventScroll: true });
     e.currentTarget.setPointerCapture(e.pointerId);
-    input.button(b, true, p.x, p.y);
-    pressed.current = e.buttons;
+    sendButtons(mouse.start(e.buttons), p.x, p.y);
   };
   const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "touch") {
@@ -1372,14 +1356,9 @@ function Surface({
     }
     if (!inputOn || isLocked()) return;
     const p = point(e, true);
-    // pointercancel 的 button 是 -1：松开所有记下的键。
-    if (e.type === "pointercancel") {
-      syncButtons(0, p?.x ?? 0, p?.y ?? 0);
-      return;
-    }
-    const b = mouseButton(e.button);
-    if (p && b !== null) input.button(b, false, p.x, p.y);
-    pressed.current = e.buttons;
+    // pointercancel：松开所有记下的键。
+    const buttons = e.type === "pointercancel" ? 0 : e.buttons;
+    sendButtons(mouse.sync(buttons), p?.x ?? 0, p?.y ?? 0);
   };
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "touch") {
@@ -1393,9 +1372,9 @@ function Surface({
       return;
     }
     // 按住按键拖到画面外时收到边缘，松开前不会丢失拖动。
-    const p = point(e, e.buttons !== 0);
+    const p = point(e, mouse.dragging);
     if (p) {
-      if (e.buttons !== pressed.current) syncButtons(e.buttons, p.x, p.y);
+      sendButtons(mouse.sync(e.buttons), p.x, p.y);
       input.move(p.x, p.y);
     }
     if (p && !lockPrompt && hiddenTimer.current === null && hostHidden()) {
