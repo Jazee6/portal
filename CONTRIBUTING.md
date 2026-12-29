@@ -23,10 +23,14 @@ bun install
 | `bun run test` | 全部单测 |
 | `bun run build` | 构建网页与 Beacon、Host |
 
+## 上线
+
+官方实例（网页与 Beacon）由 Cloudflare Workers Builds 部署 `production` 分支。推送 `main` 后 CI 通过，`.github/workflows/deploy.yml` 才把 `production` 快进到这个提交；不要直接推送 `production`。
+
 ## 发布
 
 1. 推送版本 tag：`git tag v0.1.0 && git push origin v0.1.0`。`.github/workflows/release.yml` 在各平台原生 runner 上构建六个目标，生成 `checksums.txt` 并创建 GitHub Release（tag 带 `-` 时标为 prerelease）。
-2. Release 完成后，把根目录 `wrangler.jsonc` 的 `vars.HOST_VERSION` 改成新版本号（不带 `v`）并部署 Beacon，`/run`、`/run.ps1` 才会下载新版本。
+2. Release 完成后，把根目录 `wrangler.jsonc` 的 `vars.HOST_VERSION` 改成新版本号（不带 `v`）并推送 `main`，上线之后 `/run`、`/run.ps1` 才会下载新版本。
 
 ## 约定
 

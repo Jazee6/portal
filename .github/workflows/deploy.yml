@@ -1,0 +1,38 @@
+name: Deploy
+
+# main 的 CI 通过后，把 production 分支快进到这个提交。官方实例的 Cloudflare Workers Builds 只部署 production，
+# 所以没通过 CI 的提交不会上线（见 CONTRIBUTING.md“上线”）。
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency: deploy
+
+jobs:
+  promote:
+    if: >-
+      github.repository == 'Jazee6/portal' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+      - name: 更新 production
+        # 不强推：较新的提交先通过时跳过较旧的；main 被改写过时报错，由人处理。
+        run: |
+          if git rev-parse -q --verify origin/production >/dev/null &&
+            git merge-base --is-ancestor HEAD origin/production; then
+            echo "production 已包含这个提交"
+            exit 0
+          fi
+          git push origin HEAD:refs/heads/production
