@@ -15,6 +15,13 @@ import (
 
 func testShell() string { return "/bin/sh" }
 
+// replay 是收到的文本消息（重放提示）。
+func (f *fakeSink) replay() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.texts, ",")
+}
+
 // tailHas 只检查输出末尾，避免每次复制整个缓冲。
 func (f *fakeSink) tailHas(s string) bool {
 	f.mu.Lock()

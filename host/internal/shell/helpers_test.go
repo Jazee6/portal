@@ -3,7 +3,6 @@ package shell
 import (
 	"bytes"
 	"errors"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -44,12 +43,6 @@ func (f *fakeSink) SendText(s string) error {
 	}
 	f.texts = append(f.texts, s)
 	return nil
-}
-
-func (f *fakeSink) replay() string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return strings.Join(f.texts, ",")
 }
 
 func (f *fakeSink) Close() error {
