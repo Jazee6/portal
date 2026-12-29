@@ -35,7 +35,7 @@ The Host writes no config, logs or credentials: the link, Join Code and Host tok
 
 ## Connect
 
-The terminal shows a link, a QR code and a Join Code (such as `42-718305`). The other person opens the link, or enters the Join Code on the home page, picks a display name and is in. A Join Code works once; a new one appears after it is used.
+The terminal shows a link, a QR code and a Join Code (such as `42-718305`). The other person opens the link, or enters the Join Code on the home page, and is in. They pick a display name the first time; it is reused after that and can be changed in Settings. A Join Code works once; a new one appears after it is used.
 
 Keys in the terminal:
 
@@ -64,7 +64,7 @@ Keys in the terminal:
 | `--no-audio` | Don't forward System Audio |
 | `--lang zh` / `--lang en` | Terminal interface language |
 | `--version` | Print the version |
-| `--licenses` | Print license information (including the OpenH264 binary license) |
+| `--licenses` | Print license information (including OpenH264 and third-party modules) |
 
 ## Access Level
 
@@ -72,6 +72,27 @@ Keys in the terminal:
 - **View**: watch the desktop only.
 
 Only one person controls the desktop at a time. The first person to join with Full gets input; others can request it.
+
+## Quality and mode
+
+The person controlling the desktop (whoever has input) can change these from the quality menu in the toolbar. They apply to everyone watching.
+
+| Quality | |
+|---|---|
+| Auto (default) | Follows the connection, switching between 2560×1600 and 1920×1080 |
+| Native | Full resolution, sharpest, needs a good connection |
+| Clear | Up to 2560×1600 |
+| Smooth | Up to 1920×1080, steadier on slow connections |
+
+The mode sets the trade-off between latency and quality:
+
+| Mode | |
+|---|---|
+| Balanced (default) | 60 fps, balances latency and quality |
+| Low latency (experimental) | Up to 120 fps, blurrier when the picture changes |
+| High quality (experimental) | Double bit rate; keeps the resolution and lowers the frame rate when bandwidth is short |
+
+"Custom…" opens Settings → Desktop, where each option can be set on its own. The codec is chosen automatically; if the picture looks wrong, switch it to "H.264 only".
 
 ## System Audio
 
@@ -121,6 +142,10 @@ Current Chrome, Edge, Firefox and Safari are supported. These only work in Chrom
 - UAC prompts and the lock screen on Windows cannot be controlled remotely.
 - Desktop is not supported on Linux yet.
 - Commands run in Shell go into your shell history as usual, and uploads and deletions in Files are real changes.
+
+## Licenses
+
+Portal is released under Apache-2.0. Run the Host with `--licenses` to see the notices for the third-party software it includes; those for the web page are at [{origin}/licenses.txt]({origin}/licenses.txt).
 
 ## Clean up
 
