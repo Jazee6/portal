@@ -111,6 +111,13 @@ function toggleFullscreen() {
   else document.documentElement.requestFullscreen().catch(noop);
 }
 
+// 把 <video> 的当前画面留在 canvas 上；没有画面时清空。
+function keepFrame(v: HTMLVideoElement, canvas: HTMLCanvasElement) {
+  canvas.width = v.videoWidth;
+  canvas.height = v.videoHeight;
+  if (v.videoWidth > 0) canvas.getContext("2d")?.drawImage(v, 0, 0);
+}
+
 export function DesktopView() {
   const { client, state } = usePortal();
   const store = desktop(client);
@@ -123,6 +130,8 @@ export function DesktopView() {
   const audioBlocked = audioStream !== null && blockedAudio === audioStream;
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  // 断线时留住的最后一帧：连接关闭后 <video> 会变黑，直到新视频轨出画面。
+  const lastFrameRef = useRef<HTMLCanvasElement>(null);
   // 接收路径 B：画面画在 canvas 上（见 WebCodecsCanvas），<video> 不挂载。
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const webcodecs = snap.receive.webcodecs;
@@ -188,7 +197,7 @@ export function DesktopView() {
     const v = webcodecs ? null : videoRef.current;
     // 断线时视频轨先变成 null：留着旧的，画面停在最后一帧，直到换上新的。
     if (!v || !stream) return;
-    v.srcObject = stream;
+    if (v.srcObject !== stream) v.srcObject = stream;
     // blank 只用来在 <video> / <audio> 重新挂载后再跑一次。
     // oxlint-disable-next-line react/exhaustive-deps, react/exhaustive-effect-dependencies
   }, [stream, webcodecs, blank]);
@@ -217,6 +226,16 @@ export function DesktopView() {
     }, 500);
     return () => clearInterval(t);
   }, [stream, displayId, webcodecs, playing, blank, switching, watchedAt]);
+
+  const live = playing && state.rtc === "connected" && !state.stalled;
+  // 画面一停就截下来：Chrome 在 pc.close() 之后几十毫秒把 <video> 换成黑帧，不能等到换新视频轨时再截。
+  useLayoutEffect(() => {
+    const v = videoRef.current;
+    const c = lastFrameRef.current;
+    if (!v || !c) return;
+    if (live) c.width = 0;
+    else keepFrame(v, c);
+  }, [live]);
 
   // 新显示器的画面可能赶在确认之前就到了，静止时不会再有下一帧：过一会儿就当作已经换好。
   useEffect(() => {
@@ -342,8 +361,7 @@ export function DesktopView() {
       onFullscreen={toggleFullscreen}
     />
   );
-  // 断线重连：画面还停在最后一帧，压暗它并说明。切换显示器或接收路径时旧画面不对，用骨架屏。
-  const live = playing && state.rtc === "connected";
+  // 断线重连：画面停在最后一帧，压暗它并说明。切换显示器或接收路径时旧画面不对，用骨架屏。
   const frozen =
     !live &&
     played !== null &&
@@ -374,15 +392,24 @@ export function DesktopView() {
             }}
           />
         ) : (
-          <video
-            ref={videoRef}
-            autoPlay
-            muted
-            playsInline
-            className="size-full object-contain"
-            onPlaying={onFrame}
-            onResize={onFrame}
-          />
+          <>
+            <video
+              ref={videoRef}
+              autoPlay
+              muted
+              playsInline
+              className="size-full object-contain"
+              onPlaying={onFrame}
+              onResize={onFrame}
+            />
+            <canvas
+              ref={lastFrameRef}
+              className={cn(
+                "absolute inset-0 size-full object-contain",
+                !frozen && "hidden",
+              )}
+            />
+          </>
         )}
         {playing && (
           <Surface

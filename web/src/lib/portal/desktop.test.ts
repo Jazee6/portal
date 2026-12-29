@@ -47,6 +47,7 @@ function setup(held: string[] = []) {
     getState: () => ({
       phase: "admitted",
       rtc: "connected",
+      stalled: false,
       capabilities: [Capability.DESKTOP],
     }),
     subscribe: () => () => {},

@@ -710,6 +710,31 @@ describe("C-11 control 通道与路由更新的竞态", () => {
     client.dispose();
   });
 
+  test("PeerConnection 暂时断开：标为 stalled 但不重建，恢复后清掉；判定断线后转为续连", async () => {
+    const { client, control, peer } = await connectControl();
+    const change = (s: string) => {
+      peer.connectionState = s;
+      peer.onconnectionstatechange!();
+    };
+    change("disconnected");
+    expect(client.getState()).toMatchObject({
+      rtc: "connected",
+      stalled: true,
+    });
+    change("connected");
+    expect(client.getState()).toMatchObject({
+      rtc: "connected",
+      stalled: false,
+    });
+    expect(peers.length).toBe(1);
+
+    change("disconnected");
+    control.readyState = "closed";
+    control.emit("close");
+    expect(await until(client, reconnecting)).toMatchObject({ stalled: false });
+    client.dispose();
+  });
+
   test("getStats 期间换了 PeerConnection：不把旧连接的路由写回", async () => {
     const { client, control, peer } = await connectControl();
     // 对照：同样的统计在连接没变时判定为中继。

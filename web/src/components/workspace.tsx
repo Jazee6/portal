@@ -197,12 +197,12 @@ function ConnectionStatus({ state }: { state: Admitted }) {
             <Button variant="outline" size="xs" onClick={() => setOpen(true)} />
           }
         >
-          {state.rtc !== "connected" ? (
+          {state.rtc !== "connected" || state.stalled ? (
             <>
               <Spinner />
-              {state.rtc === "reconnecting"
-                ? m.rtc_reconnecting()
-                : m.rtc_connecting()}
+              {state.rtc === "connecting"
+                ? m.rtc_connecting()
+                : m.rtc_reconnecting()}
             </>
           ) : (
             <>

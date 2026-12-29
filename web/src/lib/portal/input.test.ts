@@ -137,6 +137,7 @@ function fakeClient() {
     getState: () => ({
       phase: "admitted",
       rtc: "connected",
+      stalled: false,
       driver: { you: true, inputUnavailable: false },
     }),
     openChannel: channel,

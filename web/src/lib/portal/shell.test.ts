@@ -11,6 +11,7 @@ test("首次拉取失败：标记 failed，重试成功后清除", async () => {
     getState: () => ({
       phase: "admitted",
       rtc: "connected",
+      stalled: false,
       access: AccessLevel.FULL,
     }),
     request: async () => {

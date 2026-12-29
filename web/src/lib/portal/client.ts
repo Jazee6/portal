@@ -103,6 +103,9 @@ export type State =
       // Host 的操作系统（GOOS），旧版 Host 为空。
       hostOs: string;
       rtc: "connecting" | "connected" | "reconnecting";
+      // rtc 还是 connected，但已经收不到对方的包（PeerConnection 为 disconnected）：可能自己恢复，也可能十来秒后才判定断线。
+      // 只用来提示，不重建连接。
+      stalled: boolean;
       route: Route | null;
       // Desktop 未开放或尚未收到时为 null。
       driver: DriverState | null;
@@ -830,6 +833,7 @@ export class PortalClient {
       hostVersion: this.hostVersion,
       hostOs: this.hostOs,
       rtc: "connecting",
+      stalled: false,
       route: null,
       driver: null,
       turnQuotaExceeded: this.turnQuotaExceeded,
@@ -903,6 +907,7 @@ export class PortalClient {
     };
     pc.onconnectionstatechange = () => {
       if (this.pc !== pc) return;
+      this.patchAdmitted({ stalled: pc.connectionState === "disconnected" });
       if (pc.connectionState === "connected") void this.updateRoute();
       if (pc.connectionState === "failed" || pc.connectionState === "closed") {
         this.lost("connectionLost");
@@ -1157,7 +1162,7 @@ export class PortalClient {
       return this.close(this.turnQuotaExceeded ? "turnQuota" : reason);
     // 先只关闭 PeerConnection：信令连接上可能还有 Disconnected（如 Portal 已关闭）尚未到达。
     this.closePeer();
-    this.patchAdmitted({ rtc: "reconnecting", route: null });
+    this.patchAdmitted({ rtc: "reconnecting", stalled: false, route: null });
     if (this.resumeTimer !== undefined) return;
     this.resumeTimer = setTimeout(() => {
       this.resumeTimer = undefined;

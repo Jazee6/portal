@@ -141,6 +141,7 @@ function fakeClient() {
     getState: () => ({
       phase: "admitted",
       rtc: "connected",
+      stalled: false,
       capabilities: [Capability.DESKTOP],
     }),
     request: async (r: { request: ControlRequest["request"] }) => {

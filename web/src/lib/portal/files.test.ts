@@ -62,6 +62,7 @@ class FakeClient {
     hostOs: "",
     turnQuotaExceeded: false,
     rtc: "connected",
+    stalled: false,
     route: "direct",
     driver: null,
   };
