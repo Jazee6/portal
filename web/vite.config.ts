@@ -64,6 +64,10 @@ export default defineConfig(({ command }) => ({
     }),
     cloudflare({ configPath: "../wrangler.jsonc" }),
   ],
+  // 网页打包的第三方代码的许可声明，随网页发布在 /licenses.txt。Worker 不分发给用户，不需要。
+  environments: {
+    client: { build: { license: { fileName: "licenses.txt" } } },
+  },
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },

@@ -186,7 +186,7 @@ func run() int {
 		return 0
 	}
 	if o.licenses {
-		fmt.Print(licenses)
+		fmt.Print(openh264License, thirdPartyLicenses)
 		return 0
 	}
 

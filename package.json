@@ -11,6 +11,7 @@
     "dev": "bun scripts/dev.ts",
     "gen": "buf generate",
     "gen:check": "buf generate && git diff --exit-code -- proto/ts host/internal/proto && test -z \"$(git status --porcelain -- proto/ts host/internal/proto)\"",
+    "gen:licenses": "bun scripts/licenses.ts",
     "build": "bun run --filter @portal/web build",
     "build:host": "go -C host build ./...",
     "deploy": "wrangler deploy -c web/dist/portal_beacon/wrangler.json",

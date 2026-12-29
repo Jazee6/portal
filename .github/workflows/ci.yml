@@ -29,6 +29,8 @@ jobs:
         run: bunx buf breaking --against ".git#ref=refs/remotes/origin/${{ github.base_ref }}"
       - name: 生成代码与 proto 一致
         run: bun run gen:check
+      - name: Host 的第三方许可声明没有过期
+        run: bun run gen:licenses --check
       - run: bun run format:check
 
   web:

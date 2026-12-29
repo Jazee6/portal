@@ -17,6 +17,7 @@ bun install
 |---|---|
 | `bun run dev` | 启动 Vite（网页 HMR，Beacon 运行在 workerd 中）和本地 Host |
 | `bun run gen` | 由 `proto/` 生成 Go 与 TS 代码 |
+| `bun run gen:licenses` | 重新生成 `portal --licenses` 里的第三方许可声明；增减或升级 Go 依赖后执行 |
 | `bun run lint` | buf lint、bun lint（规则见 `.oxlintrc.json`）、bun check 类型检查、go vet、golangci-lint |
 | `bun run format` | 格式化（bun fmt、buf format、gofmt） |
 | `bun run test` | 全部单测 |

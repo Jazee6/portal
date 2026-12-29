@@ -38,7 +38,7 @@ curl -fsSL https://portal.vuiki.com/run | sh -s -- --no-desktop
 | `--one-time` | 每有一人进入就自动换新链接 |
 | `--beacon <url>` | 使用自部署的 Beacon（也可以设置 `PORTAL_BEACON` 环境变量） |
 | `--no-openh264` | 不下载、不使用 OpenH264 软件编码（没有其他 H.264 编码器时 Desktop 不可用） |
-| `--licenses` | 打印许可信息（含 OpenH264 的二进制许可） |
+| `--licenses` | 打印许可信息（含 OpenH264 与第三方模块） |
 
 ## 安全须知
 
