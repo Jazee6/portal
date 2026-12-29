@@ -271,3 +271,44 @@ func (o *lowRateOut) runAt(e *mfEncoder, frames [][]byte, d time.Duration, targe
 	return fmt.Sprintf("目标 %.2f Mbps：实际 %.2f Mbps（%.1f 倍），%d 帧，平均每帧 %.1f KB，最大 %d KB",
 		float64(target)/1e6, got/1e6, got/float64(target), o.frames-fr0, float64(o.bytes-b0)/float64(nf)/1024, o.max/1024)
 }
+
+// TestWinHighRate 查高画质模式（码率上限翻倍、约 0.5 秒缓冲）刚打开时超不超码率，以及打开之后再设一次缓冲、
+// 再调一次码率有没有变化。2026-12-29 AMD RX 6650 XT 的 HEVC：缓冲的单位弄错时（见 setBufferBits）实际是目标的
+// 1.6–3.2 倍，约一帧时 1.0 倍。只记录，不判失败：
+//
+//	set PORTAL_DIAG_LOWRATE=1 && desktop.test.exe -test.v -test.run TestWinHighRate
+func TestWinHighRate(t *testing.T) {
+	skipLowRate(t)
+	defer comThread()()
+	if err := loadMF(); err != nil {
+		t.Fatalf("Media Foundation: %v", err)
+	}
+	const w, h, fps = 2560, 1440, 60
+	soft := softFrames(w, h, 12)
+	for _, codec := range []Codec{CodecHEVC, CodecH264} {
+		for _, ct := range []struct {
+			name   string
+			frames [][]byte
+		}{{"桌面", boxFrames(soft[0], w, h, 30)}, {"柔和画面", soft}} {
+			for _, buf := range []EncodeBuffer{BufferDefault, BufferOneFrame, BufferHalfSecond} {
+				for _, rate := range []int{8_000_000, 16_000_000} {
+					out := &lowRateOut{codec: codec}
+					e, err := newEncoder(codec, w, h, rateConfig{bitRate: rate, fps: fps, buffer: buf}, encoderPrefer, out.add, nil, 0)
+					if err != nil {
+						t.Fatalf("newEncoder %s: %v", codec, err)
+					}
+					lines := []string{"刚打开：      " + out.runAt(e, ct.frames, 6*time.Second, rate, fps)}
+					e.mu.Lock()
+					e.setBufferSize()
+					e.mu.Unlock()
+					lines = append(lines, "再设一次缓冲："+out.runAt(e, ct.frames, 6*time.Second, rate, fps))
+					e.SetRate(rate*9/10, fps)
+					e.SetRate(rate, fps)
+					lines = append(lines, "再调一次码率："+out.runAt(e, ct.frames, 6*time.Second, rate, fps))
+					e.Close()
+					t.Logf("%s / %s / buffer=%d / %s：\n    %s", codec, ct.name, buf, e.info.Name, strings.Join(lines, "\n    "))
+				}
+			}
+		}
+	}
+}

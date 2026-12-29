@@ -216,10 +216,12 @@ type mfEncoder struct {
 	defaultBuffer uint32
 	// bufferPinned：默认缓冲下已因放大平均码率改设过缓冲（见 setBufferSize）。
 	bufferPinned bool
-	mft          com
-	codec        com // ICodecAPI，可能没有
-	events       com // IMFMediaEventGenerator（异步 MFT）
-	provides     bool
+	// bufferInBytes：这个编码器按字节设缓冲（见 setBufferBits），bufferUnitKnown 表示已经查过。
+	bufferUnitKnown, bufferInBytes bool
+	mft                            com
+	codec                          com // ICodecAPI，可能没有
+	events                         com // IMFMediaEventGenerator（异步 MFT）
+	provides                       bool
 	// gpu：绑定了 DXGI 设备管理器，输入是纹理样本；gpuNote 是没能绑定的原因。
 	gpu     bool
 	gpuNote string
@@ -504,7 +506,8 @@ func (e *mfEncoder) meanBitRate() int {
 
 // setBufferSize 设置码率控制的缓冲：约一帧为 bitRate / 当前帧率 比特（按上限算的话，实际帧率较低时每帧最多只能
 // 用到一部分码率）；约 0.5 秒为 bitRate / 2 比特，与帧率无关，但不小于编码器的默认值：它的用意是放大缓冲，
-// 而 NVIDIA 的默认值（约 22 Mbit，8 Mbps 下约 2.7 秒）本来就更大（AMD 读不出默认值，按 bitRate / 2）。
+// 而 NVIDIA 的默认值（约 22 Mbit，8 Mbps 下约 2.7 秒）本来就更大。AMD 不看默认值：H.264 读不出（为 0），
+// HEVC 的默认值约 3 秒，60 fps 时实际码率是目标的 1.1–1.5 倍（TestWinHighRate 2026-12-29）。
 // 默认时不设；但 AMD 降帧率放大了平均码率（见 meanBitRate）之后，它的默认缓冲也跟着放大，15 fps 时实际码率超出
 // 目标 1.3–1.5 倍，这时起改为约 0.5 秒（bitRate / 2，实际 1.0–1.1 倍；约 1 秒时仍超 1.2–1.3 倍，
 // TestWinRateUp 2026-12-20），升回原帧率后也不再改回（读不出默认值）。
@@ -516,13 +519,35 @@ func (e *mfEncoder) setBufferSize() {
 			e.bufferPinned = true
 		}
 		if e.bufferPinned {
-			e.setCodec(&codecBufferSize, vtUI4, uint64(e.bitRate/2))
+			e.setBufferBits(uint64(e.bitRate / 2))
 		}
 	case BufferOneFrame:
-		e.setCodec(&codecBufferSize, vtUI4, uint64(e.bitRate/e.curFPS))
+		e.setBufferBits(uint64(e.bitRate / e.curFPS))
 	case BufferHalfSecond:
-		e.setCodec(&codecBufferSize, vtUI4, max(uint64(e.bitRate/2), uint64(e.defaultBuffer)))
+		bits := uint64(e.bitRate / 2)
+		if !strings.HasPrefix(e.info.Name, "AMD") {
+			bits = max(bits, uint64(e.defaultBuffer))
+		}
+		e.setBufferBits(bits)
 	}
+}
+
+// setBufferBits 把缓冲设为 bits 比特。AMD 的 HEVC MFT 按字节设、按比特读（设 4,000,000 读回 32,000,000，
+// 驱动 32.0.21045.35002；同一驱动的 H.264 按比特），不换算的话缓冲大 8 倍，高画质的实际码率是目标的 1.6–3 倍。
+// 第一次设完读回来看是哪一种。
+func (e *mfEncoder) setBufferBits(bits uint64) {
+	if !e.bufferUnitKnown {
+		e.setCodec(&codecBufferSize, vtUI4, bits)
+		got, ok := e.codecUint32(&codecBufferSize)
+		e.bufferUnitKnown, e.bufferInBytes = true, ok && uint64(got) == bits*8
+		if !e.bufferInBytes {
+			return
+		}
+	}
+	if e.bufferInBytes {
+		bits /= 8
+	}
+	e.setCodec(&codecBufferSize, vtUI4, bits)
 }
 
 // codecUint32 读一个 VT_UI4 的 ICodecAPI 属性（GetValue）。
