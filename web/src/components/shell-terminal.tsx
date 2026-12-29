@@ -104,6 +104,8 @@ export function ShellTerminal({ session }: { session: ShellSession }) {
       fontFamily: getComputedStyle(el).fontFamily,
       fontSize: terminalFontSizePreference.get(),
       scrollback: 10_000,
+      // 命令行程序的配色多半按深色背景选（如 PowerShell 的黄色与浅灰），在浅色主题下看不清：自动调到 WCAG AA。
+      minimumContrastRatio: 4.5,
       theme: terminalTheme(),
     });
     const fit = new FitAddon();
