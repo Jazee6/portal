@@ -53,7 +53,7 @@ function licenseText(name: string, dir: string): string {
   const files = readdirSync(dir, { withFileTypes: true })
     .filter((e) => e.isFile())
     .map((e) => e.name)
-    .sort();
+    .toSorted();
   const licenses = files.filter((f) => /^(licen[sc]e|copying)/i.test(f));
   if (licenses.length === 0) throw new Error(`${name} 没有许可文件：${dir}`);
   const notices = files.filter((f) => /^notice/i.test(f));
@@ -79,8 +79,8 @@ function render(): string {
 
   const rule = "-".repeat(72);
   const sections = [...groups]
-    .map(([text, names]) => ({ text, names: names.sort() }))
-    .sort((a, b) => (a.names[0]! < b.names[0]! ? -1 : 1))
+    .map(([text, names]) => ({ text, names: names.toSorted() }))
+    .toSorted((a, b) => (a.names[0]! < b.names[0]! ? -1 : 1))
     .map(
       ({ text, names }) => `${rule}\n${names.join("\n")}\n${rule}\n\n${text}\n`,
     );
