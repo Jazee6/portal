@@ -24,7 +24,14 @@ jobs:
           cache-dependency-path: host/go.sum
       - run: bun install --frozen-lockfile
       - run: bun run lint:proto
-      - name: buf breaking
+      - name: buf breaking（对比上一个正式版）
+        # 推送 main 会直接上线新网页，而别人运行的可能还是已发布的 Host。
+        # 从父提交开始找 tag：发布时当前提交就带着新 tag，不能和自己比。
+        run: |
+          base=$(git describe --tags --abbrev=0 --match 'v*' --exclude '*-*' HEAD^)
+          echo "对比 $base"
+          bunx buf breaking --against ".git#tag=$base"
+      - name: buf breaking（对比 PR 的目标分支）
         if: github.event_name == 'pull_request'
         run: bunx buf breaking --against ".git#ref=refs/remotes/origin/${{ github.base_ref }}"
       - name: 生成代码与 proto 一致
