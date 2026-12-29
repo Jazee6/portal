@@ -19,6 +19,8 @@ var Opus = webrtc.RTPCodecCapability{
 // AudioTrack 是 System Audio 的音频轨。不用 TrackLocalStaticSample：它按写入次数推进时间戳，跳过的帧（DTX、采集间隔）
 // 会让 RTP 时间落后于真实时间；这里的时间戳由样本位置直接算出，序号保持连续。
 type AudioTrack struct {
+	// wmu 让各包按顺序写出，在 mu 之前取；写 RTP 时只持有它（见 VideoTrack.wmu）。
+	wmu  sync.Mutex
 	mu   sync.Mutex
 	w    webrtc.TrackLocalWriter
 	ssrc uint32
@@ -69,23 +71,34 @@ const dtxMax = 2
 // WritePacket 发送一个 Opus 包。pos 是这个包第一个样本的位置（48 kHz 样本数），必须递增；不递增的包被丢弃。
 // 跳过的位置在接收端表现为静音。DTX 帧不发送，之后的第一个包带 marker。绑定之前写入的包被丢弃。
 func (t *AudioTrack) WritePacket(pos uint64, payload []byte) error {
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	w, h := t.next(pos, payload)
+	if w == nil {
+		return nil
+	}
+	_, err := w.WriteRTP(&h, payload)
+	return err
+}
+
+// next 返回位置 pos 的包的 RTP 头与要写入的 writer；这个包不发送时 writer 为 nil。
+func (t *AudioTrack) next(pos uint64, payload []byte) (webrtc.TrackLocalWriter, rtp.Header) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.wrote && pos <= t.last {
-		return nil
+		return nil, rtp.Header{}
 	}
 	if len(payload) <= dtxMax || t.w == nil {
 		if t.wrote {
 			t.last = pos
 		}
 		t.gap = true
-		return nil
+		return nil, rtp.Header{}
 	}
 	h := rtp.Header{
 		Version: 2, Marker: t.gap, PayloadType: t.pt,
 		SequenceNumber: t.seq.NextSequenceNumber(), Timestamp: t.base + uint32(pos), SSRC: t.ssrc,
 	}
 	t.last, t.wrote, t.gap = pos, true, false
-	_, err := t.w.WriteRTP(&h, payload)
-	return err
+	return t.w, h
 }

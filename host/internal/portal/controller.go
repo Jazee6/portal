@@ -305,9 +305,12 @@ func (p *Portal) onIceServers(ice *portalv1.IceServers) {
 				// 对方暂时收不到新的 offer：现在重启会打断还能用的中继，等它回到 Beacon 再做（见 onJoined）。
 				restart, c.restartOnline = false, true
 			}
-			if err := c.peer.SetICEServers(servers, restart); err != nil {
-				p.publish(&Notice{Kind: NoticeError, Err: err, Controller: c.view()})
-			}
+			peer := c.peer
+			peer.Do(func() {
+				if err := peer.SetICEServers(servers, restart); err != nil {
+					p.peerError(c, err)
+				}
+			})
 		}
 	}
 	p.startPeers()
@@ -415,7 +418,13 @@ func (p *Portal) onSignal(c *controller, payload []byte) {
 	if proto.Unmarshal(pt, m) != nil {
 		return
 	}
-	_ = c.peer.HandleSignal(m)
+	peer := c.peer
+	peer.Do(func() { _ = peer.HandleSignal(m) })
+}
+
+// peerError 提示 c 的连接出错；在任意 goroutine 上调用。
+func (p *Portal) peerError(c *controller, err error) {
+	p.post(func() { p.publish(&Notice{Kind: NoticeError, Err: err, Controller: c.view()}) })
 }
 
 func (p *Portal) sendEnvelope(to string, kind portalv1.EnvelopeKind, payload []byte) {

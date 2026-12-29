@@ -41,7 +41,7 @@ type Capture interface {
 
 // Writer 是收听者的音频轨（*rtc.AudioTrack）。
 type Writer interface {
-	// WritePacket 发送一个 Opus 包，pos 是它第一个样本的位置（48 kHz 样本数）。
+	// WritePacket 发送一个 Opus 包，pos 是它第一个样本的位置（48 kHz 样本数）。可能阻塞；同一个收听者按顺序调用。
 	WritePacket(pos uint64, payload []byte) error
 }
 
@@ -70,8 +70,8 @@ type Hub struct {
 
 	// 锁的顺序：mu 在 encMu 之前。采集回调只取 encMu，收听者列表经 writers 读取。
 	mu        sync.Mutex
-	listeners []Writer
-	writers   atomic.Pointer[[]Writer]
+	listeners []*sender
+	writers   atomic.Pointer[[]*sender]
 	capture   Capture
 	// opening：正在后台打开采集（src.Open 可能要几秒，不能占着调用方，见 open）。
 	opening bool
@@ -116,16 +116,12 @@ func NewHub(src Source, notify func(Status)) *Hub {
 func (h *Hub) SetListening(w Writer, on bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	i := -1
-	for j, l := range h.listeners {
-		if l == w {
-			i = j
-		}
-	}
+	i := slices.IndexFunc(h.listeners, func(l *sender) bool { return l.w == w })
 	switch {
 	case on && i < 0:
-		h.listeners = append(h.listeners, w)
+		h.listeners = append(h.listeners, &sender{w: w})
 	case !on && i >= 0:
+		h.listeners[i].close()
 		h.listeners = append(h.listeners[:i], h.listeners[i+1:]...)
 	default:
 		return
@@ -150,12 +146,7 @@ func (h *Hub) SetListening(w Writer, on bool) {
 func (h *Hub) Listening(w Writer) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for _, l := range h.listeners {
-		if l == w {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(h.listeners, func(l *sender) bool { return l.w == w })
 }
 
 func (h *Hub) closeIdle() {
@@ -322,6 +313,9 @@ func (h *Hub) Status() Status {
 func (h *Hub) Close() {
 	h.mu.Lock()
 	h.closed = true
+	for _, l := range h.listeners {
+		l.close()
+	}
 	h.listeners = nil
 	h.writers.Store(nil)
 	if h.idle != nil {
@@ -447,7 +441,7 @@ func (h *Hub) onPCM(gen int, pcm []float32, at time.Time) {
 	}
 }
 
-// encodeFrame 编码 h.frame 并写给所有收听者；调用方持有 encMu。
+// encodeFrame 编码 h.frame 并排给所有收听者（见 sender）；调用方持有 encMu。
 func (h *Hub) encodeFrame() {
 	pos := h.framePos
 	h.framePos += FrameSamples
@@ -456,9 +450,10 @@ func (h *Hub) encodeFrame() {
 	if err != nil {
 		return
 	}
-	if ws := h.writers.Load(); ws != nil {
+	if ws := h.writers.Load(); ws != nil && len(*ws) > 0 {
+		data := slices.Clone(h.pkt[:n])
 		for _, w := range *ws {
-			_ = w.WritePacket(pos, h.pkt[:n])
+			w.push(pos, data)
 		}
 	}
 }

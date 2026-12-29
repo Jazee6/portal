@@ -59,9 +59,11 @@ func TestHubAuxFollowsSettingsAndViewers(t *testing.T) {
 	eventually(t, "打开辅助码流", s.on.Load)
 	// 辅助帧只写给打开了辅助轨的观看者，不写进主视频轨。
 	s.out(Sample{Data: []byte{1}, Keyframe: true})
+	flush(t, h)
 	na, nb := a.count(), b.count()
 	at := time.Now()
 	s.out(Sample{Data: []byte{2}, Aux: true, Captured: at})
+	flush(t, h)
 	if auxA.count() != 1 || auxB.count() != 0 {
 		t.Fatalf("辅助帧：A 的辅助轨 %d 帧、B 的 %d 帧", auxA.count(), auxB.count())
 	}

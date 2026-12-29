@@ -105,6 +105,23 @@ func (w *countWriter) count() int {
 	return w.n
 }
 
+// flush 等到各观看者排队的帧都写完。
+func flush(t *testing.T, h *Hub) {
+	t.Helper()
+	eventually(t, "排队的帧写完", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		for _, st := range h.streams {
+			for _, v := range st.viewers {
+				if v.sending {
+					return false
+				}
+			}
+		}
+		return true
+	})
+}
+
 func shortRetry(t *testing.T) {
 	oldMin, oldMax := openRetryMin, openRetryMax
 	openRetryMin, openRetryMax = 10*time.Millisecond, 20*time.Millisecond
@@ -204,6 +221,7 @@ func TestHubSetQuality(t *testing.T) {
 	}
 	n := w.count()
 	old.out(Sample{Data: []byte{2}, Keyframe: true})
+	flush(t, h)
 	if w.count() != n {
 		t.Fatal("旧采集的输出仍写给了观看者")
 	}

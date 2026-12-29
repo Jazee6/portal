@@ -358,13 +358,24 @@ func (p *Portal) shutdown() {
 
 // closeAll 关闭所有连接，结束所有 Shell Session 与传输（删除未完成上传的 .portal-part）。
 func (p *Portal) closeAll() {
+	var closing sync.WaitGroup
 	for _, c := range p.controllers {
 		if c.upgrade != nil {
 			c.upgrade.Stop()
 		}
 		if c.peer != nil {
-			c.peer.Close()
+			closing.Go(c.peer.Close)
 		}
+	}
+	closed := make(chan struct{})
+	go func() {
+		closing.Wait()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(closeWait):
+		// 有连接卡在 ICE 任务循环里（见 rtc.Peer.Do）：不等它，进程随后退出。
 	}
 	for c := range p.clip.subs {
 		p.dropClip(c) // 结束各订阅的发送 goroutine
@@ -461,7 +472,8 @@ func (p *Portal) onJoined(j *portalv1.ControllerJoined) {
 	if c, ok := p.controllers[j.GetControllerId()]; ok {
 		c.wsOnline = true
 		if c.restartOnline && c.peer != nil {
-			_ = c.peer.RestartICE()
+			peer := c.peer
+			peer.Do(func() { _ = peer.RestartICE() })
 		}
 		c.restartOnline = false
 		return
@@ -526,7 +538,8 @@ func (p *Portal) remove(id string) *controller {
 			// 等 Superseded 经 control 送达再关。
 			time.AfterFunc(supersededLinger, c.peer.Close)
 		} else {
-			c.peer.Close()
+			// 关闭也要等 ICE 任务循环手上的事做完（见 rtc.Peer.Do），不能占着这个 goroutine。
+			go c.peer.Close()
 		}
 	}
 	p.shells.DetachController(id)

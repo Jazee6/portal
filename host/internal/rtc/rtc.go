@@ -218,6 +218,35 @@ type Peer struct {
 	// Pion 收集 srflx 候选的 goroutine 无锁读 agent 的 URL 列表，收集中改配置是数据竞争（pion/ice v4.4.9）。
 	pendingServers *[]webrtc.ICEServer
 	serversRestart bool
+	// ops 是 Do 排队的操作，opsRunning 表示执行它们的 goroutine 正在运行。
+	ops        []func()
+	opsRunning bool
+}
+
+// Do 按顺序在这个 Peer 自己的 goroutine 上执行 f，不阻塞调用方。HandleSignal、SetICEServers、RestartICE
+// 都要等 Pion 的 ICE 任务循环，而循环可能卡住几秒到几十秒（同步等待 TURN 的 CreatePermission）：
+// 上层在处理所有 Controller 的 goroutine 上应经 Do 调用它们。
+func (p *Peer) Do(f func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.ops = append(p.ops, f)
+	if !p.opsRunning {
+		p.opsRunning = true
+		go p.runOps()
+	}
+}
+
+func (p *Peer) runOps() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for len(p.ops) > 0 {
+		f := p.ops[0]
+		p.ops = p.ops[1:]
+		p.mu.Unlock()
+		f()
+		p.mu.Lock()
+	}
+	p.ops, p.opsRunning = nil, false
 }
 
 // ICEServers 把 Beacon 下发的服务器转换为 Pion 的配置；ice 为 nil（没有收到）时用默认 STUN。

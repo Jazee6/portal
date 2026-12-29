@@ -40,9 +40,11 @@ func (p *Portal) scheduleUpgrade(c *controller) {
 				return
 			}
 			c.upgrades++
-			if err := peer.RestartICE(); err != nil {
-				p.publish(&Notice{Kind: NoticeError, Err: err, Controller: c.view()})
-			}
+			peer.Do(func() {
+				if err := peer.RestartICE(); err != nil {
+					p.peerError(c, err)
+				}
+			})
 		})
 	})
 	c.upgrade = t

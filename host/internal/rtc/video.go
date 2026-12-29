@@ -23,8 +23,11 @@ var ErrCodecNotNegotiated = errors.New("rtc: codec not negotiated")
 // VideoTrack 是 Desktop 的视频轨。只有一个 SSRC，RTP 序号与时间戳连续；每帧按自己的编码选择 payloader，
 // 并写上协商出的 payload type。所以在 H.264、AV1、HEVC 之间切换不需要重新协商，也不换轨（见 ADR-0008）。
 type VideoTrack struct {
-	mu sync.Mutex
-	w  webrtc.TrackLocalWriter
+	// wmu 让各帧按顺序写出，在 mu 之前取。写 RTP 时只持有它：写入可能卡住很久（ICE restart 期间 TURN 拥塞），
+	// 不能让取 mu 的 SetLowDelay、Clock、Unbind 跟着等（它们在 Portal 的 goroutine 上调用）。
+	wmu sync.Mutex
+	mu  sync.Mutex
+	w   webrtc.TrackLocalWriter
 	// ssrc 与 pt 在 Bind 时取得；pt 的键是 codecKey（小写的 MIME 类型，H265 另加 profile-id），payloader 的键是小写的 MIME 类型。
 	ssrc      uint32
 	pt        map[string]uint8
@@ -197,26 +200,43 @@ func (t *VideoTrack) Kind() webrtc.RTPCodecType { return webrtc.RTPCodecTypeVide
 // AV1 为带 obu_size 的 OBU 序列。HEVC Main10 帧的每个包带 color-space 扩展头（见 ColorSpaceURI）。s.Timestamp（采集时刻）不为零时，时间戳由它直接算出（与采集时刻线性，严格递增）；
 // 为零时按 s.Duration 推进。绑定之前写入的帧被丢弃。色度辅助轨按主轨的锚点算，主轨还没有写出过带采集时刻的帧时丢弃。
 func (t *VideoTrack) WriteFrame(mime string, s media.Sample) error {
+	t.wmu.Lock()
+	defer t.wmu.Unlock()
+	w, pkts, err := t.packetize(mime, s)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, p := range pkts {
+		if _, err := w.WriteRTP(&p.Header, p.Payload); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// packetize 把一帧拆成 RTP 包，返回要写入的 writer；这一帧应丢弃时没有包。调用方持有 wmu。
+func (t *VideoTrack) packetize(mime string, s media.Sample) (webrtc.TrackLocalWriter, []rtp.Packet, error) {
 	var clockTS uint32
 	if t.clock != nil {
 		// 先取主轨的锁再取自己的：主轨从不反过来取辅助轨的锁。
 		var ok bool
 		if s.Timestamp.IsZero() {
-			return nil
+			return nil, nil, nil
 		}
 		if clockTS, ok = t.clock.tsAt(s.Timestamp); !ok {
-			return nil
+			return nil, nil, nil
 		}
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.w == nil {
-		return nil
+		return nil, nil, nil
 	}
 	m := strings.ToLower(mime)
 	pt, ok := t.pt[m]
 	if !ok {
-		return fmt.Errorf("%w: %s", ErrCodecNotNegotiated, mime)
+		return nil, nil, fmt.Errorf("%w: %s", ErrCodecNotNegotiated, mime)
 	}
 	var frameTS uint32
 	switch {
@@ -260,7 +280,7 @@ func (t *VideoTrack) WriteFrame(mime string, s media.Sample) error {
 	hdr := t.colorSpaceID != 0 && m == strings.ToLower(MimeH265Main10)
 	base, _, _ := strings.Cut(m, ";")
 	payloads := t.payloader[base].Payload(videoMTU-12, s.Data)
-	var errs []error
+	pkts := make([]rtp.Packet, len(payloads))
 	for i, p := range payloads {
 		h := rtp.Header{
 			Version: 2, Marker: i == len(payloads)-1, PayloadType: pt,
@@ -272,9 +292,7 @@ func (t *VideoTrack) WriteFrame(mime string, s media.Sample) error {
 		if hdr {
 			_ = h.SetExtension(t.colorSpaceID, colorSpacePQ)
 		}
-		if _, err := t.w.WriteRTP(&h, p); err != nil {
-			errs = append(errs, err)
-		}
+		pkts[i] = rtp.Packet{Header: h, Payload: p}
 	}
-	return errors.Join(errs...)
+	return t.w, pkts, nil
 }

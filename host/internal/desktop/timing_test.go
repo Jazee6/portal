@@ -41,6 +41,7 @@ func TestHubTiming(t *testing.T) {
 	base := time.Now().Add(-time.Second)
 	src.last.Load().out(Sample{Data: []byte{1}, Keyframe: true,
 		Captured: base, Submitted: base.Add(3 * time.Millisecond), Encoded: base.Add(8 * time.Millisecond)})
+	flush(t, h)
 	tm, ok := h.Timing(w)
 	if !ok || tm.Queue.N != 1 || tm.Queue.P50 != 3*time.Millisecond || tm.Encode.P50 != 5*time.Millisecond || tm.Send.N != 2 || tm.Send.P95 < time.Second-8*time.Millisecond {
 		t.Fatalf("%+v %v", tm, ok)

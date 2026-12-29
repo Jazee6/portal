@@ -59,6 +59,7 @@ func (c Codec) hevc() bool { return c == CodecHEVC || c == CodecHEVC10 }
 
 // Sample 是编码后的一帧。H.264 为 Annex B，关键帧前带 SPS / PPS；HEVC 为 Annex B，关键帧前带 VPS / SPS / PPS；AV1 为带 obu_size 的 OBU 序列，关键帧前带 sequence header。
 type Sample struct {
+	// Data 交给 Hub 之后不能再改：各观看者排队写出时共用它。
 	Data     []byte
 	Keyframe bool
 	// 延迟测量（见 Hub.Timing）：Captured 是画面的采集时刻（画面静止时重新编码的帧为重新编码的时刻），同一路严格递增；
@@ -144,7 +145,7 @@ type Stream interface {
 
 // Writer 是观看者的视频轨（*rtc.VideoTrack）。
 type Writer interface {
-	// WriteFrame 发送一帧，mime 是 Codec 的取值。
+	// WriteFrame 发送一帧，mime 是 Codec 的取值。可能阻塞；同一个观看者的帧按顺序调用。
 	WriteFrame(mime string, s media.Sample) error
 }
 
@@ -225,6 +226,11 @@ type viewer struct {
 	waitKey bool
 	// send 是编码器输出到写进这个观看者 RTP 层的耗时。
 	send durRing
+	// queue 是等待写出的帧，sending 表示写它的 goroutine 正在运行（见 enqueue）。
+	queue   []outFrame
+	sending bool
+	// dropped：队列满过、丢了帧，写得动之后要请求关键帧；auxWaitKey：辅助码流从关键帧接着发。
+	dropped, auxWaitKey bool
 }
 
 // NewHub 创建 Hub。
@@ -458,15 +464,11 @@ func (h *Hub) keyframe(st *stream) {
 	})
 }
 
-// write 把一帧写给所有观看者。时间戳按各自的实际间隔推进（画面不变时不出帧）。
+// write 把一帧排给所有观看者（见 enqueue），不等它们写完。时间戳按各自的实际间隔推进（画面不变时不出帧）。
 func (h *Hub) write(st *stream, epoch int, codec Codec, smp Sample) {
-	type out struct {
-		w Writer
-		d time.Duration
-	}
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	if st.epoch != epoch {
-		h.mu.Unlock()
 		return
 	}
 	now := time.Now()
@@ -487,8 +489,8 @@ func (h *Hub) write(st *stream, epoch int, codec Codec, smp Sample) {
 	if captured.IsZero() {
 		captured = now
 	}
-	outs := make([]out, 0, len(st.viewers))
 	for w, v := range st.viewers {
+		v.makeRoom()
 		if v.waitKey && !smp.Keyframe {
 			continue
 		}
@@ -497,37 +499,23 @@ func (h *Hub) write(st *stream, epoch int, codec Codec, smp Sample) {
 			d = time.Second / maxFPS
 		}
 		v.last, v.waitKey = now, false
-		outs = append(outs, out{w, d})
+		h.enqueue(st, w, v, outFrame{w: w, codec: codec, encoded: smp.Encoded, smp: media.Sample{Data: smp.Data, Duration: d, Timestamp: captured}})
 	}
-	h.mu.Unlock()
-	// 每个观看者：编码器输出到 Hub 收到，加上写给自己的时间（不含写给排在前面的观看者的时间）。
-	wait := now.Sub(smp.Encoded)
-	sent := make([]time.Duration, len(outs))
-	for i, o := range outs {
-		t0 := time.Now()
-		_ = o.w.WriteFrame(string(codec), media.Sample{Data: smp.Data, Duration: o.d, Timestamp: captured})
-		sent[i] = wait + time.Since(t0)
-	}
-	h.mu.Lock()
-	for i, o := range outs {
-		if v := st.viewers[o.w]; v != nil {
-			v.send.add(sent[i])
-		}
-	}
-	h.mu.Unlock()
 }
 
-// writeAux 把色度辅助帧写给打开了辅助轨的观看者，调用时持有 h.mu，返回时已释放。
+// writeAux 把色度辅助帧排给打开了辅助轨的观看者，调用时持有 h.mu。
 func (h *Hub) writeAux(st *stream, codec Codec, smp Sample) {
-	var outs []Writer
-	for w := range st.viewers {
-		if a := h.aux[w]; a != nil {
-			outs = append(outs, a)
+	for w, v := range st.viewers {
+		a := h.aux[w]
+		if a == nil {
+			continue
 		}
-	}
-	h.mu.Unlock()
-	for _, a := range outs {
-		_ = a.WriteFrame(string(codec), media.Sample{Data: smp.Data, Timestamp: smp.Captured})
+		v.makeRoom()
+		if v.auxWaitKey && !smp.Keyframe {
+			continue
+		}
+		v.auxWaitKey = false
+		h.enqueue(st, w, v, outFrame{w: a, codec: codec, smp: media.Sample{Data: smp.Data, Timestamp: smp.Captured}})
 	}
 }
 
